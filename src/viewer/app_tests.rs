@@ -4114,6 +4114,7 @@ fn toggling_modes_follows_the_visible_section_in_both_directions() {
 fn switching_back_to_an_unchanged_preview_keeps_caret_and_selection() {
     let (v, cx) = open(vec![]);
     cx.dispatch_action(NewFile);
+    cx.dispatch_action(ToggleEdit);
     cx.simulate_input("hello");
     cx.simulate_keystrokes("shift-left");
     for _ in 0..3 {
@@ -4225,13 +4226,7 @@ fn live_click_edit_and_move_between_blocks() {
     std::fs::write(&path, "# Heading\n\nCafé here\n\nLast").unwrap();
     let (v, cx) = open(vec![load(path.clone())]);
     let p = text_point(&v, cx, &[1], 5);
-    cx.simulate_click(
-        p,
-        gpui::Modifiers {
-            alt: true,
-            ..Default::default()
-        },
-    );
+    cx.simulate_click(p, Default::default());
     cx.simulate_input("!");
     assert!(with_tab(&v, cx, |tab| tab.dirty()));
     let p = text_point(&v, cx, &[2], 0);
@@ -4250,7 +4245,6 @@ fn live_click_edit_and_move_between_blocks() {
 fn live_empty_draft_and_source_share_history() {
     let (v, cx) = open(vec![]);
     cx.dispatch_action(NewFile);
-    cx.dispatch_action(ToggleLive);
     cx.simulate_input("# Title");
     cx.simulate_keystrokes("enter enter");
     cx.simulate_input("Body");
@@ -4262,7 +4256,7 @@ fn live_empty_draft_and_source_share_history() {
     for _ in "Résumé".chars() {
         cx.simulate_keystrokes("ctrl-z");
     }
-    cx.dispatch_action(ToggleLive);
+    cx.dispatch_action(ToggleEdit);
     cx.simulate_keystrokes("escape");
     assert_eq!(
         with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
@@ -4276,7 +4270,8 @@ fn live_history_across_blocks_and_list_items() {
     let path = dir.join("list.md");
     std::fs::write(&path, "- first\r\n- second\r\n\r\nEnd").unwrap();
     let (v, cx) = open(vec![load(path.clone())]);
-    cx.dispatch_action(ToggleLive);
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
     cx.simulate_keystrokes("end");
     cx.simulate_input(" longer");
     cx.simulate_keystrokes("down end");
@@ -4298,14 +4293,16 @@ fn live_keeps_the_passage_and_reveals_distant_caret() {
     let (v, cx) = open(vec![load(path)]);
     v.update(cx, |v, cx| v.scroll_to_anchor(None, "section-30", cx));
     let before = scroll_top(&v, cx);
-    cx.dispatch_action(ToggleLive);
+    let p = text_point(&v, cx, &[before.0 as u32], 0);
+    cx.simulate_click(p, Default::default());
     assert_eq!(scroll_top(&v, cx), before);
     cx.simulate_keystrokes("end");
     cx.simulate_input("!");
     cx.simulate_keystrokes("escape");
     assert_eq!(scroll_top(&v, cx), before);
     assert_eq!(top_heading(&v, cx), "Section 30!");
-    cx.dispatch_action(ToggleLive);
+    let p = text_point(&v, cx, &[before.0 as u32], 0);
+    cx.simulate_click(p, Default::default());
     cx.simulate_keystrokes("ctrl-end");
     cx.run_until_parked();
     assert!(scroll_top(&v, cx).0 > 100);
@@ -4320,7 +4317,6 @@ fn live_click_inside_emphasis_and_replace_selection() {
     let path = dir.join("note.md");
     std::fs::write(&path, "# Start\n\nA **bold** word").unwrap();
     let (v, cx) = open(vec![load(path.clone())]);
-    cx.dispatch_action(ToggleLive);
     let p = text_point(&v, cx, &[1], 4);
     cx.simulate_click(p, Default::default());
     cx.simulate_keystrokes("shift-right shift-right");
@@ -4346,7 +4342,8 @@ fn live_click_after_growing_and_shrinking_a_block() {
     let path = dir.join("note.md");
     std::fs::write(&path, "First\n\nSecond\n\nThird").unwrap();
     let (v, cx) = open(vec![load(path.clone())]);
-    cx.dispatch_action(ToggleLive);
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
     cx.simulate_keystrokes("end");
     cx.simulate_input(" with enough extra text to shift every later offset");
     let p = text_point(&v, cx, &[2], 2);
@@ -4364,4 +4361,95 @@ fn live_click_after_growing_and_shrinking_a_block() {
         std::fs::read_to_string(path).unwrap(),
         "One\n\nSec?ond\n\nTh!ird"
     );
+}
+
+#[test]
+fn preview_is_editable_without_a_mode_change() {
+    let dir = TempDir::new("always-edit");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "# Title\n\nSecond").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    assert!(with_tab(&v, cx, |t| t.editor.is_none()));
+    let p = text_point(&v, cx, &[1], 3);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("!");
+    assert!(with_tab(&v, cx, |t| !t.editing() && t.dirty()));
+    cx.dispatch_action(ToggleEdit);
+    assert!(with_tab(&v, cx, |t| t.editing()));
+    cx.simulate_input("x");
+    cx.dispatch_action(ToggleEdit);
+    assert!(!with_tab(&v, cx, |t| t.editing()));
+    cx.simulate_input("y");
+    cx.simulate_keystrokes("escape");
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("My ");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "# My Title\n\nSec!xyond"
+    );
+}
+
+#[test]
+fn preview_accepts_typing_on_open() {
+    let dir = TempDir::new("direct-typing");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "text").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    cx.simulate_input("jkg ");
+    cx.dispatch_action(Save);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "jkg text");
+    assert!(!with_tab(&v, cx, |t| t.editing()));
+}
+
+#[test]
+fn preview_typing_replaces_a_dragged_word_at_its_own_position() {
+    let dir = TempDir::new("preview-drag");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "# Heading\n\nSome **bold** text").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let start = text_point(&v, cx, &[1], 5);
+    let end = text_point(&v, cx, &[1], 9);
+    drag(cx, start, end);
+    cx.simulate_input("new");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "# Heading\n\nSome **new** text"
+    );
+}
+
+#[test]
+fn preview_replaces_only_the_selected_occurrence() {
+    let dir = TempDir::new("preview-repeat");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "# same same\n\nText").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let first = text_point(&v, cx, &[0], 5);
+    let last = text_point(&v, cx, &[0], 9);
+    drag(cx, last, first);
+    cx.simulate_input("next");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("!");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "# same next!\n\nText"
+    );
+}
+
+#[test]
+fn preview_does_not_overwrite_ambiguous_or_multiblock_selections() {
+    let dir = TempDir::new("preview-selection");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "same **same**\n\nNext").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let start = text_point(&v, cx, &[0], 5);
+    for block in [0, 1] {
+        let end = text_point(&v, cx, &[block], if block == 0 { 9 } else { 2 });
+        drag(cx, start, end);
+        cx.simulate_input("x");
+        assert!(!with_tab(&v, cx, |t| t.dirty()));
+    }
 }

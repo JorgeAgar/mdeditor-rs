@@ -13,10 +13,9 @@ USAGE: mdeditor [-n] [FILE...]
   -n, --new   Start a separate instance instead of reusing the running one
   -h, --help  Show this help
 
-KEYS: Ctrl+N new · Ctrl+E edit/preview · Ctrl+S save · Ctrl+Shift+S save as
-      Ctrl+Shift+E live preview · Alt-click edit block · Esc finish
+KEYS: Ctrl+N new · Ctrl+E source/preview · Ctrl+S save · Ctrl+Shift+S save as
       Ctrl+O open · Ctrl+W close tab · Ctrl+Tab / Ctrl+Shift+Tab switch tabs
-      Ctrl+R reload · Ctrl+Q quit · ↑↓ PgUp PgDn Space Home End scroll
+      Ctrl+R reload · Ctrl+Q quit · ↑↓ PgUp PgDn Home End scroll
       Ctrl+C copy selection · Ctrl+A select all · Esc clear selection
       macOS also: Cmd+O open · Cmd+W close · Cmd+R reload · Cmd+Q quit
 ";

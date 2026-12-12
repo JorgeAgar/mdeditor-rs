@@ -10,21 +10,21 @@ flowchart LR
     P -->|"markdown::parse"| D["Document<br/>Vec of Block"]
     D -->|"rows::Rows"| L["gpui::list<br/>(ListState)"]
     L -->|"only visible rows:<br/>render::render_row(ix)"| E["GPUI elements<br/>div / StyledText / img"]
-    L -->|"Active row in Live Preview"| A["LiveRow: editable StyledText and caret"]
+    L -->|"Click or type in Preview"| A["LiveRow: editable StyledText and caret"]
     A --> GPU
     E -->|"HTTP(S) images, async + cached"| H["http.rs → GPUI image loader"]
     E -->|"layout + paint"| GPU["GPU frame"]
 ```
 
-Reading mode parses **once per load** and draws only visible rows.
+Preview parses **once per load** and draws only visible rows.
 
-In Live Preview, `viewer/live.rs` replaces one row with wrapped Markdown.
+When a block has focus, `viewer/live.rs` replaces one row with wrapped Markdown.
 It uses the same list, scroll physics, buffer, history and input handler as
 the existing views. Empty documents get one temporary row. The active range
 excludes trailing blank separators unless the caret moves into one.
 `Live::translate` adjusts later source offsets by the change in byte length
 so a click can target the next row before the document is parsed again.
-Leaving a changed row, starting text on a new line or finishing Live Preview
+Leaving a changed row, starting text on a new line or pressing Esc
 refreshes the parsed document. Ordinary typing only reshapes the active text.
 
 ## 1. Parsing (`crates/mdview-core/src/markdown.rs`)
@@ -125,7 +125,7 @@ Each `Tab` builds a `rows::Rows` projection from `Document::blocks` and owns a
   before the rest is done add to it. What would go past the top or bottom
   of the document is dropped, and any other scroll, jump or reload drops
   the rest.
-- Edit and Preview send vertical wheel and touchpad events through
+- Source and Preview send vertical wheel and touchpad events through
   `Viewer::wheel` to the same `scroll::Motion`. Preview uses
   `List::without_scroll_wheel`. Edit handles horizontal movement directly.
   `Tab::motion_room` uses the measured preview rows or the source viewport

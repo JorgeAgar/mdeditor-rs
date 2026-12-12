@@ -43,6 +43,42 @@ impl Tab {
         self.editor.as_ref()?.live.as_ref()
     }
 
+    fn row_at(&self, y: Pixels) -> usize {
+        let top = self.list.logical_scroll_top().item_ix;
+        (top..self.rows.len())
+            .find(|&ix| self.list.bounds_for_item(ix).is_none_or(|r| r.bottom() > y))
+            .unwrap_or(self.rows.len().saturating_sub(1))
+    }
+
+    // A drag over rendered text can include Markdown that isn't visible.
+    // Replace only a span that matches the selected bytes in a single row.
+    fn selected_source(&self, selection: &Selection) -> Option<Range<usize>> {
+        let (start, end) = selection.ordered();
+        if start.key != end.key {
+            return None;
+        }
+        let hits = self.hits.borrow();
+        let hit = hits.iter().find(|h| {
+            h.key == start.key && h.base <= start.offset && end.offset <= h.base + h.text.len()
+        })?;
+        let range = self.row_bytes(self.row_at(hit.layout.bounds().top()));
+        let raw = &self.editor.as_ref()?.buffer.text[range.clone()];
+        let local = start.offset - hit.base..end.offset - hit.base;
+        let selected = hit.text.get(local.clone())?;
+        let offset = if let Some(pos) = raw.find(hit.text.as_ref()) {
+            pos + local.start
+        } else {
+            let mut matches = raw.match_indices(selected);
+            let (pos, _) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            pos
+        };
+        let at = range.start + offset;
+        Some(at..at + selected.len())
+    }
+
     fn row_bytes(&self, ix: usize) -> Range<usize> {
         let b = &self.editor.as_ref().unwrap().buffer;
         if self.rows.is_empty() {
@@ -52,7 +88,7 @@ impl Tab {
         b.lines[span.start]..b.line(span.end - 1).end
     }
 
-    fn activate(&mut self, at: usize, reveal: bool) {
+    pub(super) fn activate(&mut self, at: usize, reveal: bool) {
         self.preview();
         let b = &self.editor.as_ref().unwrap().buffer;
         let line = b.row(at);
@@ -228,30 +264,39 @@ impl LiveRow {
 }
 
 impl Viewer {
-    pub(super) fn toggle_live(&mut self, cx: &mut Context<Self>) {
+    // A preview with no focused block still accepts text. Load source only
+    // on the first edit, keeping opening and scrolling independent of it.
+    pub(super) fn begin_typing(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
-        if tab.live().is_some() {
-            tab.preview();
-        } else if tab.ensure_editor() {
-            let source = tab.editing();
-            if source {
-                tab.show_preview();
-            } else {
-                tab.preview();
-            }
-            let at = if source {
-                tab.editor.as_ref().unwrap().buffer.head
-            } else {
-                tab.row_bytes(tab.list.logical_scroll_top().item_ix).start
-            };
-            tab.activate(at, false);
-            tab.selection = None;
-            tab.motion.stop();
+        if tab.editing() || tab.live().is_some() {
+            return;
         }
-        self.selecting = None;
-        self.menu = None;
+        if !tab.ensure_editor() {
+            cx.notify();
+            return;
+        }
+        tab.preview();
+        let top = tab.list.logical_scroll_top();
+        let ed = tab.editor.as_ref().unwrap();
+        let range = if let Some(sel) = tab.selection.as_ref().filter(|s| !s.is_empty()) {
+            let Some(range) = tab.selected_source(sel) else {
+                return;
+            };
+            range
+        } else if ed.same_preview(top) {
+            ed.buffer.head..ed.buffer.head
+        } else {
+            let at = tab.row_bytes(top.item_ix).start;
+            at..at
+        };
+        tab.activate(range.start, true);
+        if !range.is_empty() {
+            tab.editor.as_mut().unwrap().buffer.goto(range.end, true);
+        }
+        tab.selection = None;
+        tab.motion.stop();
         cx.notify();
     }
 
@@ -259,29 +304,25 @@ impl Viewer {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        let top = tab.list.logical_scroll_top().item_ix;
-        let ix = (top..tab.rows.len())
-            .take_while(|&i| tab.list.bounds_for_item(i).is_some())
-            .find(|&i| {
-                tab.list
-                    .bounds_for_item(i)
-                    .is_some_and(|r| r.bottom() > e.position.y)
-            })
-            .unwrap_or(tab.rows.len().saturating_sub(1));
+        let ix = tab.row_at(e.position.y);
         let hit = text_at(&tab.hits.borrow(), tab.list.viewport_bounds(), e.position);
-        let entering = tab.live().is_none();
-        if entering {
-            self.toggle_live(cx);
-        }
         let tab = self.tabs.active_mut().unwrap();
-        let Some(live) = tab.live() else { return };
-        if !entering && live.ix == ix {
+        if !tab.ensure_editor() {
+            cx.notify();
+            return;
+        }
+        tab.selection = None;
+        self.selecting = None;
+        if tab.live().is_some_and(|l| l.ix == ix) {
             let ed = tab.editor.as_mut().unwrap();
             if let Some(at) = ed.live.as_ref().unwrap().hit(&ed.buffer, e.position) {
                 ed.select_at(at, e);
             }
         } else {
-            let range = tab.row_bytes(ix);
+            if tab.live().is_none() {
+                tab.preview();
+            }
+            let range = tab.row_bytes(ix.min(tab.rows.len().saturating_sub(1)));
             let raw = &tab.editor.as_ref().unwrap().buffer.text[range.clone()];
             let offset = hit.map_or(0, |h| source_offset(raw, &h.text, h.pos.offset - h.base));
             tab.activate(range.start + offset, false);
@@ -300,19 +341,18 @@ impl Viewer {
         }
     }
 
-    pub(super) fn live_input(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn preview_input(&self, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let tab = self.tabs.active().unwrap();
-        let live = tab.live().unwrap();
-        let list = tab.list.clone();
-        let ix = live.ix;
-        let pending = live.reveal.clone();
+        let reveal = tab
+            .live()
+            .map(|l| (tab.list.clone(), l.ix, l.reveal.clone()));
         canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 // If the caret row was outside the laid-out region, its
                 // overlay did not paint. Bring it into the next frame.
-                if pending.get()
+                if let Some((list, ix, pending)) = reveal
+                    && pending.get()
                     && list.bounds_for_item(ix).is_none_or(|row| {
                         let viewport = list.viewport_bounds();
                         row.top() >= viewport.bottom() || row.bottom() <= viewport.top()

@@ -277,15 +277,27 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let m = e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
+        if (m.control || m.platform) && matches!(key, "v" | "z" | "y")
+            || !(m.control || m.platform || m.alt)
+                && matches!(
+                    key,
+                    "enter" | "tab" | "left" | "right" | "backspace" | "delete"
+                )
+        {
+            self.begin_typing(cx);
+        }
         let Some(ed) = self.editor() else { return };
         if ed.live.is_some() && e.keystroke.key == "escape" {
-            self.toggle_live(cx);
+            let tab = self.tabs.active_mut().unwrap();
+            tab.preview();
+            tab.editor.as_mut().unwrap().last_preview = Some(tab.list.logical_scroll_top());
+            cx.notify();
             cx.stop_propagation();
             return;
         }
         let b = &mut ed.buffer;
-        let m = e.keystroke.modifiers;
-        let key = e.keystroke.key.as_str();
         let sel = b.selection();
         if m.control || m.platform {
             match key {
@@ -404,6 +416,7 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_typing(cx);
         if let Some(ed) = self.editor() {
             let b = &mut ed.buffer;
             let range = r

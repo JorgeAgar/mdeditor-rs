@@ -63,11 +63,11 @@ flowchart TD
     ipc --> cli
     main --> cli
     main --> viewer
-    viewer --> live["live.rs: inline Markdown in one preview row"]
+    viewer -->|Click or type in Preview| live["live.rs: editable Markdown row"]
     live --> position
     live --> buffer
     live -->|Other rows| rows
-    viewer --> editor["Edit mode: visible source lines"]
+    viewer --> editor["Source: visible source lines"]
     markdown -->|Block and child byte offsets| position["position.rs: map the top visible passage"]
     rows --> position
     position <-->|Source line| editor
@@ -215,7 +215,7 @@ classDiagram
         mtime: Option~SystemTime~
         list: ListState  scroll + measured heights
         scroll_rest: f32  rest of a key scroll, either way, for later frames
-        motion: Motion  shared by Edit and Preview
+        motion: Motion  shared by Source and Preview
         selection: Option~Selection~  cleared on reload
         hits: Hits  texts the last frame drew, for the mouse
     }
@@ -484,15 +484,16 @@ flowchart LR
 
 ## Editing a tab
 
-The first Edit or Live Preview reads UTF-8 source on demand. Preview-only tabs have no
-source allocation. Each editor keeps the saved text for exact conflict
+Both Preview and Source accept edits. Opening or scrolling a file in Preview
+keeps the source buffer unallocated. A click, text input or switching to
+Source loads UTF-8 on demand. New drafts start in Preview with a caret. Each editor keeps the saved text for exact conflict
 checks and a mutable string indexed by line starts. An edit shifts the
 following byte offsets and records the changed range. History retains up
 to 4096 changes or 8 MiB of text, plus room for one oversized change.
 Only visible lines are shaped. GPUI input ranges use UTF-16 and the
 buffer uses UTF-8 byte positions.
 
-Preview reparses a changed buffer once. File polling skips both editing modes,
+Preview reparses a changed buffer once. File polling skips Source, focused preview blocks,
 untitled drafts and unsaved changes. A save dialog follows the original
 tab ID even when the user switches tabs. A successful save updates the
 saved revision and file timestamp. Save As uses a no-clobber rename.
@@ -506,7 +507,7 @@ BOM and front matter even though those are hidden in Preview. Lists, table
 bodies and multi-block quotes have child offsets. Code chunks use their
 line counts. This keeps the source buffer lazy.
 
-When switching to Edit, `position.rs` maps the top visible preview row to
+When switching to Source, `position.rs` maps the top visible preview row to
 a source line. When switching to Preview, it searches the updated rows for
 the editor's top line and applies the fractional offset after GPUI measures
 the row. Within a multiline block this is an estimate. The beginning and end

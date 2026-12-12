@@ -45,6 +45,7 @@ impl Viewer {
         let mut tab = Tab::new(PathBuf::new(), Ok((markdown::parse(""), None)));
         tab.title = "Untitled.md".into();
         tab.editor = Some(Box::new(Editor::new(String::new())));
+        tab.activate(0, false);
         self.tabs.push(tab);
         self.menu = None;
         cx.notify();
@@ -183,18 +184,9 @@ impl Viewer {
             )
             .when_some(active, |d, tab| {
                 d.child(
-                    button(if tab.editing() { "Preview" } else { "Edit" })
+                    button(if tab.editing() { "Preview" } else { "Source" })
                         .text_color(theme.link)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
-                )
-                .child(
-                    button(if tab.live().is_some() {
-                        "Done"
-                    } else {
-                        "Live Preview"
-                    })
-                    .text_color(theme.link)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
                 )
                 .child(
                     button("Save")

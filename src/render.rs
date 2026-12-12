@@ -1070,6 +1070,7 @@ fn rich_text(
                 return;
             }
             if let Some(link) = link_ids.get(ix).and_then(|i| links.get(*i as usize)) {
+                cx.stop_propagation();
                 follow_link(&viewer, &base, link, window, cx);
             }
         });

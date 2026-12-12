@@ -39,7 +39,6 @@ actions!(
     mdeditor,
     [
         ToggleEdit,
-        ToggleLive,
         Save,
         SaveAs,
         NewFile,
@@ -1526,7 +1525,7 @@ impl Render for Viewer {
                 let doc = tab.doc.clone();
                 let rows = tab.rows.clone();
                 let inline = tab.live_row();
-                let input = live.then(|| self.live_input(cx));
+                let input = self.preview_input(tab, cx);
                 div()
                     .relative()
                     .id(("tab-doc", tab.doc_id))
@@ -1541,7 +1540,20 @@ impl Render for Viewer {
                         .without_scroll_wheel()
                         .size_full(),
                     )
-                    .children(input)
+                    .child(input)
+                    .when(!live, |d| {
+                        d.on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
+                            // A drag still selects rendered text across blocks.
+                            if let gpui::ClickEvent::Mouse(click) = e
+                                && click.down.button == MouseButton::Left
+                                && click.down.click_count <= 1
+                                && !click.down.modifiers.shift
+                                && !this.has_selection()
+                            {
+                                this.live_click(&click.down, cx);
+                            }
+                        }))
+                    })
                     .into_any_element()
             }
             None => self.render_empty(&theme).into_any_element(),
@@ -1549,7 +1561,6 @@ impl Render for Viewer {
 
         div()
             .id("viewer")
-            .on_action(cx.listener(|this, _: &ToggleLive, _, cx| this.toggle_live(cx)))
             .key_context(if editing || live { "Editor" } else { "Viewer" })
             .on_key_down(cx.listener(Self::source_key))
             .on_action(cx.listener(|this, _: &ToggleEdit, _, cx| this.toggle(cx)))
@@ -1657,7 +1668,7 @@ impl Render for Viewer {
                             if let Some(tab) = this.tabs.active_mut() {
                                 tab.motion.stop();
                             }
-                            if live || (!editing && e.modifiers.alt) {
+                            if live {
                                 this.live_click(e, cx);
                             } else if this.editor().is_none() {
                                 this.start_selection(e, cx);

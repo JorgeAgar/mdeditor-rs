@@ -3,19 +3,18 @@
 # mdeditor-rs
 
 A native Markdown editor built on [markdown-viewer-zed](https://github.com/JorgeAgar/markdown-viewer-zed)
-and GPUI. Existing files open in the original rendered view. Choose **Edit**
-to change the Markdown, then **Preview** to see your changes before saving.
-Choose **New** for an empty draft.
+and GPUI. Both views are editable. Files and new drafts open in **Preview**.
+Click a passage to edit its Markdown in place. Other blocks stay formatted.
+Click another block or press **Esc** to render the previous one. You can
+also start typing immediately at the top of a newly opened file.
 
-**Alt-click** (Option-click on macOS) a passage to edit it directly in preview,
-or choose **Live Preview** and click where you want to type. The active
-block shows its Markdown. Other blocks stay formatted. Click another block
-to render the previous one. **Done** or **Esc** returns to reading without
-saving. Use **Save** to write the changes.
+Use **Source** or **Ctrl+E** to edit the whole Markdown document, then
+**Preview** or **Ctrl+E** to switch back. Both views share the same undo
+history. Use **Save** to write your changes.
 
-In Live Preview, Ctrl+A selects the active block. Use **Edit** for selections
-spanning multiple blocks. Click placement is approximate where formatting
-hides source characters, for example inside a link.
+In Preview, Ctrl+A selects the active block while editing. Use **Source**
+to edit a selection spanning multiple blocks. Click placement is approximate
+where formatting hides source characters, for example inside a link.
 
 ## Usage
 
@@ -32,7 +31,7 @@ different line heights. Toggle back without scrolling to retain the original
 cursor and selection. Each tab keeps its own undo history. A dot marks unsaved changes.
 Use Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+Z and Ctrl+Shift+Z in the editor, or the
 corresponding Command shortcuts on macOS. Shift with the arrows extends a
-selection. Long lines scroll horizontally. Editing requires UTF-8.
+selection. Long lines scroll horizontally in Source. Editing requires UTF-8.
 
 **Save** checks for conflicting file contents, writes a temporary file and
 then replaces the original. **Save As** requires a new filename. If a file
@@ -42,8 +41,7 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 | Key                                  | Action                                    |
 | ------------------------------------ | ----------------------------------------- |
 | `Ctrl+N` / `Cmd+N` | New draft |
-| `Ctrl+E` / `Cmd+E` | Toggle Edit and Preview |
-| `Ctrl+Shift+E` / `Cmd+Shift+E` | Toggle Live Preview |
+| `Ctrl+E` / `Cmd+E` | Toggle Source and Preview |
 | `Ctrl+S` / `Cmd+S` | Save |
 | `Ctrl+Shift+S` / `Cmd+Shift+S` | Save As |
 | `Ctrl+O`                             | Open files (native file picker)           |
@@ -53,8 +51,8 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 | `Ctrl+R` / `F5`                      | Reload                                    |
 | `Ctrl+Q`                             | Quit                                      |
 | `Ctrl+C` / `Ctrl+A`                  | Copy the selected text / select all       |
-| `Esc`                                | Close the context menu, or clear the selection |
-| `↑ ↓` `j k` `PgUp PgDn` `Space` `Shift+Space` `Home End` `g G` | Scroll        |
+| `Esc`                                | Render the active block, close the menu, or clear selection |
+| `↑ ↓` `PgUp PgDn` `Home End` | Scroll when no block has focus |
 | `Cmd+O` / `Cmd+W` (macOS)          | Open files / close tab                    |
 | `Cmd+R` / `Cmd+Q` (macOS)          | Reload / quit                             |
 | `Cmd+Shift+]` / `Cmd+Shift+[` (macOS) | Next / previous tab                     |
@@ -63,7 +61,7 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 
 ## Preview
 
-In both Edit and Preview, the mouse wheel glides smoothly and a touchpad
+In both Source and Preview, the mouse wheel glides smoothly and a touchpad
 swipe slows to a stop after you lift your fingers. Click to stop scrolling.
 Typing or moving the caret also stops the glide. In Preview, you can drag
 the scrollbar or click its track to move a page.
@@ -89,7 +87,7 @@ You can also drag files onto the window. Clicking a link to a local `.md` file
 opens it in a new tab, `#anchor` links scroll to the matching heading (repeated
 headings are `#name-1`, `#name-2`…, as on GitHub), and footnote references
 jump to their footnote. Clean tabs in Preview reload automatically when they change on
-disk.
+disk unless a block is being edited.
 
 `-n` / `--new` starts a separate instance. `MDVIEW_FONT` and `MDVIEW_MONO_FONT`
 override the fonts. macOS prefers Helvetica Neue when Inter and IBM Plex Sans
@@ -105,8 +103,8 @@ are unavailable, preserving bold and italic formatting.
 - **Files are parsed in parallel with startup.** A worker thread reads and
   parses the files (`pulldown-cmark`) while GPUI connects to Wayland/X11, loads
   the fonts and creates the GPU context.
-- **Parsing on demand.** Typing updates the source buffer. Returning to
-  Preview parses changed text once. Each frame reuses the parsed blocks.
+- **Parsing on demand.** Typing updates the source buffer. Leaving an edited
+  block or returning to Preview parses changed text once. Each frame reuses the parsed blocks.
 - **Virtualized list.** As in Zed's Markdown preview, only the rows on
   screen get laid out; large tables, lists, code blocks and quotes are split
   across rows so huge documents stay smooth to scroll.
