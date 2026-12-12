@@ -4199,3 +4199,21 @@ fn editor_wheel_glides_and_stops_at_edges_and_on_input() {
     cx.dispatch_action(ToggleEdit);
     assert!(!motion_active(&v, cx));
 }
+
+#[test]
+fn editor_motion_is_independent_of_unmeasured_preview_rows() {
+    let (v, cx) = scrolling_editor();
+    let start = Instant::now();
+    with_tab(&v, cx, |tab| {
+        // A newly opened preview can still be waiting for its first layout.
+        tab.list.reset(1);
+        assert!(tab.unmeasured());
+        let available = tab.motion_room().down;
+        assert!(available > 200.);
+        tab.motion.wheel(200., start);
+        assert!(!tab.advance_motion(at(start, 200)));
+        let room = tab.motion_room();
+        assert_eq!(room.up, 200.);
+        assert_eq!(room.down, available - 200.);
+    });
+}
