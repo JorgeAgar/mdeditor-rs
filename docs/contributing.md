@@ -12,7 +12,7 @@ You need:
   `libxkbcommon`, `fontconfig`, `freetype2`, and a Vulkan loader. Arch:
   `sudo pacman -S wayland libxkbcommon libxcb fontconfig freetype2 vulkan-icd-loader`.
 - **A Vulkan driver** for your GPU: `vulkan-intel`, `vulkan-radeon`, or the
-  NVIDIA driver. Without one, mdview falls back to lavapipe (software
+  NVIDIA driver. Without one, mdeditor falls back to lavapipe (software
   rendering). It works, but it's slow.
 - **A desktop file portal** (`xdg-desktop-portal` plus a backend such as
   `-gtk` or `-gnome`). The `Ctrl+O` file picker needs it.
@@ -31,12 +31,12 @@ automatically the first time you build.
 ## Build, run, test
 
 ```sh
-cargo build --release                 # full LTO, ~1 min for mdview itself; the first build compiles GPUI (several minutes)
-./target/release/mdview examples/demo.md examples/second.md
-./target/release/mdview -n FILE       # separate instance (doesn't use or create the socket)
+cargo build --release                 # full LTO, ~1 min for mdeditor itself; the first build compiles GPUI (several minutes)
+./target/release/mdeditor examples/demo.md examples/second.md
+./target/release/mdeditor -n FILE       # separate instance (doesn't use or create the socket)
 scripts/check.sh                      # fmt, guards, clippy and every test; must pass before each commit
 cargo test -p mdview-core             # just the parser tests (seconds, no GPUI)
-cargo install --path .                # installs `mdview` into ~/.cargo/bin
+cargo install --path .                # installs `mdeditor` into ~/.cargo/bin
 ```
 
 `MDVIEW_TRACE_STARTUP=1` prints the time to the first frame. See
@@ -52,7 +52,7 @@ Run this before you call a UI change done:
 - [ ] `examples/demo.md` renders correctly in **dark and light** mode
 - [ ] Tabs: switch with a click and with `Ctrl+Tab`; close with `×`, middle
       click and `Ctrl+W`
-- [ ] Running `mdview other.md` while a window is open adds a tab, and the
+- [ ] Running `mdeditor other.md` while a window is open adds a tab, and the
       command exits immediately
 - [ ] Links: `#anchor` scrolls, the link to `second.md` opens a tab, `https://`
       opens the browser

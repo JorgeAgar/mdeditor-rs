@@ -50,16 +50,16 @@ jobs:
         run: cargo build --locked --release --target "$TARGET"
       - name: Package and verify tarball
         run: |
-          archive="mdview-${GITHUB_REF_NAME}-linux-x86_64"
+          archive="mdeditor-${GITHUB_REF_NAME}-linux-x86_64"
           mkdir -p "$RUNNER_TEMP/dist/$archive"
-          cp "target/$TARGET/release/mdview" README.md "$RUNNER_TEMP/dist/$archive/"
+          cp "target/$TARGET/release/mdeditor" README.md "$RUNNER_TEMP/dist/$archive/"
           cp docs/releases.md "$RUNNER_TEMP/dist/$archive/RELEASES.md"
           cp assets/icon.svg "$RUNNER_TEMP/dist/$archive/"
           tar -C "$RUNNER_TEMP/dist" -czf "$RUNNER_TEMP/dist/$archive.tar.gz" "$archive"
           mkdir -p "$RUNNER_TEMP/verify"
           tar -C "$RUNNER_TEMP/verify" -xzf "$RUNNER_TEMP/dist/$archive.tar.gz"
-          "$RUNNER_TEMP/verify/$archive/mdview" --help
-          ldd "$RUNNER_TEMP/verify/$archive/mdview" | tee "$RUNNER_TEMP/linked-libraries.txt"
+          "$RUNNER_TEMP/verify/$archive/mdeditor" --help
+          ldd "$RUNNER_TEMP/verify/$archive/mdeditor" | tee "$RUNNER_TEMP/linked-libraries.txt"
           if grep -q 'not found' "$RUNNER_TEMP/linked-libraries.txt"; then
             exit 1
           fi
@@ -97,5 +97,5 @@ jobs:
           sha256sum * > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" ./* \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "mdview $GITHUB_REF_NAME" --generate-notes \
+            --title "mdeditor $GITHUB_REF_NAME" --generate-notes \
             --notes "See docs/releases.md for installation and runtime requirements. SHA-256 checksums are attached."

@@ -1,0 +1,263 @@
+//! UTF-8 source and byte offsets. Only edited tabs allocate a buffer.
+use std::{
+    collections::VecDeque,
+    fs,
+    io::{self, Write},
+    ops::Range,
+    path::Path,
+};
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Default)]
+pub(super) struct Buffer {
+    pub text: String,
+    pub lines: Vec<usize>,
+    pub head: usize,
+    pub anchor: usize,
+    pub marked: Option<Range<usize>>,
+    pub stale: bool,
+    saved: String,
+    undo: VecDeque<Change>,
+    redo: Vec<Change>,
+    history_bytes: usize,
+    revision: u64,
+    saved_revision: u64,
+    serial: u64,
+}
+
+struct Change {
+    start: usize,
+    old: String,
+    new: String,
+    before: u64,
+    after: u64,
+}
+
+impl Buffer {
+    pub fn new(text: String) -> Self {
+        let mut lines = vec![0];
+        lines.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        Self {
+            saved: text.clone(),
+            text,
+            lines,
+            ..Default::default()
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.revision != self.saved_revision
+    }
+    pub fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+    pub fn row(&self, at: usize) -> usize {
+        self.lines.partition_point(|&i| i <= at) - 1
+    }
+    pub fn line(&self, row: usize) -> Range<usize> {
+        let start = self.lines[row];
+        let end = self.lines.get(row + 1).map_or(self.text.len(), |&next| {
+            let end = next - 1;
+            if end > start && self.text.as_bytes()[end - 1] == b'\r' {
+                end - 1
+            } else {
+                end
+            }
+        });
+        start..end
+    }
+
+    pub fn previous(&self) -> usize {
+        self.text[..self.head]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+    pub fn next(&self) -> usize {
+        self.head
+            + self.text[self.head..]
+                .graphemes(true)
+                .next()
+                .map_or(0, str::len)
+    }
+    pub fn word_left(&self) -> usize {
+        self.text[..self.head]
+            .unicode_word_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+    pub fn word_right(&self) -> usize {
+        self.text[self.head..]
+            .unicode_word_indices()
+            .next()
+            .map_or(self.text.len(), |(i, w)| self.head + i + w.len())
+    }
+    pub fn vertical(&self, delta: isize) -> usize {
+        let row = self.row(self.head);
+        let col = self.text[self.lines[row]..self.head]
+            .graphemes(true)
+            .count();
+        let dest = self.line(row.saturating_add_signed(delta).min(self.lines.len() - 1));
+        self.text[dest.clone()]
+            .grapheme_indices(true)
+            .nth(col)
+            .map_or(dest.end, |(i, _)| dest.start + i)
+    }
+
+    pub fn goto(&mut self, at: usize, extend: bool) {
+        self.marked = None;
+        self.head = at;
+        if !extend {
+            self.anchor = at;
+        }
+    }
+
+    fn apply(&mut self, range: Range<usize>, insert: &str, revision: u64) {
+        let first = self.row(range.start) + 1;
+        let last = self.row(range.end) + 1;
+        if insert.len() != range.len() {
+            for offset in &mut self.lines[last..] {
+                *offset = *offset - range.len() + insert.len();
+            }
+        }
+        if first != last || insert.contains('\n') {
+            self.lines.splice(
+                first..last,
+                insert.match_indices('\n').map(|(i, _)| range.start + i + 1),
+            );
+        }
+        let end = range.start + insert.len();
+        self.text.replace_range(range, insert);
+        self.goto(end, false);
+        self.revision = revision;
+        self.stale = true;
+    }
+
+    pub fn edit(&mut self, range: Range<usize>, insert: &str) {
+        if &self.text[range.clone()] == insert {
+            self.goto(range.start + insert.len(), false);
+            return;
+        }
+        self.serial += 1;
+        for c in self.redo.drain(..) {
+            self.history_bytes -= c.old.len() + c.new.len();
+        }
+        self.history_bytes += range.len() + insert.len();
+        self.undo.push_back(Change {
+            start: range.start,
+            old: self.text[range.clone()].into(),
+            new: insert.into(),
+            before: self.revision,
+            after: self.serial,
+        });
+        while self.undo.len() > 4096
+            || (self.history_bytes > 8 * 1024 * 1024 && self.undo.len() > 1)
+        {
+            let c = self.undo.pop_front().unwrap();
+            self.history_bytes -= c.old.len() + c.new.len();
+        }
+        self.apply(range, insert, self.serial);
+    }
+
+    pub fn history(&mut self, redo: bool) {
+        if redo {
+            if let Some(c) = self.redo.pop() {
+                self.apply(c.start..c.start + c.old.len(), &c.new, c.after);
+                self.undo.push_back(c);
+            }
+        } else if let Some(c) = self.undo.pop_back() {
+            self.apply(c.start..c.start + c.new.len(), &c.old, c.before);
+            self.redo.push(c);
+        }
+    }
+
+    pub fn utf16(&self, at: usize) -> usize {
+        self.text[..at].encode_utf16().count()
+    }
+    pub fn bytes(text: &str, index: usize) -> usize {
+        let mut n = 0;
+        for (i, ch) in text.char_indices() {
+            n += ch.len_utf16();
+            if n > index {
+                return i;
+            }
+        }
+        text.len()
+    }
+
+    /// Write beside the destination so a failed write leaves the original intact.
+    pub fn save(&mut self, path: &Path, create: bool) -> io::Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        tmp.write_all(self.text.as_bytes())?;
+        if !create {
+            let meta = fs::symlink_metadata(path)?;
+            if !meta.is_file() || meta.permissions().readonly() {
+                return Err(io::Error::other("Cannot replace this file. Use Save As."));
+            }
+            tmp.as_file().set_permissions(meta.permissions())?;
+        }
+        tmp.as_file().sync_all()?;
+        if create {
+            tmp.persist_noclobber(path)?;
+        } else {
+            if fs::read(path)? != self.saved.as_bytes() {
+                return Err(io::Error::other(
+                    "File changed on disk. Use Save As to keep both versions.",
+                ));
+            }
+            tmp.persist(path)?;
+        }
+        self.saved.clone_from(&self.text);
+        self.saved_revision = self.revision;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_lines_and_history() {
+        let mut b = Buffer::new("a😀\r\nb\n".into());
+        assert_eq!(b.line(0), 0..5);
+        assert_eq!(b.utf16(5), 3);
+        assert_eq!(Buffer::bytes(&b.text, 3), 5);
+        b.goto(7, false);
+        assert_eq!(b.word_left(), 0);
+        assert_eq!(b.word_right(), 8);
+        assert_eq!(b.previous(), 5);
+        b.edit(1..8, "ñ\nxy");
+        assert_eq!(b.lines, [0, 4, 7]);
+        assert_eq!(b.text, "añ\nxy\n");
+        assert_eq!(b.vertical(-1), 3);
+        b.history(false);
+        assert_eq!(b.text, "a😀\r\nb\n");
+        assert_eq!(b.lines, [0, 7, 9]);
+        assert!(!b.dirty());
+        b.history(true);
+        assert!(b.dirty());
+        assert_eq!(b.text, "añ\nxy\n");
+    }
+
+    #[test]
+    fn saves_and_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.md");
+        let mut b = Buffer::new(String::new());
+        b.edit(0..0, "# Hello");
+        b.save(&path, true).unwrap();
+        assert!(!b.dirty());
+        b.history(false);
+        b.edit(0..0, "other");
+        assert!(b.dirty());
+        assert!(b.save(&path, true).is_err());
+        b.save(&path, false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "other");
+        fs::write(&path, "external").unwrap();
+        b.edit(0..0, "!");
+        assert!(b.save(&path, false).is_err());
+        assert!(b.dirty());
+        assert_eq!(fs::read_to_string(path).unwrap(), "external");
+    }
+}

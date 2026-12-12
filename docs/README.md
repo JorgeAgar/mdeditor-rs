@@ -1,6 +1,6 @@
-# mdview documentation
+# mdeditor documentation
 
-mdview is a read-only Markdown viewer that should start as fast as possible.
+mdeditor is a Markdown editor that should start as fast as possible.
 It's built on [GPUI](https://gpui.rs), the GPU-accelerated UI framework behind
 the Zed editor. These docs are for people and AI agents who want to work on it.
 
@@ -18,7 +18,7 @@ the Zed editor. These docs are for people and AI agents who want to work on it.
 
 **Non-goals.** These are out of scope:
 
-- Editing, showing the Markdown source, or split views.
+- Split views.
 - Plugins, settings UI, or project/workspace concepts.
 - Anything that adds noticeable startup cost without a clear reason. See the
   [performance rules](contributing.md#performance-rules).
@@ -42,16 +42,19 @@ AI agents should also read [`AGENTS.md`](../AGENTS.md) in the repo root.
 
 ```mermaid
 flowchart LR
-    CLI["mdview a.md b.md"] -->|instance already running?| SOCK{{"Native IPC"}}
+    CLI["mdeditor a.md b.md"] -->|instance already running?| SOCK{{"Native IPC"}}
     SOCK -->|yes: send paths, exit in ~4 ms| RUN["Running window"]
     SOCK -->|no| BOOT["Cold start: GPUI + native GPU backend + fonts"]
     BOOT --> RUN
     RUN --> TABS["Tabs"]
+    TABS -->|Edit| SOURCE["UTF-8 buffer"]
+    SOURCE -->|Preview| DOC
+    SOURCE -->|Save| FILE["Local file"]
     TABS --> DOC["Parsed document (block model)"]
     DOC --> LIST["Virtualized list: only visible blocks are laid out"]
     LIST --> GPU["GPU frame"]
 ```
 
-mdview renders these Mermaid diagrams itself (see
-[rendering.md](rendering.md#mermaid-diagrams)), so `mdview docs/*.md` is a
+mdeditor renders these Mermaid diagrams itself (see
+[rendering.md](rendering.md#mermaid-diagrams)), so `mdeditor docs/*.md` is a
 good way to read these docs.

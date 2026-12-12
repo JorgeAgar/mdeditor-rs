@@ -130,11 +130,11 @@ pub fn start(standalone: bool, paths: &[PathBuf]) -> Instance {
     let sid = match identity() {
         Ok(sid) => sid,
         Err(e) => {
-            eprintln!("mdview: single-instance identity: {e}");
+            eprintln!("mdeditor: single-instance identity: {e}");
             return Instance::Primary(None);
         }
     };
-    let name = HSTRING::from(format!(r"\\.\pipe\mdview-{sid}"));
+    let name = HSTRING::from(format!(r"\\.\pipe\mdeditor-{sid}"));
     let message = encode(paths);
     if handoff(&name, &message).is_ok() {
         return Instance::Forwarded;
@@ -149,7 +149,7 @@ pub fn start(standalone: bool, paths: &[PathBuf]) -> Instance {
             if handoff(&name, &message).is_ok() {
                 return Instance::Forwarded;
             }
-            eprintln!("mdview: single-instance pipe unavailable: {e}");
+            eprintln!("mdeditor: single-instance pipe unavailable: {e}");
             Instance::Primary(None)
         }
     }
@@ -246,7 +246,7 @@ pub fn open_file(path: &std::path::Path) {
         );
         if (result.0 as isize) <= 32 {
             eprintln!(
-                "mdview: failed to open local file (Windows shell error {})",
+                "mdeditor: failed to open local file (Windows shell error {})",
                 result.0 as isize
             );
         }
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn pipe_handoff_and_exclusive_ownership() {
         let sid = identity().unwrap();
-        let name = HSTRING::from(format!(r"\\.\pipe\mdview-test-{}", std::process::id()));
+        let name = HSTRING::from(format!(r"\\.\pipe\mdeditor-test-{}", std::process::id()));
         let server = create(&name, &sid).unwrap();
         assert!(create(&name, &sid).is_err());
         let paths = vec![PathBuf::from(r"C:\test.md")];

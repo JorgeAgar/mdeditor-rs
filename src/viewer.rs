@@ -1,5 +1,10 @@
 //! The single window: a tab bar plus the rendered document of the active tab.
 
+mod buffer;
+mod editor;
+mod files;
+use editor::Editor;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -29,8 +34,12 @@ use crate::{
 };
 
 actions!(
-    mdview,
+    mdeditor,
     [
+        ToggleEdit,
+        Save,
+        SaveAs,
+        NewFile,
         Open,
         CloseTab,
         NextTab,
@@ -146,6 +155,9 @@ fn next_id() -> u64 {
 }
 
 struct Tab {
+    editor: Option<Box<Editor>>,
+    warning: Option<SharedString>,
+    confirm_close: bool,
     /// Unique among tabs, so a scrollbar drag knows if its tab is still active.
     id: u64,
     /// Fresh on every tab creation and document reload, scoping per-row GPUI
@@ -191,6 +203,9 @@ impl Tab {
         let list = ListState::new(rows.len(), ListAlignment::Top, px(LIST_OVERDRAW));
         let image_stamps = snapshot_image_stamps(&doc, &base_dir);
         Self {
+            editor: None,
+            warning: None,
+            confirm_close: false,
             id: next_id(),
             doc_id: next_id(),
             path,
@@ -634,6 +649,11 @@ impl Viewer {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| this.may_close(cx))
+                .unwrap_or(true)
+        });
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
 
@@ -749,7 +769,14 @@ impl Viewer {
     fn poll_changes(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
         for tab in self.tabs.iter_mut() {
+            if tab.path.as_os_str().is_empty() || tab.dirty() {
+                continue;
+            }
             if needs_reload(tab.mtime, modified(&tab.path)) {
+                if tab.editing() {
+                    continue;
+                }
+                tab.editor = None;
                 let (_, res) = load(tab.path.clone());
                 let (old, prev_stamps) = tab.replace(res);
                 forget_images(
@@ -768,6 +795,12 @@ impl Viewer {
     }
 
     fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.tabs.iter().nth(ix).is_some_and(Tab::dirty) {
+            self.tabs.activate(ix);
+            self.tabs.active_mut().unwrap().confirm_close = true;
+            cx.notify();
+            return;
+        }
         if self.tabs.close(ix).is_some() {
             cx.notify();
         }
@@ -1291,6 +1324,9 @@ impl Viewer {
                     .when(!active, |d| {
                         d.text_color(theme.muted).hover(|s| s.bg(theme.hover))
                     })
+                    .when(tab.dirty(), |d| {
+                        d.child(div().text_color(theme.link).child("●"))
+                    })
                     .child(tab.title.clone())
                     .child(
                         div()
@@ -1332,12 +1368,12 @@ impl Viewer {
                 div()
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("mdview"),
+                    .child("mdeditor"),
             )
             .child(if cfg!(target_os = "macos") {
-                "Drop a Markdown file here, or press Cmd+O"
+                "Click New, drop a Markdown file here, or press Cmd+O"
             } else {
-                "Drop a Markdown file here, or press Ctrl+O"
+                "Click New, drop a Markdown file here, or press Ctrl+O"
             })
     }
 }
@@ -1360,8 +1396,8 @@ impl Render for Viewer {
         }
 
         let title: SharedString = match self.tabs.active() {
-            Some(t) => format!("{} — mdview", t.title).into(),
-            None => "mdview".into(),
+            Some(t) => format!("{} — mdeditor", t.title).into(),
+            None => "mdeditor".into(),
         };
         if title != self.window_title {
             window.set_window_title(&title);
@@ -1370,15 +1406,25 @@ impl Render for Viewer {
 
         // The document's size: the window minus the tab bar.
         let win_size = window.viewport_size();
-        let viewport = (f32::from(win_size.height) - TAB_BAR_HEIGHT).max(0.);
+        let notice = self
+            .tabs
+            .active()
+            .is_some_and(|t| t.warning.is_some() || t.confirm_close);
+        let viewport = if notice {
+            self.tabs
+                .active()
+                .map_or(0., |t| f32::from(t.list.viewport_bounds().size.height))
+        } else {
+            (f32::from(win_size.height) - TAB_BAR_HEIGHT).max(0.)
+        };
         let active = self.tabs.active_index();
         for (ix, tab) in self.tabs.iter_mut().enumerate() {
-            if ix != active {
+            if ix != active || tab.editing() {
                 // Background tabs don't keep gliding.
                 tab.motion.stop();
             }
         }
-        if let Some(tab) = self.tabs.active_mut() {
+        if let Some(tab) = self.tabs.active_mut().filter(|t| !t.editing()) {
             let last_bounds = tab.list.viewport_bounds().size;
             let bounds_changed = (f32::from(last_bounds.width) - f32::from(win_size.width)).abs()
                 > 0.5
@@ -1422,8 +1468,14 @@ impl Render for Viewer {
             // Its tab was switched away or closed.
             self.selecting = None;
         }
-        let scrollbar = self.render_scrollbar(viewport, &theme, cx);
+        let editing = self.tabs.active().is_some_and(Tab::editing);
+        let scrollbar = if editing {
+            None
+        } else {
+            self.render_scrollbar(viewport, &theme, cx)
+        };
         let content = match self.tabs.active() {
+            Some(_) if editing => self.source_view(theme, cx).into_any_element(),
             Some(tab) => {
                 // This frame's texts add themselves as they're positioned.
                 tab.hits.borrow_mut().clear();
@@ -1457,7 +1509,18 @@ impl Render for Viewer {
 
         div()
             .id("viewer")
-            .key_context("Viewer")
+            .key_context(if editing { "Editor" } else { "Viewer" })
+            .on_key_down(cx.listener(Self::source_key))
+            .on_action(cx.listener(|this, _: &ToggleEdit, _, cx| this.toggle(cx)))
+            .on_action(cx.listener(|this, _: &NewFile, _, cx| this.new_file(cx)))
+            .on_action(cx.listener(|this, _: &Save, _, cx| this.save(false, cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, _, cx| this.save(true, cx)))
+            .on_action(cx.listener(|this, _: &Quit, _, cx| {
+                cx.stop_propagation();
+                if this.may_close(cx) {
+                    cx.quit();
+                }
+            }))
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -1488,6 +1551,10 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &Reload, window, cx| {
                 if let Some(tab) = this.tabs.active_mut() {
+                    if tab.dirty() || tab.path.as_os_str().is_empty() {
+                        return;
+                    }
+                    tab.editor = None;
                     let (_, res) = load(tab.path.clone());
                     let (old, _) = tab.replace(res);
                     // An explicit reload reads every image again.
@@ -1531,18 +1598,22 @@ impl Render for Viewer {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.open_paths(paths.paths().to_vec(), cx);
             }))
-            .when(!self.tabs.is_empty(), |d| {
-                d.child(self.render_tab_bar(&theme, cx))
-            })
+            .child(self.toolbar(theme, cx))
+            .when(notice, |d| d.child(self.notice(cx)))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .relative()
-                    .on_scroll_wheel(
-                        cx.listener(|this, e: &ScrollWheelEvent, _, cx| this.wheel(e, cx)),
-                    )
+                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                        if let Some(ed) = this.editor() {
+                            ed.wheel(e);
+                            cx.notify();
+                        } else {
+                            this.wheel(e, cx);
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {
@@ -1550,13 +1621,15 @@ impl Render for Viewer {
                             if let Some(tab) = this.tabs.active_mut() {
                                 tab.motion.stop();
                             }
-                            this.start_selection(e, cx);
+                            if this.editor().is_none() {
+                                this.start_selection(e, cx);
+                            }
                         }),
                     )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                            if !this.tabs.is_empty() {
+                            if this.editor().is_none() && !this.tabs.is_empty() {
                                 this.menu = Some(e.position);
                                 cx.notify();
                             }

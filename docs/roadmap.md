@@ -8,7 +8,7 @@ open an issue (or ask the maintainer) so the scope gets agreed first.
 - [ ] **`.desktop` file + MIME association**, so `.md` files can be opened from
       file managers with a double click. Add an install target or a small
       script.
-- [ ] **App icon.** Install `assets/icon.svg` under the `mdview` app id.
+- [ ] **App icon.** Install `assets/icon.svg` under the `mdeditor` app id.
 - [ ] **Packaging:** an AUR `PKGBUILD`, maybe Flatpak.
 
 ## Rendering

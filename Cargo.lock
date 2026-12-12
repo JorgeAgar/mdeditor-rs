@@ -3454,7 +3454,9 @@ dependencies = [
  "resvg",
  "serde_json",
  "smol",
+ "tempfile",
  "ttf-parser 0.25.1",
+ "unicode-segmentation",
  "windows 0.61.3",
  "zed-reqwest",
 ]

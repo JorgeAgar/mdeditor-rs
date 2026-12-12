@@ -79,7 +79,7 @@ fn starts_on_the_last_loaded_tab() {
     let (v, cx) = open_docs(&["a.md", "b.md", "c.md"]);
     assert_eq!(titles(&v, cx), ["a.md", "b.md", "c.md"]);
     assert_eq!(active(&v, cx).as_deref(), Some("c.md"));
-    assert_eq!(window_title(&v, cx), "c.md — mdview");
+    assert_eq!(window_title(&v, cx), "c.md — mdeditor");
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn next_and_previous_tab_wrap_around() {
     cx.dispatch_action(PrevTab);
     cx.dispatch_action(PrevTab);
     assert_eq!(active(&v, cx).as_deref(), Some("c.md"));
-    assert_eq!(window_title(&v, cx), "c.md — mdview");
+    assert_eq!(window_title(&v, cx), "c.md — mdeditor");
 }
 
 #[test]
@@ -111,10 +111,10 @@ fn close_tab_activates_the_neighbor_then_closes_the_window() {
     assert_eq!(active(&v, cx).as_deref(), Some("c.md"), "right neighbor");
     cx.dispatch_action(CloseTab);
     assert_eq!(active(&v, cx).as_deref(), Some("a.md"), "left neighbor");
-    assert_eq!(window_title(&v, cx), "a.md — mdview");
+    assert_eq!(window_title(&v, cx), "a.md — mdeditor");
     cx.dispatch_action(CloseTab);
     assert!(titles(&v, cx).is_empty());
-    assert_eq!(window_title(&v, cx), "mdview");
+    assert_eq!(window_title(&v, cx), "mdeditor");
     // Tab actions without tabs are no-ops.
     cx.dispatch_action(NextTab);
     cx.dispatch_action(PrevTab);
@@ -163,7 +163,7 @@ fn open_paths_dedupes_skips_directories_and_shows_errors() {
 #[test]
 fn open_paths_activates_the_last_path_like_startup() {
     // Issue #30: open tabs were activated as they came up and new files
-    // only after the loop, so `mdview new.md existing.md` ended on new.md.
+    // only after the loop, so `mdeditor new.md existing.md` ended on new.md.
     // A batch ends on its last (non-directory) path, as at startup.
     let dir = TempDir::new("open-order");
     for n in ["old.md", "a.md", "b.md"] {
@@ -3970,4 +3970,83 @@ fn a_right_click_moves_an_open_context_menu() {
     cx.simulate_click(copy.center(), Default::default());
     cx.run_until_parked();
     assert_eq!(clipboard(cx).as_deref(), Some("kept"));
+}
+
+#[test]
+fn source_preview_save_and_conflict() {
+    let dir = TempDir::new("edit");
+    let path = dir.join("draft.md");
+    std::fs::write(&path, "old").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("jkg");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("second");
+    cx.simulate_keystrokes("backspace ctrl-z");
+    cx.dispatch_action(ToggleEdit);
+    assert!(active_text(&v, cx).contains("second"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    cx.dispatch_action(Save);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "jkg\nsecond");
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_input("!");
+    std::fs::write(&path, "from another editor").unwrap();
+    v.update(cx, |v, cx| v.poll_changes(cx));
+    cx.dispatch_action(Reload);
+    cx.dispatch_action(Save);
+    cx.dispatch_action(CloseTab);
+    cx.update(|_, cx| {
+        let t = v.read(cx).tabs.active().unwrap();
+        assert!(t.dirty() && t.confirm_close);
+        assert!(t.warning.is_some());
+        assert_eq!(t.editor.as_ref().unwrap().buffer.text, "jkg\nsecond!");
+    });
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "from another editor"
+    );
+}
+
+#[test]
+fn new_drafts_keep_independent_history() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("hello");
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("world");
+    cx.dispatch_action(PrevTab);
+    cx.simulate_keystrokes("ctrl-z ctrl-shift-z");
+    cx.dispatch_action(ToggleEdit);
+    assert!(active_text(&v, cx).contains("hello"));
+    cx.dispatch_action(NextTab);
+    cx.dispatch_action(ToggleEdit);
+    assert!(active_text(&v, cx).contains("world"));
+    cx.dispatch_action(Quit);
+    assert_eq!(titles(&v, cx).len(), 2);
+}
+
+#[test]
+fn save_dialog_targets_original_tab_and_can_cancel() {
+    let dir = TempDir::new("save-as");
+    let path = dir.join("note.md");
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("original");
+    cx.dispatch_action(Save);
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| v.read(cx).tabs.active().unwrap().dirty()));
+    cx.dispatch_action(SaveAs);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("second");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    assert_eq!(titles(&v, cx), ["note.md", "Untitled.md"]);
+    assert_eq!(active(&v, cx).as_deref(), Some("Untitled.md"));
+    cx.dispatch_action(PrevTab);
+    cx.simulate_input("!");
+    cx.dispatch_action(Save);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "original!");
 }

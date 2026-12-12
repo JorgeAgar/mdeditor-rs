@@ -1,7 +1,7 @@
-//! End-to-end tests of the `mdview` binary.
+//! End-to-end tests of the `mdeditor` binary.
 //!
 //! The default tests never open a window: they cover `--help` and the warm
-//! path, where mdview hands its paths to a running instance over the Unix
+//! path, where mdeditor hands its paths to a running instance over the Unix
 //! socket and exits. A fake "running instance" (a `UnixListener` in a temp
 //! `XDG_RUNTIME_DIR`) receives them, and the display variables are removed so
 //! a regression can't pop up a window.
@@ -14,7 +14,7 @@
 //! ```
 //!
 //! Wire format (`cli::encode_paths`): the client connects to
-//! `$XDG_RUNTIME_DIR/mdview-2.sock` (or `$TMPDIR/mdview-$UID/mdview-2.sock`), writes a
+//! `$XDG_RUNTIME_DIR/mdeditor-2.sock` (or `$TMPDIR/mdeditor-$UID/mdeditor-2.sock`), writes a
 //! little-endian `u32` body length, then each absolute path as a `u32` byte
 //! count and its raw OS bytes, and closes the connection. [`read_handoff`]
 //! decodes it independently of the app's code.
@@ -38,9 +38,9 @@ use std::{
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-const BIN: &str = env!("CARGO_BIN_EXE_mdview");
+const BIN: &str = env!("CARGO_BIN_EXE_mdeditor");
 /// The socket name carries the wire-protocol version (see unix.rs).
-const SOCKET: &str = "mdview-2.sock";
+const SOCKET: &str = "mdeditor-2.sock";
 /// The warm path should take milliseconds; this only catches hangs and
 /// accidental GUI startup, with plenty of slack for a loaded CI machine.
 const WARM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -53,22 +53,22 @@ fn help_prints_usage_and_exits_zero() {
         let rt = TempDir::new("rt");
         let listener = UnixListener::bind(rt.join(SOCKET)).unwrap();
         listener.set_nonblocking(true).unwrap();
-        let out = run(mdview(&rt).arg(flag), WARM_TIMEOUT);
-        assert!(out.status.success(), "mdview {flag}: {}", describe(&out));
+        let out = run(mdeditor(&rt).arg(flag), WARM_TIMEOUT);
+        assert!(out.status.success(), "mdeditor {flag}: {}", describe(&out));
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.starts_with("mdview") && stdout.contains("USAGE") && stdout.contains("--new"),
-            "mdview {flag} printed unexpected help:\n{stdout}"
+            stdout.starts_with("mdeditor") && stdout.contains("USAGE") && stdout.contains("--new"),
+            "mdeditor {flag} printed unexpected help:\n{stdout}"
         );
         assert!(
             out.stderr.is_empty(),
-            "mdview {flag} wrote to stderr: {}",
+            "mdeditor {flag} wrote to stderr: {}",
             describe(&out)
         );
         // Help is answered before the socket check: nothing is sent.
         assert!(
             listener.accept().is_err(),
-            "mdview {flag} connected to the running instance"
+            "mdeditor {flag} connected to the running instance"
         );
     }
 }
@@ -78,7 +78,7 @@ fn help_wins_over_paths() {
     let rt = TempDir::new("rt");
     let listener = UnixListener::bind(rt.join(SOCKET)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let out = run(mdview(&rt).args(["a.md", "-h", "b.md"]), WARM_TIMEOUT);
+    let out = run(mdeditor(&rt).args(["a.md", "-h", "b.md"]), WARM_TIMEOUT);
     assert!(out.status.success(), "{}", describe(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains("USAGE"));
     assert!(listener.accept().is_err(), "paths were sent despite -h");
@@ -177,7 +177,7 @@ fn warm_path_keeps_newlines_carriage_returns_and_non_utf8_bytes() {
     ];
     let rt = TempDir::new("rt");
     let listener = UnixListener::bind(rt.join(SOCKET)).unwrap();
-    let mut cmd = mdview(&rt);
+    let mut cmd = mdeditor(&rt);
     cmd.current_dir(&work);
     for n in names {
         cmd.arg(OsStr::from_bytes(n));
@@ -194,7 +194,7 @@ fn warm_path_keeps_newlines_carriage_returns_and_non_utf8_bytes() {
 
 #[test]
 fn warm_path_with_no_files_still_hands_off() {
-    // `mdview` alone, with an instance running, just focuses that window.
+    // `mdeditor` alone, with an instance running, just focuses that window.
     let rt = TempDir::new("rt");
     let (status, msgs) = handoff_raw(&rt, rt.path(), &[], &[]);
     assert!(status.success());
@@ -203,14 +203,14 @@ fn warm_path_with_no_files_still_hands_off() {
 
 #[test]
 fn warm_path_falls_back_to_tmpdir_without_xdg_runtime_dir() {
-    // Without XDG_RUNTIME_DIR the socket lives in a private mdview-$UID
+    // Without XDG_RUNTIME_DIR the socket lives in a private mdeditor-$UID
     // directory under $TMPDIR. An empty or relative XDG_RUNTIME_DIR counts
     // as unset, rather than putting the socket in the working directory.
     for xdg in [None, Some(""), Some("relative/run")] {
         let tmp = TempDir::new("tmp");
         std::fs::write(tmp.join("x.md"), "x").unwrap();
         let uid = std::fs::metadata(tmp.path()).unwrap().uid();
-        let dir = tmp.join(format!("mdview-{uid}"));
+        let dir = tmp.join(format!("mdeditor-{uid}"));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
@@ -233,12 +233,12 @@ fn warm_path_falls_back_to_tmpdir_without_xdg_runtime_dir() {
 #[cfg(target_os = "linux")]
 #[test]
 fn warm_path_refuses_a_socket_dir_other_users_can_enter() {
-    // Anyone can create $TMPDIR/mdview-$UID first and listen in it. mdview
+    // Anyone can create $TMPDIR/mdeditor-$UID first and listen in it. mdeditor
     // must not hand that listener the paths; it says why and runs alone
     // (which, with no display, fails here).
     let tmp = TempDir::new("tmp");
     let uid = std::fs::metadata(tmp.path()).unwrap().uid();
-    let dir = tmp.join(format!("mdview-{uid}"));
+    let dir = tmp.join(format!("mdeditor-{uid}"));
     std::fs::create_dir(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
     let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
@@ -274,19 +274,19 @@ fn accept_one(listener: UnixListener) -> mpsc::Receiver<Vec<PathBuf>> {
 #[test]
 fn warm_path_ignores_an_xdg_runtime_dir_others_can_enter() {
     // The XDG spec requires mode 0700 and the user's ownership. Anything
-    // else is not trusted: mdview warns and uses the private fallback.
+    // else is not trusted: mdeditor warns and uses the private fallback.
     let rt = TempDir::new("rt");
     std::fs::set_permissions(rt.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let planted = UnixListener::bind(rt.join(SOCKET)).unwrap();
     planted.set_nonblocking(true).unwrap();
     let tmp = TempDir::new("tmp");
     let uid = std::fs::metadata(tmp.path()).unwrap().uid();
-    let dir = tmp.join(format!("mdview-{uid}"));
+    let dir = tmp.join(format!("mdeditor-{uid}"));
     std::fs::create_dir(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let rx = accept_one(UnixListener::bind(dir.join(SOCKET)).unwrap());
     std::fs::write(tmp.join("x.md"), "x").unwrap();
-    let mut cmd = mdview(&rt);
+    let mut cmd = mdeditor(&rt);
     cmd.current_dir(&tmp).arg("x.md").env("TMPDIR", tmp.path());
     let out = run(&mut cmd, WARM_TIMEOUT);
     assert!(out.status.success(), "{}", describe(&out));
@@ -310,13 +310,13 @@ fn warm_path_ignores_an_xdg_runtime_dir_others_can_enter() {
 #[test]
 fn warm_path_refuses_a_tmpdir_others_can_rename_entries_in() {
     // In a world-writable temp dir without the sticky bit, anyone can rename
-    // our private mdview-$UID away and put theirs in its place between the
-    // check and the connect. mdview must not use it at all.
+    // our private mdeditor-$UID away and put theirs in its place between the
+    // check and the connect. mdeditor must not use it at all.
     let tmp = TempDir::new("tmp");
     let shared = tmp.join("shared");
     std::fs::create_dir(&shared).unwrap();
     let uid = std::fs::metadata(tmp.path()).unwrap().uid();
-    let dir = shared.join(format!("mdview-{uid}"));
+    let dir = shared.join(format!("mdeditor-{uid}"));
     std::fs::create_dir(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
@@ -344,11 +344,11 @@ fn warm_path_refuses_a_tmpdir_others_can_rename_entries_in() {
 
 #[test]
 fn warm_path_never_talks_to_a_version_1_instance() {
-    // mdview before the binary format listened on mdview.sock and read one
+    // mdeditor before the binary format listened on mdeditor.sock and read one
     // path per line. A new client must not write frames to it (they'd be
     // dropped while both sides report success): it uses its own socket.
     let rt = TempDir::new("rt");
-    let old = UnixListener::bind(rt.join("mdview.sock")).unwrap();
+    let old = UnixListener::bind(rt.join("mdeditor.sock")).unwrap();
     old.set_nonblocking(true).unwrap();
     let (status, msgs) = handoff_raw(&rt, rt.path(), &["a.md"], &[]);
     assert!(status.success());
@@ -358,12 +358,12 @@ fn warm_path_never_talks_to_a_version_1_instance() {
 
 #[test]
 fn unknown_flags_are_not_silently_dropped() {
-    // mdview has no other flags today, so `--frobnicate` is treated as a file
+    // mdeditor has no other flags today, so `--frobnicate` is treated as a file
     // name. Rejecting it with an error would also be fine; what must not
     // happen is a crash, a hang or a window.
     let rt = TempDir::new("rt");
     let listener = UnixListener::bind(rt.join(SOCKET)).unwrap();
-    let mut cmd = mdview(&rt);
+    let mut cmd = mdeditor(&rt);
     cmd.current_dir(&rt).arg("--frobnicate");
     let child = cmd
         .stdout(Stdio::piped())
@@ -397,8 +397,8 @@ fn unknown_flags_are_not_silently_dropped() {
 #[cfg(target_os = "linux")]
 #[test]
 fn stale_socket_is_replaced() {
-    // A crashed instance leaves mdview-2.sock behind with nobody listening.
-    // mdview must not hang on it or treat it as a running instance: it removes
+    // A crashed instance leaves mdeditor-2.sock behind with nobody listening.
+    // mdeditor must not hang on it or treat it as a running instance: it removes
     // it and becomes the server itself. With no display it then fails to open
     // a window, which is fine here.
     let rt = TempDir::new("rt");
@@ -411,7 +411,7 @@ fn stale_socket_is_replaced() {
     let stale_ino = std::fs::metadata(&sock).unwrap().ino();
 
     let out = run(
-        mdview(&rt).current_dir(&rt).arg("a.md"),
+        mdeditor(&rt).current_dir(&rt).arg("a.md"),
         Duration::from_secs(20),
     );
     assert!(
@@ -442,7 +442,7 @@ fn window_tests_enabled() -> bool {
 
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// `MDVIEW_TRACE_STARTUP=quit mdview -n FILES…` must render a first frame and
+/// `MDVIEW_TRACE_STARTUP=quit mdeditor -n FILES…` must render a first frame and
 /// exit 0. Returns the reported first-frame time.
 fn first_frame(files: &[&Path]) -> Duration {
     let _guard = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
@@ -451,7 +451,7 @@ fn first_frame(files: &[&Path]) -> Duration {
         .args(files)
         .env("MDVIEW_TRACE_STARTUP", "quit");
     let out = run(&mut cmd, WINDOW_TIMEOUT);
-    let what = format!("mdview -n {files:?}");
+    let what = format!("mdeditor -n {files:?}");
     assert!(out.status.success(), "{what}: {}", describe(&out));
     let stderr = String::from_utf8_lossy(&out.stderr);
     let line = stderr
@@ -558,7 +558,7 @@ fn window_instance_accepts_handoff_and_replaces_stale_socket() {
 
     // Instance 1: no -n, so it owns the socket. Keeps running.
     let mut server = KillOnDrop(
-        display_env(&mut mdview(&rt))
+        display_env(&mut mdeditor(&rt))
             .arg(&a)
             .env("MDVIEW_TRACE_STARTUP", "1")
             .stdin(Stdio::null())
@@ -587,7 +587,7 @@ fn window_instance_accepts_handoff_and_replaces_stale_socket() {
     // Instance 2: must hand off and exit, not open a second window (it has no
     // MDVIEW_TRACE_STARTUP=quit, so a window would never exit by itself).
     let start = Instant::now();
-    let out = run(display_env(&mut mdview(&rt)).arg(&b), WARM_TIMEOUT);
+    let out = run(display_env(&mut mdeditor(&rt)).arg(&b), WARM_TIMEOUT);
     assert!(out.status.success(), "handoff failed: {}", describe(&out));
     eprintln!("handoff to a real instance took {:?}", start.elapsed());
     assert!(
@@ -596,7 +596,7 @@ fn window_instance_accepts_handoff_and_replaces_stale_socket() {
     );
 }
 
-/// Restores the display variables removed by `mdview()`. A relative
+/// Restores the display variables removed by `mdeditor()`. A relative
 /// WAYLAND_DISPLAY is resolved against the real XDG_RUNTIME_DIR, since the
 /// test points XDG_RUNTIME_DIR at a temp dir.
 fn display_env(cmd: &mut Command) -> &mut Command {
@@ -626,7 +626,7 @@ impl Drop for KillOnDrop {
 // ------------------------------------------------------------------ helpers
 
 /// A command for the warm path: socket in `rt`, no display.
-fn mdview(rt: &TempDir) -> Command {
+fn mdeditor(rt: &TempDir) -> Command {
     let mut cmd = Command::new(BIN);
     cmd.env("XDG_RUNTIME_DIR", rt.path())
         .env_remove("WAYLAND_DISPLAY")
@@ -635,7 +635,7 @@ fn mdview(rt: &TempDir) -> Command {
     cmd
 }
 
-/// Runs `mdview ARGS` in `cwd` against a fake running instance and returns
+/// Runs `mdeditor ARGS` in `cwd` against a fake running instance and returns
 /// the paths it received.
 fn handoff(cwd: &Path, args: &[&str]) -> Vec<PathBuf> {
     let rt = TempDir::new("rt");
@@ -674,7 +674,7 @@ fn handoff_raw(
     env: &[(&str, &str)],
 ) -> (ExitStatus, Vec<Vec<PathBuf>>) {
     let listener = UnixListener::bind(rt.join(SOCKET)).unwrap();
-    let mut cmd = mdview(rt);
+    let mut cmd = mdeditor(rt);
     cmd.current_dir(cwd).args(args);
     for (k, v) in env {
         cmd.env(k, v);
@@ -718,7 +718,7 @@ fn serve(
     let msgs: Vec<Vec<PathBuf>> = (0..expect)
         .map(|_| {
             rx.recv_timeout(Duration::from_secs(2))
-                .expect("mdview exited without sending anything to the running instance")
+                .expect("mdeditor exited without sending anything to the running instance")
         })
         .collect();
     (out.status, msgs)
@@ -766,7 +766,7 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> Output {
             let _ = child.wait();
             let (o, e) = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
             panic!(
-                "mdview didn't exit within {timeout:?} (killed).\nstdout: {}\nstderr: {}",
+                "mdeditor didn't exit within {timeout:?} (killed).\nstdout: {}\nstderr: {}",
                 String::from_utf8_lossy(&o),
                 String::from_utf8_lossy(&e)
             );
@@ -838,7 +838,7 @@ impl TempDir {
     fn new(tag: &str) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let p = std::env::temp_dir().join(format!(
-            "mdview-test-{}-{}-{tag}",
+            "mdeditor-test-{}-{}-{tag}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));

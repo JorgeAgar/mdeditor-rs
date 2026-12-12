@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>io.github.JorgeAgar.mdview</string>
-  <key>CFBundleName</key><string>mdview</string>
-  <key>CFBundleDisplayName</key><string>mdview</string>
-  <key>CFBundleExecutable</key><string>mdview</string>
+  <key>CFBundleIdentifier</key><string>io.github.JorgeAgar.mdeditor</string>
+  <key>CFBundleName</key><string>mdeditor</string>
+  <key>CFBundleDisplayName</key><string>mdeditor</string>
+  <key>CFBundleExecutable</key><string>mdeditor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.2.1</string>
   <key>CFBundleVersion</key><string>0.2.1</string>
-  <key>CFBundleIconFile</key><string>mdview</string>
+  <key>CFBundleIconFile</key><string>mdeditor</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

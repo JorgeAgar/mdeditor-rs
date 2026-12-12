@@ -11,7 +11,7 @@ use std::{
 };
 
 fn run(args: &[&std::ffi::OsStr]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mdview"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mdeditor"))
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -45,7 +45,7 @@ fn binary_help_and_handoff_preserve_paths() {
             false
         })
     });
-    let path = PathBuf::from("C:\\mdview test\\日本語.md");
+    let path = PathBuf::from("C:\\mdeditor test\\日本語.md");
     let result = run(&[path.as_os_str()]);
     assert!(result.status.success(), "{:?}", result.stderr);
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), vec![path]);

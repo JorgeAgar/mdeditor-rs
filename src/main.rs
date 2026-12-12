@@ -1,4 +1,4 @@
-//! mdview — a tiny GPU-rendered Markdown viewer on top of GPUI (Zed's UI framework).
+//! mdeditor — a GPU-rendered Markdown editor on top of GPUI (Zed's UI framework).
 //!
 //! Startup strategy (borrowed from Zed's CLI):
 //! 1. If an instance is already running, hand the paths to it over a Unix
@@ -81,6 +81,10 @@ fn main() {
         #[cfg(target_os = "macos")]
         platform::mac::install_menus(cx);
         cx.bind_keys([
+            KeyBinding::new("ctrl-e", viewer::ToggleEdit, None),
+            KeyBinding::new("ctrl-s", viewer::Save, None),
+            KeyBinding::new("ctrl-shift-s", viewer::SaveAs, None),
+            KeyBinding::new("ctrl-n", viewer::NewFile, None),
             KeyBinding::new("ctrl-o", Open, None),
             KeyBinding::new("ctrl-w", CloseTab, None),
             KeyBinding::new("ctrl-tab", NextTab, None),
@@ -121,7 +125,7 @@ fn main() {
         cx.activate(true);
         serve_paths(window, tx.clone(), rx, cx);
 
-        // Single-instance server: other `mdview` invocations send us paths.
+        // Single-instance server: other `mdeditor` invocations send us paths.
         if let Some(listener) = listener {
             std::thread::spawn(move || {
                 listener.serve(|paths| tx.unbounded_send(paths).is_ok());
@@ -231,10 +235,10 @@ fn viewer_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some("mdview".into()),
+            title: Some("mdeditor".into()),
             ..Default::default()
         }),
-        app_id: Some("mdview".into()),
+        app_id: Some("mdeditor".into()),
         window_decorations: Some(WindowDecorations::Server),
         window_min_size: Some(size(px(320.), px(240.))),
         ..Default::default()
@@ -324,12 +328,12 @@ mod window_contract_tests {
             .expect("native window controls must remain present");
         assert_eq!(
             titlebar.title.as_ref().map(|title| title.to_string()),
-            Some("mdview".to_string()),
+            Some("mdeditor".to_string()),
             "identify the window before document rendering"
         );
         assert_eq!(
             options.app_id.as_deref(),
-            Some("mdview"),
+            Some("mdeditor"),
             "desktop grouping must remain stable"
         );
         assert_eq!(

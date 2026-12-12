@@ -9,6 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -62,6 +63,10 @@ flowchart TD
     ipc --> cli
     main --> cli
     main --> viewer
+    viewer --> editor["Edit mode: visible source lines"]
+    editor --> buffer["Buffer: source, line starts, undo and redo"]
+    buffer -->|Preview when changed| markdown
+    buffer -->|Save| disk["Temporary file and atomic replacement"]
     viewer --> tabs
     main --> gpui
     viewer --> markdown
@@ -215,7 +220,7 @@ classDiagram
 
 - Paths are canonicalized (`normalize`), so opening the same file twice just
   switches to its tab (`Tabs::activate_first`).
-- Opening several paths (at startup, from a second `mdview` launch, or from
+- Opening several paths (at startup, from a second `mdeditor` launch, or from
   the open dialog) handles them in order so the last path ends up active,
   whether it was already open or not (`Viewer::show_path`, used by
   `Viewer::new` and `Viewer::open_paths`).
@@ -284,17 +289,17 @@ flowchart LR
 `platform/unix.rs` implements it; `cli.rs` holds the pure parts (where the
 socket lives, the message format).
 
-**Where.** The socket is `mdview-2.sock` in `$XDG_RUNTIME_DIR`
+**Where.** The socket is `mdeditor-2.sock` in `$XDG_RUNTIME_DIR`
 (`cli::runtime_dir`). The XDG spec makes that directory private to the user,
-but mdview doesn't take it on trust: before every use it strips any trailing
+but mdeditor doesn't take it on trust: before every use it strips any trailing
 `/` or `/.`, checks every ancestor up to `/` (owned by the current uid or
 root, and writable by nobody else unless sticky, with no `..` components or
 foreign-owned symlinks), and checks the directory itself with `lstat` (real
 directory, not a symlink, owned by the current uid, mode 0700). When
 `XDG_RUNTIME_DIR` is unset (always on macOS, often over SSH), empty or
-relative, or fails that check (mdview then prints why), the socket is in
-`$TMPDIR/mdview-$UID/` instead (`cli::fallback_dir`), with the same ancestor
-and `lstat` checks. If a check fails, mdview prints why and runs as a
+relative, or fails that check (mdeditor then prints why), the socket is in
+`$TMPDIR/mdeditor-$UID/` instead (`cli::fallback_dir`), with the same ancestor
+and `lstat` checks. If a check fails, mdeditor prints why and runs as a
 separate instance.
 
 Since the directory and its ancestors are safe from other users, other users
@@ -305,9 +310,9 @@ the user with no group or other bits, and `fchmod`-ed to `0600` if a
 restrictive umask stripped owner permissions. This protects against other
 users, not against processes running as the same user.
 
-**Versions.** The `2` in `mdview-2.sock` (and `mdview-2.lock`) is the wire
+**Versions.** The `2` in `mdeditor-2.sock` (and `mdeditor-2.lock`) is the wire
 protocol version, bumped with every incompatible change to the message.
-mdview 0.2.0 and older used `mdview.sock` with one path per line. With
+mdeditor 0.2.0 and older used `mdeditor.sock` with one path per line. With
 different names, an upgraded client and an older running instance (or the
 reverse) don't see each other, so each launch opens its own window instead
 of sending paths the other side would silently drop.
@@ -332,7 +337,7 @@ oversized, malformed or late messages are dropped without stopping the
 listener.
 
 **Taking over.** Only a launch that can't connect takes the lock
-(`flock` on `mdview-2.lock` next to the socket, which is never deleted). Under
+(`flock` on `mdeditor-2.lock` next to the socket, which is never deleted). Under
 the lock it connects again, because another launch may have just become the
 server; if nobody answers, the socket is stale, so it removes it and binds its
 own. Two launches started together therefore elect one server instead of
@@ -342,7 +347,7 @@ bound, so it can't delete a newer instance's socket.
 
 ```mermaid
 sequenceDiagram
-    participant C as mdview b.md (client)
+    participant C as mdeditor b.md (client)
     participant S as Socket
     participant L as IPC listener thread
     participant UI as Main thread (Viewer)
@@ -355,7 +360,7 @@ sequenceDiagram
         L->>UI: unbounded_send(paths)
         UI->>UI: open_paths() → new tab, activate_window()
     else Nothing answered
-        C->>C: flock(mdview-2.lock)
+        C->>C: flock(mdeditor-2.lock)
         C->>S: connect() again
         alt Another launch became the server meanwhile
             C->>S: unlock, write(message), exit(0)
@@ -466,3 +471,19 @@ flowchart LR
     reuse --> activate["Activate the app"]
     recreate --> activate
 ```
+
+
+## Editing a tab
+
+The first Edit reads UTF-8 source on demand. Preview-only tabs have no
+source allocation. Each editor keeps the saved text for exact conflict
+checks and a mutable string indexed by line starts. An edit shifts the
+following byte offsets and records the changed range. History retains up
+to 4096 changes or 8 MiB of text, plus room for one oversized change.
+Only visible lines are shaped. GPUI input ranges use UTF-16 and the
+buffer uses UTF-8 byte positions.
+
+Preview reparses a changed buffer once. File polling skips source mode,
+untitled drafts and unsaved changes. A save dialog follows the original
+tab ID even when the user switches tabs. A successful save updates the
+saved revision and file timestamp. Save As uses a no-clobber rename.

@@ -10,7 +10,7 @@
 #                                    pure modules: about an hour, for rare audits
 #   scripts/mutants.sh ... -- ARGS   extra arguments for cargo mutants
 #
-# Runs in a scratch worktree under ${XDG_CACHE_HOME:-~/.cache}/mdview-mutants,
+# Runs in a scratch worktree under ${XDG_CACHE_HOME:-~/.cache}/mdeditor-mutants,
 # reset to HEAD each time, so your working tree is never touched and the build
 # is reused between runs. Each process is capped with ulimit -v, because some
 # mutants make a loop allocate without end. Equivalent mutants are excluded in
@@ -46,7 +46,7 @@ command -v cargo-mutants >/dev/null || die "cargo-mutants missing: cargo install
 [[ -z $(git status --porcelain --untracked-files=no) ]] ||
     note "uncommitted changes are not tested: the run uses HEAD ($(git rev-parse --short HEAD))"
 
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/mdview-mutants
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/mdeditor-mutants
 wt=$cache/wt out=$MDVIEW_ROOT/target/mutants
 mkdir -p "$cache"
 if [[ ! -d $wt ]]; then

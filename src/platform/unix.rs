@@ -23,10 +23,10 @@ use std::{
 /// The socket and lock names carry the wire-protocol version. Bump it with
 /// every incompatible change to [`cli::encode_paths`], so a new client never
 /// writes to an older instance (or the reverse), which would drop the paths
-/// while both sides report success. Version 1 was `mdview.sock`, with one
+/// while both sides report success. Version 1 was `mdeditor.sock`, with one
 /// path per line.
-const SOCKET: &str = "mdview-2.sock";
-const LOCK: &str = "mdview-2.lock";
+const SOCKET: &str = "mdeditor-2.sock";
+const LOCK: &str = "mdeditor-2.lock";
 /// How long the listener waits for one client's whole message. Real clients
 /// write it right after connecting; this only bounds a stalled one.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -74,7 +74,7 @@ fn socket_dir() -> io::Result<PathBuf> {
 
 /// `$XDG_RUNTIME_DIR` if it's private to `uid`, as the XDG spec requires;
 /// otherwise (with a warning when it's set but unsafe) the private
-/// `$TMPDIR/mdview-$UID`, created if needed. The temp dir is only looked up
+/// `$TMPDIR/mdeditor-$UID`, created if needed. The temp dir is only looked up
 /// when needed.
 fn find_socket_dir(
     runtime: Option<OsString>,
@@ -90,7 +90,7 @@ fn find_socket_dir(
             .and_then(|meta| check_private(&dir, &meta, uid, Kind::Dir));
         match check {
             Ok(()) => return Ok(dir),
-            Err(e) => eprintln!("mdview: not using XDG_RUNTIME_DIR: {e}"),
+            Err(e) => eprintln!("mdeditor: not using XDG_RUNTIME_DIR: {e}"),
         }
     }
     let tmp: PathBuf = tmp().components().collect();
@@ -238,7 +238,7 @@ pub fn start(standalone: bool, paths: &[PathBuf]) -> Instance {
         return Instance::Primary(None);
     }
     let Some(message) = cli::encode_paths(paths) else {
-        eprintln!("mdview: can't hand these paths off; opening a separate window");
+        eprintln!("mdeditor: can't hand these paths off; opening a separate window");
         return Instance::Primary(None);
     };
     let claim = socket_dir().and_then(|dir| claim(&dir, &message));
@@ -249,7 +249,7 @@ pub fn start(standalone: bool, paths: &[PathBuf]) -> Instance {
             Instance::Primary(Some(server))
         }
         Err(e) => {
-            eprintln!("mdview: single-instance socket unavailable: {e}");
+            eprintln!("mdeditor: single-instance socket unavailable: {e}");
             Instance::Primary(None)
         }
     }
@@ -706,7 +706,7 @@ mod tests {
     #[test]
     fn private_dir_is_created_with_mode_0700() {
         let tmp = TempDir::new("ipc-private");
-        let dir = tmp.join("mdview-x");
+        let dir = tmp.join("mdeditor-x");
         private_dir(&dir, getuid()).unwrap();
         assert!(dir.is_dir());
         assert_eq!(mode(&dir), 0o700);
@@ -763,7 +763,7 @@ mod tests {
             &[("TMPDIR", tmp.as_os_str())],
             &["XDG_RUNTIME_DIR"],
         );
-        let dir = tmp.join(format!("mdview-{}", getuid()));
+        let dir = tmp.join(format!("mdeditor-{}", getuid()));
         assert_eq!(mode(&dir), 0o700);
         assert!(!dir.join(SOCKET).exists(), "cleanup must remove the socket");
         assert_eq!(mode(&dir.join(LOCK)), 0o600);
@@ -775,7 +775,7 @@ mod tests {
             let Instance::Primary(Some(_server)) = start(false, &[]) else {
                 panic!("expected to bind the fallback socket");
             };
-            let sock = std::env::temp_dir().join(format!("mdview-{}/{SOCKET}", getuid()));
+            let sock = std::env::temp_dir().join(format!("mdeditor-{}/{SOCKET}", getuid()));
             assert_eq!(mode(&sock), 0o600);
             cleanup();
         }
@@ -786,7 +786,7 @@ mod tests {
         // Another user could have planted this directory and a socket in it
         // to read the paths we send. Don't connect, don't bind: run alone.
         let tmp = TempDir::new("us");
-        let dir = tmp.join(format!("mdview-{}", getuid()));
+        let dir = tmp.join(format!("mdeditor-{}", getuid()));
         fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, Permissions::from_mode(0o777)).unwrap();
         let planted = UnixListener::bind(dir.join(SOCKET)).unwrap();
@@ -828,7 +828,7 @@ mod tests {
     fn xdg_runtime_dir_is_used_only_when_private() {
         let uid = getuid();
         let tmp = TempDir::new("ipc-xdg");
-        let fallback = tmp.join(format!("mdview-{uid}"));
+        let fallback = tmp.join(format!("mdeditor-{uid}"));
         let find = |rt: &Path| find_socket_dir(Some(rt.into()), || tmp.to_path_buf(), uid);
         let rt = tmp.join("rt");
         fs::DirBuilder::new().mode(0o700).create(&rt).unwrap();
@@ -880,9 +880,9 @@ mod tests {
             let err = shared_parent(&dir, uid).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{bits:o}");
             assert!(err.to_string().contains("not sticky"), "{err}");
-            // And it isn't used: no mdview-$UID is created in it.
+            // And it isn't used: no mdeditor-$UID is created in it.
             assert!(find_socket_dir(None, || dir.clone(), uid).is_err());
-            assert!(!dir.join(format!("mdview-{uid}")).exists(), "{bits:o}");
+            assert!(!dir.join(format!("mdeditor-{uid}")).exists(), "{bits:o}");
         }
         fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
         // Its owner can rename anything in it, so it must be us or root.
@@ -958,10 +958,10 @@ mod tests {
 
     #[test]
     fn socket_and_lock_names_carry_the_protocol_version() {
-        // Version 1 (one path per line) used mdview.sock and mdview.lock.
-        assert_eq!((SOCKET, LOCK), ("mdview-2.sock", "mdview-2.lock"));
+        // Version 1 (one path per line) used mdeditor.sock and mdeditor.lock.
+        assert_eq!((SOCKET, LOCK), ("mdeditor-2.sock", "mdeditor-2.lock"));
         let dir = TempDir::new("ipc-v1");
-        let v1 = UnixListener::bind(dir.join("mdview.sock")).unwrap();
+        let v1 = UnixListener::bind(dir.join("mdeditor.sock")).unwrap();
         v1.set_nonblocking(true).unwrap();
         let (_server, _owned) = bound(&dir);
         assert!(v1.accept().is_err(), "connected to a version 1 instance");

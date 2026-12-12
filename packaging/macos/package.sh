@@ -8,10 +8,10 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-app="$stage/mdview.app"
+app="$stage/mdeditor.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$root/target/aarch64-apple-darwin/release/mdview" "$app/Contents/MacOS/mdview"
-lipo "$app/Contents/MacOS/mdview" -verify_arch arm64
+cp "$root/target/aarch64-apple-darwin/release/mdeditor" "$app/Contents/MacOS/mdeditor"
+lipo "$app/Contents/MacOS/mdeditor" -verify_arch arm64
 cp "$root/packaging/macos/Info.plist" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
@@ -21,7 +21,7 @@ for size in 16 32 128 256 512; do
     twice=$((size * 2))
     sips -z "$twice" "$twice" "$root/assets/icon.png" --out "$stage/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
-iconutil -c icns "$stage/icon.iconset" -o "$app/Contents/Resources/mdview.icns"
+iconutil -c icns "$stage/icon.iconset" -o "$app/Contents/Resources/mdeditor.icns"
 cp "$root/README.md" "$root/docs/releases.md" "$app/Contents/Resources/"
 identity=${MACOS_SIGN_IDENTITY:--}
 if [[ $identity == - ]]; then
@@ -30,15 +30,15 @@ else
     codesign --force --options runtime --timestamp --sign "$identity" "$app"
 fi
 codesign --verify --deep --strict "$app"
-"$app/Contents/MacOS/mdview" --help
+"$app/Contents/MacOS/mdeditor" --help
 ln -s /Applications "$stage/Applications"
 # Only app + Applications symlink belong in the mounted image.
 rm -rf "$stage/icon.iconset"
-dmg="$out/mdview-v$version-macos-arm64.dmg"
-hdiutil create -volname mdview -srcfolder "$stage" -ov -format UDZO "$dmg"
+dmg="$out/mdeditor-v$version-macos-arm64.dmg"
+hdiutil create -volname mdeditor -srcfolder "$stage" -ov -format UDZO "$dmg"
 if [[ $identity != - ]]; then
     codesign --timestamp --sign "$identity" "$dmg"
-    notary_args=(--keychain-profile mdview-notary)
+    notary_args=(--keychain-profile mdeditor-notary)
     if [[ -n ${MACOS_KEYCHAIN:-} ]]; then notary_args+=(--keychain "$MACOS_KEYCHAIN"); fi
     xcrun notarytool submit "$dmg" "${notary_args[@]}" --wait
     xcrun stapler staple "$dmg"
@@ -48,8 +48,8 @@ fi
 mount=$(mktemp -d)
 hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
 trap 'hdiutil detach "$mount" >/dev/null || true; rmdir "$mount"; rm -rf "$stage"' EXIT
-codesign --verify --deep --strict "$mount/mdview.app"
-"$mount/mdview.app/Contents/MacOS/mdview" --help
+codesign --verify --deep --strict "$mount/mdeditor.app"
+"$mount/mdeditor.app/Contents/MacOS/mdeditor" --help
 if [[ $identity != - ]]; then
-    spctl --assess --type execute --verbose "$mount/mdview.app"
+    spctl --assess --type execute --verbose "$mount/mdeditor.app"
 fi

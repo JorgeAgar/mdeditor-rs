@@ -6,7 +6,7 @@ in more detail.
 
 ## What this is
 
-mdview is a **read-only Markdown viewer with tabs**, built on GPUI (Zed's UI
+mdeditor is a **Markdown editor with tabbed preview**, built on GPUI (Zed's UI
 framework) and optimized for **startup time**. The full docs are in
 [`docs/`](docs/README.md). Start with
 [docs/architecture.md](docs/architecture.md).
@@ -20,9 +20,8 @@ framework) and optimized for **startup time**. The full docs are in
    `main()`, blocking I/O or subprocesses at startup, or new dependencies
    without measured numbers. See the performance rules in
    [docs/contributing.md](docs/contributing.md#performance-rules).
-3. **Respect the scope.** No editing, no showing the Markdown source, no
-   settings UI. If a request conflicts with
-   [the goals](docs/README.md#what-the-project-is-and-isnt), ask first.
+3. **Keep editing lazy.** Only create source buffers on demand. Keep unsaved
+   changes safe across reloads, tab switches and quit.
 4. **`crates/mdview-core` must not depend on GPUI.** It holds `markdown.rs`,
    `highlight.rs` and `latex.rs`. Parse once in `markdown.rs`;
    only read the result in `render.rs`.
@@ -39,8 +38,8 @@ framework) and optimized for **startup time**. The full docs are in
 scripts/check.sh                                         # fmt, guards, clippy, all tests: must pass before every commit
 cargo test -p mdview-core                                # parser tests only (seconds, no GPUI)
 cargo build --release                                    # build (full LTO)
-./target/release/mdview -n examples/demo.md              # run a separate instance
-MDVIEW_TRACE_STARTUP=quit ./target/release/mdview -n examples/demo.md   # time to first frame, then exit
+./target/release/mdeditor -n examples/demo.md              # run a separate instance
+MDVIEW_TRACE_STARTUP=quit ./target/release/mdeditor -n examples/demo.md   # time to first frame, then exit
 cargo fmt
 ```
 

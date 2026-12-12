@@ -34,7 +34,7 @@ impl HttpClient for ImageHttpClient {
                 );
                 let client = if follow { &FOLLOW } else { &DIRECT }.get_or_init(|| {
                     reqwest::blocking::Client::builder()
-                        .user_agent("mdview")
+                        .user_agent("mdeditor")
                         .timeout(Duration::from_secs(30))
                         .redirect(if follow {
                             reqwest::redirect::Policy::limited(10)
@@ -68,7 +68,10 @@ mod tests {
 
     #[test]
     fn downloads_images_follows_redirects_and_preserves_errors() {
-        assert_eq!(ImageHttpClient.type_name(), "mdview::http::ImageHttpClient");
+        assert_eq!(
+            ImageHttpClient.type_name(),
+            "mdeditor::http::ImageHttpClient"
+        );
         assert!(ImageHttpClient.user_agent().is_none());
         assert!(ImageHttpClient.proxy().is_none());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

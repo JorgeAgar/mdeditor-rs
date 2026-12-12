@@ -2,7 +2,7 @@
 # A/B startup benchmark. Prints a summary you can paste into a commit message.
 #
 #   scripts/startup-bench.sh OLD_BIN NEW_BIN [options]
-#   scripts/startup-bench.sh --ref REF [options]     REF's release build vs ./target/release/mdview
+#   scripts/startup-bench.sh --ref REF [options]     REF's release build vs ./target/release/mdeditor
 #
 # Options:
 #   -r, --runs N       first-frame runs per binary (default 15)
@@ -15,9 +15,9 @@
 # moment), alternating OLD/NEW and swapping the order every round so drift
 # (thermal, caches) hits both equally. One unmeasured warm-up run each first.
 #
-# --ref builds REF in a git worktree under ${XDG_CACHE_HOME:-~/.cache}/mdview-bench
+# --ref builds REF in a git worktree under ${XDG_CACHE_HOME:-~/.cache}/mdeditor-bench
 # (outside the repo, kept between runs so rebuilds are incremental) and
-# rebuilds ./target/release/mdview if it's out of date.
+# rebuilds ./target/release/mdeditor if it's out of date.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -46,7 +46,7 @@ done
 [[ -f $file ]] || die "no such file: $file"
 
 build_ref() {
-    local ref=$1 cache=${XDG_CACHE_HOME:-$HOME/.cache}/mdview-bench
+    local ref=$1 cache=${XDG_CACHE_HOME:-$HOME/.cache}/mdeditor-bench
     local sha
     sha=$(git -C "$MDVIEW_ROOT" rev-parse --verify --quiet "$ref^{commit}") || die "unknown git ref: $ref"
     git -C "$MDVIEW_ROOT" cat-file -e "$sha:Cargo.toml" 2>/dev/null ||
@@ -77,15 +77,15 @@ build_ref() {
     info "building $OLD_LABEL in $wt (the first time compiles GPUI: several minutes)..." >&2
     (cd "$wt" && CARGO_TARGET_DIR=$cache/target cargo build --release --quiet) >&2 ||
         die "release build of $ref failed"
-    cp "$cache/target/release/mdview" "$OLD_BIN"
+    cp "$cache/target/release/mdeditor" "$OLD_BIN"
 }
 
 if [[ -n $ref ]]; then
-    ((${#bins[@]} == 0)) || die "--ref takes no binaries (it compares REF with ./target/release/mdview)"
+    ((${#bins[@]} == 0)) || die "--ref takes no binaries (it compares REF with ./target/release/mdeditor)"
     build_ref "$ref"
-    info "building ./target/release/mdview if it's out of date..." >&2
+    info "building ./target/release/mdeditor if it's out of date..." >&2
     (cd "$MDVIEW_ROOT" && cargo build --release --quiet) >&2 || die "release build failed"
-    NEW_BIN=$MDVIEW_ROOT/target/release/mdview
+    NEW_BIN=$MDVIEW_ROOT/target/release/mdeditor
     NEW_LABEL="working tree ($(git -C "$MDVIEW_ROOT" rev-parse --short=9 HEAD)$(git -C "$MDVIEW_ROOT" diff --quiet HEAD -- src crates Cargo.toml Cargo.lock || echo '+dirty'))"
 else
     ((${#bins[@]} == 2)) || usage 1

@@ -7,7 +7,7 @@ goes, what has already been optimized, and how to measure it.
 
 | Path | When | Typical time |
 | --- | --- | --- |
-| **Warm** | An mdview window is already running | **~4 ms**: connect to the socket, send the paths, exit |
+| **Warm** | An mdeditor window is already running | **~4 ms**: connect to the socket, send the paths, exit |
 | **Cold** | No instance is running | **~89 ms** to the first frame presented on an Intel Iris Xe (ANV) |
 
 The warm path skips GPUI, Vulkan, the display connection and fonts entirely,
@@ -18,7 +18,7 @@ The warm path still pays for loading the executable, and that grows with the
 binary: the dynamic loader applies every relocation and the kernel maps every
 page it touches. Adding RaTeX and merman (math and Mermaid) took the binary
 from ~15 to ~38 MB and the relocations from ~25k to ~61k, which made
-`mdview --help` (process start to exit, nothing else) go from 1.50 to 1.97 ms
+`mdeditor --help` (process start to exit, nothing else) go from 1.50 to 1.97 ms
 median. Cold start didn't change measurably. Keep an eye on this when adding
 dependencies.
 
@@ -86,9 +86,9 @@ GPUI fixes.
 
 ```sh
 cargo build --release
-MDVIEW_TRACE_STARTUP=1 ./target/release/mdview -n examples/demo.md
+MDVIEW_TRACE_STARTUP=1 ./target/release/mdeditor -n examples/demo.md
 # prints: first frame: 85.3ms
-MDVIEW_TRACE_STARTUP=quit ./target/release/mdview -n examples/demo.md   # also exits right away
+MDVIEW_TRACE_STARTUP=quit ./target/release/mdeditor -n examples/demo.md   # also exits right away
 ```
 
 - Always pass `-n`. Without it, if a window is already open you only measure
@@ -104,9 +104,9 @@ Detailed timing needs temporary marks inside GPUI. **Never commit them.**
 Work on a copy outside the repo:
 
 ```sh
-mkdir -p /tmp/mdview-prof
-cp -r Cargo.toml Cargo.lock src examples crates /tmp/mdview-prof/
-cd /tmp/mdview-prof
+mkdir -p /tmp/mdeditor-prof
+cp -r Cargo.toml Cargo.lock src examples crates /tmp/mdeditor-prof/
+cd /tmp/mdeditor-prof
 # Faster to rebuild than full LTO:
 sed -i 's/^lto = "fat"/lto = false/; s/^codegen-units = 1/codegen-units = 16/' Cargo.toml
 ```
@@ -136,7 +136,7 @@ you care about. Useful places:
 Print relative times with:
 
 ```sh
-./target/release/mdview -n examples/demo.md 2>&1 | awk '/^TMARK/ {
+./target/release/mdeditor -n examples/demo.md 2>&1 | awk '/^TMARK/ {
   if (!t0) {t0=$2; p=$2}
   printf "%7.1f ms (+%5.1f) %s\n", ($2-t0)/1000, ($2-p)/1000, substr($0, index($0,$3)); p=$2 }'
 ```
@@ -150,7 +150,7 @@ To compare against the software renderer:
   `vulkan-radeon`. Without it, GPUI falls back to lavapipe (software
   rendering), which is about 15–50% slower to start and much slower to scroll.
 - **Compositor animations.** niri, GNOME, KDE and others animate new windows.
-  The animation often takes longer than mdview's whole startup. In niri you can
+  The animation often takes longer than mdeditor's whole startup. In niri you can
   turn it off with `animations { window-open { off; } }`.
 
 ## Ideas not done yet

@@ -2,7 +2,7 @@
 name = "mdview"
 version = "0.2.1"
 edition = "2024"
-description = "A tiny, fast-starting, GPU-rendered Markdown viewer built on GPUI (Zed's UI framework)"
+description = "A fast-starting Markdown editor built on GPUI (Zed's UI framework)"
 license = "Apache-2.0"
 
 [workspace]
@@ -12,7 +12,14 @@ members = [".", "crates/mdview-core"]
 # build flags (see fuzz/README.md).
 exclude = ["crates/gpui", "fuzz"]
 
+[[bin]]
+name = "mdeditor"
+path = "src/main.rs"
+
 [dependencies]
+# Both already linked through GPUI.
+unicode-segmentation = "1"
+tempfile = "3"
 mdview-core = { path = "crates/mdview-core" }
 gpui = "0.2.2"
 futures = "0.3"

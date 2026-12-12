@@ -1,5 +1,7 @@
 # Releases
 
+This prototype currently builds from source. The packaging instructions below apply when a tagged editor release is published.
+
 Releases include Linux x86_64 tarballs, Windows x64 installers and an Apple
 Silicon (arm64) macOS DMG.
 The binary uses the existing release profile: full LTO, one codegen unit,
@@ -11,9 +13,9 @@ Download the tarball from the repository's GitHub Releases page, extract it,
 and install the binary:
 
 ```sh
-tar -xzf mdview-v0.2.1-linux-x86_64.tar.gz
-install -Dm755 mdview-v0.2.1-linux-x86_64/mdview ~/.local/bin/mdview
-mdview README.md
+tar -xzf mdeditor-v0.2.1-linux-x86_64.tar.gz
+install -Dm755 mdeditor-v0.2.1-linux-x86_64/mdeditor ~/.local/bin/mdeditor
+mdeditor README.md
 ```
 
 Make sure `~/.local/bin` is on your `PATH`. The archive also contains the
@@ -42,7 +44,7 @@ explicit maintainer action; ordinary pushes do not publish anything.
 ```sh
 git switch main
 git pull --ff-only
-git tag -a v0.2.1 -m 'mdview v0.2.1'
+git tag -a v0.2.1 -m 'mdeditor v0.2.1'
 git push origin v0.2.1
 ```
 
@@ -90,7 +92,7 @@ Local packaging (PowerShell, after building):
 
 ## macOS
 
-Open the arm64 DMG and drag mdview into Applications. The app runs natively
+Open the arm64 DMG and drag mdeditor into Applications. The app runs natively
 on Apple Silicon; Intel Macs are not supported. The build targets
 macOS 13 or newer; verify minimum-OS GPU behavior on real hardware before
 calling that minimum tested. Finder Open with, file drops and CLI launches
@@ -100,7 +102,7 @@ closed; the Dock recreates a window and Command+Q quits.
 The CLI remains available inside the bundle:
 
 ```sh
-/Applications/mdview.app/Contents/MacOS/mdview README.md
+/Applications/mdeditor.app/Contents/MacOS/mdeditor README.md
 ```
 
 Tagged macOS releases are Developer ID signed and notarized when these
@@ -116,17 +118,17 @@ workflow emits a warning. CI on `main`, and on pull requests that touch
 platform code or packaging, builds an ad-hoc-signed DMG for packaging tests.
 
 Unnotarized DMGs are blocked by Gatekeeper on first launch. After copying
-mdview to Applications, either right-click it and choose Open (on macOS 15,
+mdeditor to Applications, either right-click it and choose Open (on macOS 15,
 allow it under System Settings → Privacy & Security), or remove the
 quarantine attribute:
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/mdview.app
+xattr -dr com.apple.quarantine /Applications/mdeditor.app
 ```
 
 `packaging/macos/package.sh VERSION` packages the optimized arm64 target build,
 creates the app icon and bundle, verifies the arm64 architecture, builds and mounts
 the DMG, verifies its signature, and runs the packaged binary's help. A signed
 release also notarizes/staples the DMG and checks Gatekeeper assessment. For
-local signing, set `MACOS_SIGN_IDENTITY` and store a `mdview-notary` profile
+local signing, set `MACOS_SIGN_IDENTITY` and store a `mdeditor-notary` profile
 using `xcrun notarytool store-credentials` first.

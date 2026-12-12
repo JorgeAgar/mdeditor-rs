@@ -4,7 +4,7 @@
 # The warm path (`mdview FILE` while a window is open) pays for loading the
 # executable: relocations and page faults grow with its size (docs/startup.md).
 # tests/guards/binary-size.txt holds the blessed size in bytes; this fails if
-# target/release/mdview is more than 3% larger, and suggests a re-bless if it's
+# target/release/mdeditor is more than 3% larger, and suggests a re-bless if it's
 # more than 3% smaller.
 #
 # Release builds take minutes, so this only runs on a binary that is newer
@@ -18,7 +18,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 cd "$MDVIEW_ROOT"
 
 SNAPSHOT=tests/guards/binary-size.txt
-BIN=target/release/mdview
+BIN=target/release/mdeditor
 TOLERANCE_PCT=3
 
 build=0 bless=0
@@ -49,7 +49,7 @@ fi
 size=$(stat -c %s "$BIN")
 if [[ $bless == 1 ]]; then
     {
-        echo "# Size in bytes of target/release/mdview (stripped, fat LTO, x86_64 Linux)."
+        echo "# Size in bytes of target/release/mdeditor (stripped, fat LTO, x86_64 Linux)."
         echo "# Checked by scripts/guards/binary-size.sh (fails if it grows by more than $TOLERANCE_PCT%)."
         echo "# Bless after an intentional change: scripts/check.sh --release --bless"
         echo "$size"

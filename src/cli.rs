@@ -6,14 +6,15 @@
 use std::{ffi::OsString, path::PathBuf};
 
 pub const HELP: &str = "\
-mdview — fast Markdown viewer
+mdeditor — fast Markdown editor
 
-USAGE: mdview [-n] [FILE...]
+USAGE: mdeditor [-n] [FILE...]
 
   -n, --new   Start a separate instance instead of reusing the running one
   -h, --help  Show this help
 
-KEYS: Ctrl+O open · Ctrl+W close tab · Ctrl+Tab / Ctrl+Shift+Tab switch tabs
+KEYS: Ctrl+N new · Ctrl+E edit/preview · Ctrl+S save · Ctrl+Shift+S save as
+      Ctrl+O open · Ctrl+W close tab · Ctrl+Tab / Ctrl+Shift+Tab switch tabs
       Ctrl+R reload · Ctrl+Q quit · ↑↓ PgUp PgDn Space Home End scroll
       Ctrl+C copy selection · Ctrl+A select all · Esc clear selection
       macOS also: Cmd+O open · Cmd+W close · Cmd+R reload · Cmd+Q quit
@@ -58,12 +59,12 @@ pub fn runtime_dir(var: Option<OsString>) -> Option<PathBuf> {
     var.map(PathBuf::from).filter(|dir| dir.is_absolute())
 }
 
-/// `$TMPDIR/mdview-$UID`, used when [`runtime_dir`] is missing or unsafe. The
+/// `$TMPDIR/mdeditor-$UID`, used when [`runtime_dir`] is missing or unsafe. The
 /// temp dir is shared, so `platform::ipc` creates this directory itself
 /// (mode 0700) and checks it, and the temp dir, before every use.
 #[cfg(unix)]
 pub fn fallback_dir(tmp: &std::path::Path, uid: u32) -> PathBuf {
-    tmp.join(format!("mdview-{uid}"))
+    tmp.join(format!("mdeditor-{uid}"))
 }
 
 /// Largest message body the running instance accepts (16 MiB, the same cap as
@@ -236,7 +237,7 @@ mod tests {
 
     #[test]
     fn help_text() {
-        assert!(HELP.starts_with("mdview"));
+        assert!(HELP.starts_with("mdeditor"));
         for needle in ["-n, --new", "-h, --help", "[FILE...]", "Ctrl+O", "Ctrl+W"] {
             assert!(HELP.contains(needle), "{needle}");
         }
@@ -257,11 +258,11 @@ mod tests {
         }
         assert_eq!(
             fallback_dir("/tmp".as_ref(), 1000),
-            PathBuf::from("/tmp/mdview-1000")
+            PathBuf::from("/tmp/mdeditor-1000")
         );
         assert_eq!(
             fallback_dir("/var/folders/x/T/".as_ref(), 0),
-            PathBuf::from("/var/folders/x/T/mdview-0")
+            PathBuf::from("/var/folders/x/T/mdeditor-0")
         );
     }
 

@@ -1,9 +1,9 @@
 param([Parameter(Mandatory=$true)][string]$Installer)
 $ErrorActionPreference = 'Stop'
-$InstallDir = Join-Path $env:RUNNER_TEMP 'mdview-install-test'
+$InstallDir = Join-Path $env:RUNNER_TEMP 'mdeditor-install-test'
 $setup = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$InstallDir`"") -Wait -PassThru
 if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
-$exe = Join-Path $InstallDir 'mdview.exe'
+$exe = Join-Path $InstallDir 'mdeditor.exe'
 # Redirecting output also exercises the GUI-subsystem executable's CLI support.
 $p = Start-Process $exe -ArgumentList '--help' -RedirectStandardOutput "$InstallDir/help.txt" -Wait -PassThru
 if ($p.ExitCode -ne 0 -or !(Select-String 'USAGE' "$InstallDir/help.txt" -Quiet)) { throw 'Installed help smoke test failed' }

@@ -1,6 +1,6 @@
 # Testing
 
-mdview is changed by people and by AI agents. The tests exist so that a
+mdeditor is changed by people and by AI agents. The tests exist so that a
 change that breaks something, or changes behavior by accident, fails before it
 is committed. This page explains what is tested where, how to run it, and how
 to update expected outputs when a change is intended.
@@ -109,7 +109,7 @@ starts meeting its goal, so the pin gets removed.
 ## Window tests
 
 `tests/cli.rs` never opens a window by default. With `MDVIEW_E2E=1` and a
-display, it runs `MDVIEW_TRACE_STARTUP=quit mdview -n` on every file in
+display, it runs `MDVIEW_TRACE_STARTUP=quit mdeditor -n` on every file in
 `examples/` and on odd inputs (empty, binary, missing, a directory, an 8 MB
 file), and checks a real single-instance handoff:
 
@@ -132,7 +132,7 @@ scripts/mutants.sh --all         # everything: about an hour, for rare audits
 
 Timings on a 12-core laptop: a change in `mdview-core` takes seconds. A change
 in `src/` takes about 6 minutes the first time, because GPUI is compiled once
-in the script's scratch worktree (under `~/.cache/mdview-mutants`), and well
+in the script's scratch worktree (under `~/.cache/mdeditor-mutants`), and well
 under a minute after that. The script never touches your working tree, and it
 caps each process with `ulimit -v`, because some mutants turn a loop into one
 that allocates without end. Run raw `cargo mutants` only through the script.
@@ -152,7 +152,7 @@ the same invariants as the property tests. See
 [fuzz/README.md](../fuzz/README.md).
 
 **Startup:** `scripts/startup-bench.sh --ref origin/main` builds `main` in a
-worktree outside the repo and compares it with `./target/release/mdview`.
+worktree outside the repo and compares it with `./target/release/mdeditor`.
 `scripts/startup-bench.sh OLD NEW` compares two binaries. The output can be
 pasted into a commit message. See [startup.md](startup.md).
 

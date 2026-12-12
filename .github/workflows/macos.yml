@@ -48,7 +48,7 @@ jobs:
       - name: Build optimized Metal application
         run: cargo build --locked --release --target 'aarch64-apple-darwin'
       - name: Native GUI presentation, startup and theme evidence
-        run: python3 scripts/validation/native_gui.py target/aarch64-apple-darwin/release/mdview
+        run: python3 scripts/validation/native_gui.py target/aarch64-apple-darwin/release/mdeditor
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macos-bin-aarch64-apple-darwin
-          path: target/aarch64-apple-darwin/release/mdview
+          path: target/aarch64-apple-darwin/release/mdeditor
           if-no-files-found: error
 
   package:
@@ -90,24 +90,24 @@ jobs:
           for name in CERTIFICATE CERTIFICATE_PASSWORD MACOS_SIGN_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
             [[ -n ${!name} ]] || { echo "Missing release signing credential: $name" >&2; exit 1; }
           done
-          keychain="$RUNNER_TEMP/mdview.keychain-db"
+          keychain="$RUNNER_TEMP/mdeditor.keychain-db"
           password=$(openssl rand -hex 24)
           echo "::add-mask::$password"
-          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/mdview.p12"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/mdeditor.p12"
           security create-keychain -p "$password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/mdview.p12" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security import "$RUNNER_TEMP/mdeditor.p12" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
           security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
           security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
-          xcrun notarytool store-credentials mdview-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --keychain "$keychain"
+          xcrun notarytool store-credentials mdeditor-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --keychain "$keychain"
           echo "MACOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-          rm "$RUNNER_TEMP/mdview.p12"
+          rm "$RUNNER_TEMP/mdeditor.p12"
       - name: Package and smoke test DMG
         env:
           RELEASE_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          chmod +x target/*-apple-darwin/release/mdview
+          chmod +x target/*-apple-darwin/release/mdeditor
           if [[ $SIGNING_ENABLED == true ]]; then
             export MACOS_SIGN_IDENTITY="$RELEASE_IDENTITY"
           fi
@@ -117,8 +117,8 @@ jobs:
       - name: Remove signing keychain
         if: always() && env.SIGNING_ENABLED == 'true'
         run: |
-          security delete-keychain "$RUNNER_TEMP/mdview.keychain-db" || true
-          rm -f "$RUNNER_TEMP/mdview.p12"
+          security delete-keychain "$RUNNER_TEMP/mdeditor.keychain-db" || true
+          rm -f "$RUNNER_TEMP/mdeditor.p12"
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
