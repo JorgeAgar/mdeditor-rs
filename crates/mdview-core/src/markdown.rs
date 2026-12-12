@@ -239,9 +239,14 @@ pub enum Block {
 
 pub struct Document {
     pub blocks: Vec<Block>,
+    /// Original byte positions, including any BOM and hidden front matter.
+    pub starts: Vec<usize>,
+    /// List items, table body rows and quote children keyed by top-level block.
+    pub children: HashMap<usize, Vec<usize>>,
 }
 
 pub fn parse(src: &str) -> Document {
+    let original_len = src.len();
     // Editors on Windows like to start UTF-8 files with a byte order mark;
     // left in, it would turn a first `# Heading` into a paragraph.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
@@ -256,19 +261,38 @@ pub fn parse(src: &str) -> Document {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_GFM
         | Options::ENABLE_MATH;
-    let events: Vec<Event> = Parser::new_ext(src, opts).collect();
+    let prefix = original_len - src.len();
+    let events = Parser::new_ext(src, opts)
+        .into_offset_iter()
+        .map(|(event, range)| (event, prefix + range.start))
+        .collect();
+    let mut blocks = Vec::new();
     let mut p = P {
+        starts: Vec::new(),
+        children: HashMap::new(),
         ev: events,
         i: 0,
         slugs: HashMap::new(),
     };
-    let mut blocks = Vec::new();
-    p.blocks(&mut blocks);
-    Document { blocks }
+    p.blocks(&mut blocks, Capture::Root);
+    Document {
+        blocks,
+        starts: p.starts,
+        children: p.children,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Capture {
+    Root,
+    Quote,
+    None,
 }
 
 struct P<'a> {
-    ev: Vec<Event<'a>>,
+    starts: Vec<usize>,
+    children: HashMap<usize, Vec<usize>>,
+    ev: Vec<(Event<'a>, usize)>,
     i: usize,
     /// Every heading slug handed out so far (nested headings included),
     /// with how many times its base slug was repeated.
@@ -312,34 +336,45 @@ fn is_inline(ev: &Event) -> bool {
 
 impl<'a> P<'a> {
     fn peek(&self) -> Option<&Event<'a>> {
-        self.ev.get(self.i)
+        self.ev.get(self.i).map(|(ev, _)| ev)
     }
 
     fn next(&mut self) -> Option<Event<'a>> {
         let e = self.ev.get_mut(self.i)?;
         self.i += 1;
-        Some(std::mem::replace(e, Event::SoftBreak))
+        Some(std::mem::replace(&mut e.0, Event::SoftBreak))
     }
 
     /// Parse blocks until the enclosing container's End event (consumed) or EOF.
-    fn blocks(&mut self, out: &mut Vec<Block>) {
+    fn blocks(&mut self, out: &mut Vec<Block>, capture: Capture) {
         while let Some(ev) = self.peek() {
+            let start = self.ev[self.i].1;
+            let before = out.len();
             if is_inline(ev) {
                 // Tight list items emit inline content without a Paragraph.
                 self.paragraph(out);
-                continue;
+            } else {
+                match self.next().unwrap() {
+                    Event::End(_) => return,
+                    Event::Start(tag) => self.block(tag, out, capture == Capture::Root),
+                    Event::Rule => out.push(Block::Rule),
+                    _ => {}
+                }
             }
-            match self.next().unwrap() {
-                Event::End(_) => return,
-                Event::Start(tag) => self.block(tag, out),
-                Event::Rule => out.push(Block::Rule),
-                Event::Html(_) => {}
+            // One paragraph can emit several blocks (display math), or none.
+            match capture {
+                Capture::Root => self.starts.resize(out.len(), start),
+                Capture::Quote if out.len() > before => self
+                    .children
+                    .entry(self.starts.len())
+                    .or_default()
+                    .resize(out.len(), start),
                 _ => {}
             }
         }
     }
 
-    fn block(&mut self, tag: Tag<'a>, out: &mut Vec<Block>) {
+    fn block(&mut self, tag: Tag<'a>, out: &mut Vec<Block>, root: bool) {
         match tag {
             Tag::Paragraph => {
                 self.paragraph(out);
@@ -358,7 +393,10 @@ impl<'a> P<'a> {
             }
             Tag::BlockQuote(kind) => {
                 let mut blocks = Vec::new();
-                self.blocks(&mut blocks);
+                self.blocks(
+                    &mut blocks,
+                    if root { Capture::Quote } else { Capture::None },
+                );
                 let callout = kind.map(|k| match k {
                     BlockQuoteKind::Note => Callout::Note,
                     BlockQuoteKind::Tip => Callout::Tip,
@@ -406,21 +444,27 @@ impl<'a> P<'a> {
                 while let Some(ev) = self.next() {
                     match ev {
                         Event::Start(Tag::Item) => {
+                            if root {
+                                self.children
+                                    .entry(self.starts.len())
+                                    .or_default()
+                                    .push(self.ev[self.i - 1].1);
+                            }
                             let mut checked = None;
                             // Tight: Item, TaskListMarker. Loose: Item, Paragraph, TaskListMarker.
                             if let Some(Event::TaskListMarker(c)) = self.peek() {
                                 checked = Some(*c);
                                 self.i += 1;
                             } else if matches!(self.peek(), Some(Event::Start(Tag::Paragraph)))
-                                && let Some(Event::TaskListMarker(c)) = self.ev.get(self.i + 1)
+                                && let Some((Event::TaskListMarker(c), _)) = self.ev.get(self.i + 1)
                             {
                                 checked = Some(*c);
                                 // Overwrite in place instead of Vec::remove so
                                 // large loose task lists stay O(N).
-                                self.ev[self.i + 1] = Event::Text(CowStr::Borrowed(""));
+                                self.ev[self.i + 1].0 = Event::Text(CowStr::Borrowed(""));
                             }
                             let mut blocks = Vec::new();
-                            self.blocks(&mut blocks);
+                            self.blocks(&mut blocks, Capture::None);
                             items.push(ListItem { checked, blocks });
                         }
                         _ => break, // End(List)
@@ -443,7 +487,15 @@ impl<'a> P<'a> {
                 while let Some(ev) = self.next() {
                     match ev {
                         Event::Start(Tag::TableHead) => header = self.cells(),
-                        Event::Start(Tag::TableRow) => rows.push(self.cells()),
+                        Event::Start(Tag::TableRow) => {
+                            if root {
+                                self.children
+                                    .entry(self.starts.len())
+                                    .or_default()
+                                    .push(self.ev[self.i - 1].1);
+                            }
+                            rows.push(self.cells());
+                        }
                         Event::End(TagEnd::Table) => break,
                         _ => {}
                     }
@@ -456,7 +508,7 @@ impl<'a> P<'a> {
             }
             Tag::FootnoteDefinition(label) => {
                 let mut blocks = Vec::new();
-                self.blocks(&mut blocks);
+                self.blocks(&mut blocks, Capture::None);
                 out.push(Block::Footnote {
                     label: label.to_string(),
                     blocks,
@@ -464,7 +516,7 @@ impl<'a> P<'a> {
             }
             Tag::HtmlBlock => self.skip_to_end(),
             // Anything else we don't specifically render: keep its children.
-            _ => self.blocks(out),
+            _ => self.blocks(out, Capture::None),
         }
     }
 
@@ -1480,7 +1532,12 @@ mod tests {
                 Event::End(TagEnd::Link),
                 Event::Text(" after".into()),
                 Event::End(TagEnd::Strong),
-            ],
+            ]
+            .into_iter()
+            .map(|e| (e, 0))
+            .collect(),
+            starts: Vec::new(),
+            children: HashMap::new(),
             i: 0,
             slugs: HashMap::new(),
         };

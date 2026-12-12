@@ -13,6 +13,10 @@ const PAD: f32 = 16.;
 pub(super) struct Editor {
     pub buffer: Buffer,
     pub source: bool,
+    pub(super) last_preview: Option<ListOffset>,
+    pub(super) pending: Option<(usize, f32)>,
+    entry_y: Option<Pixels>,
+    bottom: bool,
     scroll: Point<Pixels>,
     reveal: bool,
     visible: Vec<(usize, Point<Pixels>, ShapedLine)>,
@@ -23,10 +27,42 @@ impl Editor {
         Self {
             buffer: Buffer::new(text),
             source: true,
+            last_preview: None,
+            pending: None,
+            entry_y: None,
+            bottom: false,
             scroll: Default::default(),
             reveal: true,
             visible: vec![],
         }
+    }
+
+    pub(super) fn same_preview(&self, top: ListOffset) -> bool {
+        self.last_preview.is_some_and(|last| {
+            last.item_ix == top.item_ix && last.offset_in_item == top.offset_in_item
+        })
+    }
+
+    pub(super) fn enter(&mut self, top: ListOffset, line: f32) {
+        self.source = true;
+        self.last_preview = Some(top);
+        self.entry_y = None;
+        self.reveal = false;
+        self.scroll = point(px(0.), px(line * HEIGHT));
+        let ix = (line as usize).min(self.buffer.lines.len() - 1);
+        self.buffer.goto(self.buffer.lines[ix], false);
+    }
+
+    pub(super) fn anchor(&mut self) -> Option<f32> {
+        if !self.buffer.stale && self.entry_y == Some(self.scroll.y) {
+            return None;
+        }
+        self.entry_y = Some(self.scroll.y);
+        Some(if self.bottom {
+            f32::INFINITY
+        } else {
+            f32::from(self.scroll.y) / HEIGHT
+        })
     }
 
     pub fn wheel(&mut self, event: &ScrollWheelEvent) {
@@ -61,6 +97,9 @@ impl Editor {
             .y
             .min(height * b.lines.len() as f32 - room)
             .max(px(0.));
+        self.entry_y.get_or_insert(self.scroll.y);
+        self.bottom =
+            self.scroll.y > px(0.) && self.scroll.y >= height * b.lines.len() as f32 - room;
         let first = (f32::from(self.scroll.y) / HEIGHT) as usize;
         let end = (first + (f32::from(bounds.size.height) / HEIGHT).ceil() as usize + 1)
             .min(b.lines.len());

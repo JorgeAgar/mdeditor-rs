@@ -4072,3 +4072,71 @@ fn save_preserves_read_only_files_and_keeps_the_draft() {
         assert!(t.warning.as_ref().unwrap().contains("Save As"));
     });
 }
+
+#[test]
+fn toggling_modes_follows_the_visible_section_in_both_directions() {
+    let dir = TempDir::new("toggle-scroll");
+    let path = dir.join("long.md");
+    let source = format!("---\ntitle: Hidden\n---\n\n{}", long_doc());
+    std::fs::write(&path, &source).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    v.update(cx, |v, cx| v.scroll_to_anchor(None, "section-30", cx));
+    let before = scroll_top(&v, cx);
+    cx.dispatch_action(ToggleEdit);
+    let cursor = cx.update(|_, cx| {
+        v.read(cx)
+            .tabs
+            .active()
+            .unwrap()
+            .editor
+            .as_ref()
+            .unwrap()
+            .buffer
+            .head
+    });
+    assert_eq!(cursor, source.find("## Section 30").unwrap());
+    cx.dispatch_action(ToggleEdit);
+    assert_eq!(scroll_top(&v, cx), before);
+    cx.dispatch_action(ToggleEdit);
+    // Scroll up twelve source lines, leaving the cursor in Section 30.
+    wheel_lines(cx, 4.);
+    cx.dispatch_action(ToggleEdit);
+    assert_eq!(top_heading(&v, cx), "Section 27");
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("new ending");
+    cx.dispatch_action(ToggleEdit);
+    assert!(scroll_top(&v, cx).0 > 100);
+    assert!(active_text(&v, cx).contains("new ending"));
+}
+
+#[test]
+fn switching_back_to_an_unchanged_preview_keeps_caret_and_selection() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("shift-left");
+    for _ in 0..3 {
+        cx.dispatch_action(ToggleEdit);
+        cx.dispatch_action(ToggleEdit);
+        v.update(cx, |v, _| {
+            assert_eq!(v.editor().unwrap().buffer.selection(), 4..5)
+        });
+    }
+}
+
+#[test]
+fn switching_inside_code_tracks_the_line_not_just_the_chunk() {
+    let dir = TempDir::new("toggle-code");
+    let path = dir.join("code.md");
+    let code = (0..300).map(|i| format!("line {i}\n")).collect::<String>();
+    std::fs::write(&path, format!("```\n{code}```\n")).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.dispatch_action(ToggleEdit);
+    wheel_lines(cx, -30.);
+    cx.dispatch_action(ToggleEdit);
+    cx.run_until_parked();
+    let (row, y) = scroll_top(&v, cx);
+    assert_eq!(row, 1);
+    assert!((y - 25. * 20.25).abs() < 3., "offset {y}");
+}

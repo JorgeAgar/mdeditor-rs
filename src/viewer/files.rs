@@ -7,7 +7,7 @@ impl Tab {
     pub(super) fn dirty(&self) -> bool {
         self.editor.as_ref().is_some_and(|e| e.buffer.dirty())
     }
-    fn preview(&mut self) {
+    pub(super) fn preview(&mut self) {
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
@@ -40,15 +40,16 @@ impl Viewer {
         tab.motion.stop();
         tab.scroll_rest = 0.;
         if tab.editing() {
-            tab.preview();
-        } else if let Some(ed) = tab.editor.as_mut() {
-            ed.source = true;
+            tab.show_preview();
+        } else if tab.editor.is_some() {
+            tab.show_source();
         } else {
             match std::fs::read_to_string(&tab.path) {
                 Ok(text) => {
                     let mut ed = Editor::new(text);
                     ed.buffer.stale = modified(&tab.path) != tab.mtime;
                     tab.editor = Some(Box::new(ed));
+                    tab.show_source();
                 }
                 Err(err) => tab.warning = Some(format!("Cannot edit file: {err}").into()),
             }

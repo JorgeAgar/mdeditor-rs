@@ -3,6 +3,7 @@
 mod buffer;
 mod editor;
 mod files;
+mod position;
 use editor::Editor;
 
 use std::{
@@ -1425,6 +1426,7 @@ impl Render for Viewer {
             }
         }
         if let Some(tab) = self.tabs.active_mut().filter(|t| !t.editing()) {
+            tab.finish_switch(window, cx);
             let last_bounds = tab.list.viewport_bounds().size;
             let bounds_changed = (f32::from(last_bounds.width) - f32::from(win_size.width)).abs()
                 > 0.5

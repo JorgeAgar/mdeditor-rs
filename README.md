@@ -16,7 +16,10 @@ cargo build --release
 ./target/release/mdeditor examples/demo.md
 ```
 
-Each tab keeps its cursor and undo history. A dot marks unsaved changes.
+Switching modes follows the passage at the top of the window. Inside a
+wrapped block, the position is approximate because the two views have
+different line heights. Toggle back without scrolling to retain the original
+cursor and selection. Each tab keeps its own undo history. A dot marks unsaved changes.
 Use Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+Z and Ctrl+Shift+Z in the editor, or the
 corresponding Command shortcuts on macOS. Shift with the arrows extends a
 selection. Long lines scroll horizontally. Editing requires UTF-8.

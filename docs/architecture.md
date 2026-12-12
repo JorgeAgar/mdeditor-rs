@@ -9,7 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -64,6 +64,10 @@ flowchart TD
     main --> cli
     main --> viewer
     viewer --> editor["Edit mode: visible source lines"]
+    markdown -->|Block and child byte offsets| position["position.rs: map the top visible passage"]
+    rows --> position
+    position <-->|Source line| editor
+    position <-->|Row and offset| viewer
     editor --> buffer["Buffer: source, line starts, undo and redo"]
     buffer -->|Preview when changed| markdown
     buffer -->|Save| disk["Temporary file and atomic replacement"]
@@ -487,3 +491,19 @@ Preview reparses a changed buffer once. File polling skips source mode,
 untitled drafts and unsaved changes. A save dialog follows the original
 tab ID even when the user switches tabs. A successful save updates the
 saved revision and file timestamp. Save As uses a no-clobber rename.
+
+
+### Keeping the passage visible
+
+The parser records source byte offsets in `Document::starts` and
+`Document::children` as it builds the block tree. The offsets include the
+BOM and front matter even though those are hidden in Preview. Lists, table
+bodies and multi-block quotes have child offsets. Code chunks use their
+line counts. This keeps the source buffer lazy.
+
+When switching to Edit, `position.rs` maps the top visible preview row to
+a source line. When switching to Preview, it searches the updated rows for
+the editor's top line and applies the fractional offset after GPUI measures
+the row. Within a multiline block this is an estimate. The beginning and end
+stay pinned. Each tab remembers the corresponding positions so toggling
+without moving preserves the exact scroll offset and source selection.
