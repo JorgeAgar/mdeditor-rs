@@ -128,13 +128,13 @@ impl Cx<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum RowPad {
+pub(crate) enum RowPad {
     None,
     Sm,
     Block,
 }
 
-fn row_frame(ix: usize, pad: RowPad, child: AnyElement) -> AnyElement {
+pub(crate) fn row_frame(ix: usize, pad: RowPad, child: AnyElement) -> AnyElement {
     div()
         .w_full()
         .flex()
@@ -602,18 +602,22 @@ fn table_row(
         }))
 }
 
+pub(crate) fn heading_style(level: u8) -> (f32, FontWeight) {
+    match level {
+        1 => (2.0, FontWeight::BOLD),
+        2 => (1.5, FontWeight::BOLD),
+        3 => (1.25, FontWeight::SEMIBOLD),
+        4 => (1.0, FontWeight::SEMIBOLD),
+        5 => (0.875, FontWeight::SEMIBOLD),
+        _ => (0.85, FontWeight::SEMIBOLD),
+    }
+}
+
 fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyElement {
     let t = &rcx.theme;
     match block {
         Block::Heading { level, text, .. } => {
-            let (size, weight) = match level {
-                1 => (2.0, FontWeight::BOLD),
-                2 => (1.5, FontWeight::BOLD),
-                3 => (1.25, FontWeight::SEMIBOLD),
-                4 => (1.0, FontWeight::SEMIBOLD),
-                5 => (0.875, FontWeight::SEMIBOLD),
-                _ => (0.85, FontWeight::SEMIBOLD),
-            };
+            let (size, weight) = heading_style(*level);
             let color = if *level >= 6 { t.muted } else { t.fg };
             div()
                 // A no-op outside tests (GPUI's `test-support`).

@@ -16,6 +16,7 @@ pub(super) struct Buffer {
     pub anchor: usize,
     pub marked: Option<Range<usize>>,
     pub stale: bool,
+    pub last_change: Option<Range<usize>>,
     saved: String,
     undo: VecDeque<Change>,
     redo: Vec<Change>,
@@ -113,6 +114,7 @@ impl Buffer {
     }
 
     fn apply(&mut self, range: Range<usize>, insert: &str, revision: u64) {
+        self.last_change = Some(range.clone());
         let first = self.row(range.start) + 1;
         let last = self.row(range.end) + 1;
         if insert.len() != range.len() {

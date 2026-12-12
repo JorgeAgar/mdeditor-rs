@@ -82,6 +82,7 @@ fn main() {
         platform::mac::install_menus(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-e", viewer::ToggleEdit, None),
+            KeyBinding::new("ctrl-shift-e", viewer::ToggleLive, None),
             KeyBinding::new("ctrl-s", viewer::Save, None),
             KeyBinding::new("ctrl-shift-s", viewer::SaveAs, None),
             KeyBinding::new("ctrl-n", viewer::NewFile, None),

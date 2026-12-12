@@ -14,6 +14,7 @@ USAGE: mdeditor [-n] [FILE...]
   -h, --help  Show this help
 
 KEYS: Ctrl+N new · Ctrl+E edit/preview · Ctrl+S save · Ctrl+Shift+S save as
+      Ctrl+Shift+E live preview · Alt-click edit block · Esc finish
       Ctrl+O open · Ctrl+W close tab · Ctrl+Tab / Ctrl+Shift+Tab switch tabs
       Ctrl+R reload · Ctrl+Q quit · ↑↓ PgUp PgDn Space Home End scroll
       Ctrl+C copy selection · Ctrl+A select all · Esc clear selection

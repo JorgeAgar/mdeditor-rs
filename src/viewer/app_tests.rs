@@ -4217,3 +4217,117 @@ fn editor_motion_is_independent_of_unmeasured_preview_rows() {
         assert_eq!(room.down, available - 200.);
     });
 }
+
+#[test]
+fn live_click_edit_and_move_between_blocks() {
+    let dir = TempDir::new("live");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "# Heading\n\nCafé here\n\nLast").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let p = text_point(&v, cx, &[1], 5);
+    cx.simulate_click(
+        p,
+        gpui::Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    );
+    cx.simulate_input("!");
+    assert!(with_tab(&v, cx, |tab| tab.dirty()));
+    let p = text_point(&v, cx, &[2], 0);
+    cx.simulate_click(p, Default::default());
+    assert!(active_text(&v, cx).contains("Café! here"));
+    cx.simulate_input("**hi** ");
+    cx.simulate_keystrokes("escape");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "# Heading\n\nCafé! here\n\n**hi** Last"
+    );
+}
+
+#[test]
+fn live_empty_draft_and_source_share_history() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.dispatch_action(ToggleLive);
+    cx.simulate_input("# Title");
+    cx.simulate_keystrokes("enter enter");
+    cx.simulate_input("Body");
+    assert!(active_text(&v, cx).contains("Title"));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Résumé");
+    cx.dispatch_action(ToggleEdit);
+    assert!(with_tab(&v, cx, |t| t.editing()));
+    for _ in "Résumé".chars() {
+        cx.simulate_keystrokes("ctrl-z");
+    }
+    cx.dispatch_action(ToggleLive);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "# Title\n\nBody"
+    );
+}
+
+#[test]
+fn live_history_across_blocks_and_list_items() {
+    let dir = TempDir::new("live-list");
+    let path = dir.join("list.md");
+    std::fs::write(&path, "- first\r\n- second\r\n\r\nEnd").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    cx.dispatch_action(ToggleLive);
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" longer");
+    cx.simulate_keystrokes("down end");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("ctrl-end ctrl-z ctrl-z ctrl-shift-z");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "- first longer\r\n- second\r\n\r\nEnd"
+    );
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().range.clone()), 0..14);
+}
+
+#[test]
+fn live_keeps_the_passage_and_reveals_distant_caret() {
+    let dir = TempDir::new("live-scroll");
+    let path = dir.join("long.md");
+    std::fs::write(&path, long_doc()).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    v.update(cx, |v, cx| v.scroll_to_anchor(None, "section-30", cx));
+    let before = scroll_top(&v, cx);
+    cx.dispatch_action(ToggleLive);
+    assert_eq!(scroll_top(&v, cx), before);
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(scroll_top(&v, cx), before);
+    assert_eq!(top_heading(&v, cx), "Section 30!");
+    cx.dispatch_action(ToggleLive);
+    cx.simulate_keystrokes("ctrl-end");
+    cx.run_until_parked();
+    assert!(scroll_top(&v, cx).0 > 100);
+    cx.simulate_keystrokes("ctrl-home");
+    cx.run_until_parked();
+    assert_eq!(scroll_top(&v, cx).0, 0);
+}
+
+#[test]
+fn live_click_inside_emphasis_and_replace_selection() {
+    let dir = TempDir::new("live-inline");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "# Start\n\nA **bold** word").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    cx.dispatch_action(ToggleLive);
+    let p = text_point(&v, cx, &[1], 4);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("shift-right shift-right");
+    cx.simulate_input("ok");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "# Start\n\nA **book** word"
+    );
+}

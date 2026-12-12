@@ -29,11 +29,12 @@ pub fn configure(
 #[cfg(target_os = "macos")]
 pub fn install_menus(cx: &mut gpui::App) {
     use crate::viewer::{CloseTab, CopySelection, NextTab, Open, PrevTab, Quit, Reload, SelectAll};
-    use crate::viewer::{NewFile, Save, SaveAs, ToggleEdit};
+    use crate::viewer::{NewFile, Save, SaveAs, ToggleEdit, ToggleLive};
     use gpui::{KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
     cx.bind_keys([
         KeyBinding::new("cmd-n", NewFile, None),
         KeyBinding::new("cmd-e", ToggleEdit, None),
+        KeyBinding::new("cmd-shift-e", ToggleLive, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
         KeyBinding::new("cmd-o", Open, None),
@@ -62,6 +63,7 @@ pub fn install_menus(cx: &mut gpui::App) {
                 MenuItem::action("Save", Save),
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Edit / Preview", ToggleEdit),
+                MenuItem::action("Live Preview", ToggleLive),
                 MenuItem::action("Close Tab", CloseTab),
             ],
         },

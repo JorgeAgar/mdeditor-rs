@@ -13,12 +13,13 @@ const PAD: f32 = 16.;
 pub(super) struct Editor {
     pub buffer: Buffer,
     pub source: bool,
+    pub live: Option<live::Live>,
     pub(super) last_preview: Option<ListOffset>,
     pub(super) pending: Option<(usize, f32)>,
     entry_y: Option<Pixels>,
     max_scroll_y: Pixels,
     scroll: Point<Pixels>,
-    reveal: bool,
+    pub(super) reveal: bool,
     visible: Vec<(usize, Point<Pixels>, ShapedLine)>,
 }
 
@@ -27,6 +28,7 @@ impl Editor {
         Self {
             buffer: Buffer::new(text),
             source: true,
+            live: None,
             last_preview: None,
             pending: None,
             entry_y: None,
@@ -87,7 +89,27 @@ impl Editor {
         self.reveal = false;
     }
 
+    pub(super) fn select_at(&mut self, at: usize, e: &MouseDownEvent) {
+        let b = &mut self.buffer;
+        if e.click_count >= 2 {
+            let line = b.line(b.row(at));
+            let range = if e.click_count == 2 {
+                let word = selection::word_at(&b.text[line.clone()], at.min(line.end) - line.start);
+                word.start + line.start..word.end + line.start
+            } else {
+                line
+            };
+            b.goto(range.start, false);
+            b.goto(range.end, true);
+        } else {
+            b.goto(at, e.modifiers.shift);
+        }
+    }
+
     fn hit(&self, p: Point<Pixels>) -> Option<usize> {
+        if let Some(live) = &self.live {
+            return live.hit(&self.buffer, p);
+        }
         let (start, origin, line) = self
             .visible
             .iter()
@@ -189,7 +211,7 @@ impl Viewer {
             .active_mut()?
             .editor
             .as_deref_mut()
-            .filter(|e| e.source)
+            .filter(|e| e.source || e.live.is_some())
     }
 
     fn reveal_caret(&mut self) {
@@ -198,6 +220,7 @@ impl Viewer {
         {
             tab.motion.stop();
             ed.reveal = true;
+            tab.update_live();
         }
     }
 
@@ -214,23 +237,7 @@ impl Viewer {
                     if let Some(ed) = this.editor()
                         && let Some(at) = ed.hit(e.position)
                     {
-                        let b = &mut ed.buffer;
-                        if e.click_count >= 2 {
-                            let line = b.line(b.row(at));
-                            let range = if e.click_count == 2 {
-                                let word = selection::word_at(
-                                    &b.text[line.clone()],
-                                    at.min(line.end) - line.start,
-                                );
-                                word.start + line.start..word.end + line.start
-                            } else {
-                                line
-                            };
-                            b.goto(range.start, false);
-                            b.goto(range.end, true);
-                        } else {
-                            b.goto(at, e.modifiers.shift);
-                        }
+                        ed.select_at(at, e);
                         cx.notify();
                     }
                 }),
@@ -271,6 +278,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let Some(ed) = self.editor() else { return };
+        if ed.live.is_some() && e.keystroke.key == "escape" {
+            self.toggle_live(cx);
+            cx.stop_propagation();
+            return;
+        }
         let b = &mut ed.buffer;
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
@@ -278,8 +290,12 @@ impl Viewer {
         if m.control || m.platform {
             match key {
                 "a" => {
-                    b.goto(0, false);
-                    b.goto(b.text.len(), true);
+                    let range = ed
+                        .live
+                        .as_ref()
+                        .map_or(0..b.text.len(), |l| l.range.clone());
+                    b.goto(range.start, false);
+                    b.goto(range.end, true);
                 }
                 "c" | "x" => {
                     if !sel.is_empty() {
@@ -429,6 +445,9 @@ impl EntityInputHandler for Viewer {
     ) -> Option<Bounds<Pixels>> {
         let ed = self.editor()?;
         let at = Buffer::bytes(&ed.buffer.text, r.start);
+        if let Some(live) = &ed.live {
+            return live.caret_bounds(at);
+        }
         let (start, origin, line) = ed
             .visible
             .iter()

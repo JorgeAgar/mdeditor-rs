@@ -1,6 +1,24 @@
 use super::*;
 
 impl Tab {
+    pub(super) fn ensure_editor(&mut self) -> bool {
+        if self.editor.is_none() {
+            match std::fs::read_to_string(&self.path) {
+                Ok(text) => {
+                    let mut ed = Editor::new(text);
+                    ed.buffer.stale = modified(&self.path) != self.mtime;
+                    ed.source = false;
+                    self.editor = Some(Box::new(ed));
+                }
+                Err(err) => {
+                    self.warning = Some(format!("Cannot edit file: {err}").into());
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.editor.as_ref().is_some_and(|e| e.source)
     }
@@ -12,6 +30,9 @@ impl Tab {
             return;
         };
         ed.source = false;
+        if ed.live.take().is_some() && self.rows.is_empty() {
+            self.list.reset(0);
+        }
         if std::mem::take(&mut ed.buffer.stale) {
             let doc = markdown::parse(&ed.buffer.text);
             self.replace(Ok((doc, self.mtime)));
@@ -41,18 +62,13 @@ impl Viewer {
         tab.scroll_rest = 0.;
         if tab.editing() {
             tab.show_preview();
-        } else if tab.editor.is_some() {
+        } else if tab.live().is_some() {
+            tab.preview();
+            let ed = tab.editor.as_mut().unwrap();
+            ed.source = true;
+            ed.reveal = true;
+        } else if tab.ensure_editor() {
             tab.show_source();
-        } else {
-            match std::fs::read_to_string(&tab.path) {
-                Ok(text) => {
-                    let mut ed = Editor::new(text);
-                    ed.buffer.stale = modified(&tab.path) != tab.mtime;
-                    tab.editor = Some(Box::new(ed));
-                    tab.show_source();
-                }
-                Err(err) => tab.warning = Some(format!("Cannot edit file: {err}").into()),
-            }
         }
         cx.notify();
     }
@@ -117,7 +133,7 @@ impl Viewer {
                     tab.base_dir = Arc::from(tab.path.parent().unwrap_or(Path::new(".")));
                     let ed = tab.editor.as_mut().unwrap();
                     ed.buffer.stale = true;
-                    if !ed.source {
+                    if !ed.source && ed.live.is_none() {
                         tab.preview();
                     }
                     self.last_open_dir = parent_dir(&tab.path);
@@ -170,6 +186,15 @@ impl Viewer {
                     button(if tab.editing() { "Preview" } else { "Edit" })
                         .text_color(theme.link)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                )
+                .child(
+                    button(if tab.live().is_some() {
+                        "Done"
+                    } else {
+                        "Live Preview"
+                    })
+                    .text_color(theme.link)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
                 )
                 .child(
                     button("Save")

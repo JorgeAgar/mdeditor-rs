@@ -63,6 +63,10 @@ flowchart TD
     ipc --> cli
     main --> cli
     main --> viewer
+    viewer --> live["live.rs: inline Markdown in one preview row"]
+    live --> position
+    live --> buffer
+    live -->|Other rows| rows
     viewer --> editor["Edit mode: visible source lines"]
     markdown -->|Block and child byte offsets| position["position.rs: map the top visible passage"]
     rows --> position
@@ -480,7 +484,7 @@ flowchart LR
 
 ## Editing a tab
 
-The first Edit reads UTF-8 source on demand. Preview-only tabs have no
+The first Edit or Live Preview reads UTF-8 source on demand. Preview-only tabs have no
 source allocation. Each editor keeps the saved text for exact conflict
 checks and a mutable string indexed by line starts. An edit shifts the
 following byte offsets and records the changed range. History retains up
@@ -488,7 +492,7 @@ to 4096 changes or 8 MiB of text, plus room for one oversized change.
 Only visible lines are shaped. GPUI input ranges use UTF-16 and the
 buffer uses UTF-8 byte positions.
 
-Preview reparses a changed buffer once. File polling skips source mode,
+Preview reparses a changed buffer once. File polling skips both editing modes,
 untitled drafts and unsaved changes. A save dialog follows the original
 tab ID even when the user switches tabs. A successful save updates the
 saved revision and file timestamp. Save As uses a no-clobber rename.

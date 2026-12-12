@@ -7,6 +7,16 @@ and GPUI. Existing files open in the original rendered view. Choose **Edit**
 to change the Markdown, then **Preview** to see your changes before saving.
 Choose **New** for an empty draft.
 
+**Alt-click** (Option-click on macOS) a passage to edit it directly in preview,
+or choose **Live Preview** and click where you want to type. The active
+block shows its Markdown. Other blocks stay formatted. Click another block
+to render the previous one. **Done** or **Esc** returns to reading without
+saving. Use **Save** to write the changes.
+
+In Live Preview, Ctrl+A selects the active block. Use **Edit** for selections
+spanning multiple blocks. Click placement is approximate where formatting
+hides source characters, for example inside a link.
+
 ## Usage
 
 Build this prototype locally with Rust and the [platform libraries](docs/contributing.md).
@@ -33,6 +43,7 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 | ------------------------------------ | ----------------------------------------- |
 | `Ctrl+N` / `Cmd+N` | New draft |
 | `Ctrl+E` / `Cmd+E` | Toggle Edit and Preview |
+| `Ctrl+Shift+E` / `Cmd+Shift+E` | Toggle Live Preview |
 | `Ctrl+S` / `Cmd+S` | Save |
 | `Ctrl+Shift+S` / `Cmd+Shift+S` | Save As |
 | `Ctrl+O`                             | Open files (native file picker)           |

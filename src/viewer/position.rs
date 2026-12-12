@@ -4,11 +4,12 @@ use super::*;
 use crate::rows::{CODE_CHUNK_LINES, Row};
 
 impl Tab {
-    fn source_line(&self, b: &Buffer, ix: usize) -> usize {
+    pub(super) fn source_line(&self, b: &Buffer, ix: usize) -> usize {
         let Some((block, part)) = self.rows.block_and_offset(ix) else {
             return b.lines.len();
         };
-        let start = self.doc.starts[block];
+        let translate = |offset| self.live().map_or(offset, |l| l.translate(offset));
+        let start = translate(self.doc.starts[block]);
         let child = match self.rows[ix] {
             Row::ListItem { item, .. } => Some(item),
             Row::TableBody { row, .. } => Some(row),
@@ -23,19 +24,40 @@ impl Tab {
         };
         b.row(
             child
-                .and_then(|i| self.doc.children.get(&block)?.get(i).copied())
+                .and_then(|i| {
+                    self.doc
+                        .children
+                        .get(&block)?
+                        .get(i)
+                        .copied()
+                        .map(translate)
+                })
                 .unwrap_or(start),
         )
     }
 
     // Ignore blank separators at the end of a block. They have no preview row.
-    fn span(&self, b: &Buffer, ix: usize) -> std::ops::Range<usize> {
+    pub(super) fn span(&self, b: &Buffer, ix: usize) -> std::ops::Range<usize> {
         let start = self.source_line(b, ix).min(b.lines.len() - 1);
         let mut end = self.source_line(b, ix + 1).min(b.lines.len());
         while end > start + 1 && b.text[b.line(end - 1)].trim().is_empty() {
             end -= 1;
         }
         start..end.max(start + 1)
+    }
+
+    pub(super) fn row_for_line(&self, b: &Buffer, line: usize) -> usize {
+        let mut low = 0;
+        let mut high = self.rows.len();
+        while low + 1 < high {
+            let mid = low + (high - low) / 2;
+            if self.source_line(b, mid) <= line {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        low
     }
 
     pub(super) fn show_source(&mut self) {
@@ -79,16 +101,7 @@ impl Tab {
             0.
         } else {
             let b = &self.editor.as_ref().unwrap().buffer;
-            let mut low = 0;
-            let mut high = self.rows.len();
-            while low + 1 < high {
-                let mid = low + (high - low) / 2;
-                if self.source_line(b, mid) <= line as usize {
-                    low = mid;
-                } else {
-                    high = mid;
-                }
-            }
+            let low = self.row_for_line(b, line as usize);
             let span = self.span(b, low);
             let fraction = ((line - span.start as f32) / span.len() as f32).clamp(0., 1.);
             self.list.scroll_to(ListOffset {

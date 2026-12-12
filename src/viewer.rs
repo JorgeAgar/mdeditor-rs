@@ -3,6 +3,7 @@
 mod buffer;
 mod editor;
 mod files;
+mod live;
 mod position;
 use editor::Editor;
 
@@ -38,6 +39,7 @@ actions!(
     mdeditor,
     [
         ToggleEdit,
+        ToggleLive,
         Save,
         SaveAs,
         NewFile,
@@ -793,7 +795,7 @@ impl Viewer {
                 continue;
             }
             if needs_reload(tab.mtime, modified(&tab.path)) {
-                if tab.editing() {
+                if tab.editing() || tab.live().is_some() {
                     continue;
                 }
                 tab.editor = None;
@@ -1499,6 +1501,7 @@ impl Render for Viewer {
             self.selecting = None;
         }
         let editing = self.tabs.active().is_some_and(Tab::editing);
+        let live = self.tabs.active().and_then(Tab::live).is_some();
         let scrollbar = if editing {
             None
         } else {
@@ -1522,16 +1525,23 @@ impl Render for Viewer {
                 };
                 let doc = tab.doc.clone();
                 let rows = tab.rows.clone();
+                let inline = tab.live_row();
+                let input = live.then(|| self.live_input(cx));
                 div()
+                    .relative()
                     .id(("tab-doc", tab.doc_id))
                     .size_full()
                     .child(
                         list(tab.list.clone(), move |ix, window, cx| {
+                            if let Some(row) = inline.as_ref().filter(|row| row.ix == ix) {
+                                return row.render(theme);
+                            }
                             render::render_row(&doc, &rows[ix], ix, &rcx, window, cx)
                         })
                         .without_scroll_wheel()
                         .size_full(),
                     )
+                    .children(input)
                     .into_any_element()
             }
             None => self.render_empty(&theme).into_any_element(),
@@ -1539,7 +1549,8 @@ impl Render for Viewer {
 
         div()
             .id("viewer")
-            .key_context(if editing { "Editor" } else { "Viewer" })
+            .on_action(cx.listener(|this, _: &ToggleLive, _, cx| this.toggle_live(cx)))
+            .key_context(if editing || live { "Editor" } else { "Viewer" })
             .on_key_down(cx.listener(Self::source_key))
             .on_action(cx.listener(|this, _: &ToggleEdit, _, cx| this.toggle(cx)))
             .on_action(cx.listener(|this, _: &NewFile, _, cx| this.new_file(cx)))
@@ -1641,12 +1652,14 @@ impl Render for Viewer {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                             // A click stops a glide or fling, like a tap in a browser.
                             if let Some(tab) = this.tabs.active_mut() {
                                 tab.motion.stop();
                             }
-                            if this.editor().is_none() {
+                            if live || (!editing && e.modifiers.alt) {
+                                this.live_click(e, cx);
+                            } else if this.editor().is_none() {
                                 this.start_selection(e, cx);
                             }
                         }),
@@ -1660,6 +1673,7 @@ impl Render for Viewer {
                             }
                         }),
                     )
+                    .on_mouse_move(cx.listener(Self::live_drag))
                     .child(content)
                     .children(scrollbar)
                     .when(self.thumb_drag.is_some(), |d| {
