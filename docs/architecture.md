@@ -75,6 +75,7 @@ flowchart TD
     main --> gpui
     viewer --> markdown
     viewer --> rows
+    editor --> scroll
     viewer --> scroll
     viewer --> selection
     render --> selection
@@ -210,7 +211,7 @@ classDiagram
         mtime: Option~SystemTime~
         list: ListState  scroll + measured heights
         scroll_rest: f32  rest of a key scroll, either way, for later frames
-        motion: Motion  wheel glide or touchpad fling in progress
+        motion: Motion  shared by Edit and Preview
         selection: Option~Selection~  cleared on reload
         hits: Hits  texts the last frame drew, for the mouse
     }

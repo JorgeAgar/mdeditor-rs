@@ -115,8 +115,11 @@ Each `Tab` builds a `rows::Rows` projection from `Document::blocks` and owns a
   before the rest is done add to it. What would go past the top or bottom
   of the document is dropped, and any other scroll, jump or reload drops
   the rest.
-- The mouse wheel and touchpad go through `Viewer::wheel`, not GPUI's list
-  (`List::without_scroll_wheel`), into the tab's `scroll::Motion`:
+- Edit and Preview send vertical wheel and touchpad events through
+  `Viewer::wheel` to the same `scroll::Motion`. Preview uses
+  `List::without_scroll_wheel`. Edit handles horizontal movement directly.
+  `Tab::motion_room` uses the measured preview rows or the source viewport
+  and fixed line height to limit each step.
   - A wheel step (`ScrollDelta::Lines`, 20 px per line) glides there with a
     150 ms cubic ease-out. Steps add up toward one destination, both ways, so
     a step down and one up return exactly to the start (as on main). What's
@@ -136,7 +139,7 @@ Each `Tab` builds a `rows::Rows` projection from `Document::blocks` and owns a
   - `Tab::advance_motion` scrolls each frame's part at the start of the frame
     and asks for the next frame while motion goes on. It stops at the top or
     bottom, on a click in the document, on any key scroll or jump, on a
-    reload, and when the tab isn't active. A frame moves at most
+    reload, on typing or moving the caret, and when switching modes or tabs. A frame moves at most
     `LIST_OVERDRAW - 40` px either way (the last frame measured that far past
     both edges), and never past the measured rows around the scroll top; the
     rest waits for the next frame. "At the top or bottom" means no room left

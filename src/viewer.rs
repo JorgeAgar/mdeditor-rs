@@ -273,17 +273,36 @@ impl Tab {
         }
     }
 
+    fn motion_room(&self) -> Room {
+        match self.editor.as_deref() {
+            Some(ed) if ed.source => ed.room(),
+            _ => self.room(),
+        }
+    }
+
+    fn scroll_by(&mut self, step: f32) {
+        match self.editor.as_deref_mut() {
+            Some(ed) if ed.source => ed.scroll_by(step),
+            _ => self.list.scroll_by(px(step)),
+        }
+    }
+
     /// Scrolls `dy` px but stays within the measured rows (`Tab::room`),
     /// like GPUI's own wheel handler. Does nothing right after a reload,
     /// reset or jump, before the rows at the scroll top have a height.
     fn scroll_measured(&mut self, dy: f32) {
-        let (now, _) = self.room().split(dy);
-        self.list.scroll_by(px(now));
+        let (now, _) = self.motion_room().split(dy);
+        self.scroll_by(now);
     }
 
     /// Limits the running glide to the room left to the document's edges,
     /// before a new wheel step adds to it.
     fn limit_motion(&mut self) {
+        if self.editing() {
+            let room = self.motion_room();
+            self.motion.limit(-room.up, room.down);
+            return;
+        }
         let (above, content, _) = self.extent();
         let viewport = f32::from(self.list.viewport_bounds().size.height);
         self.motion
@@ -307,12 +326,12 @@ impl Tab {
         if !self.motion.is_active() {
             return false;
         }
-        if self.unmeasured() {
+        if !self.editing() && self.unmeasured() {
             // Just reset (resized, reloaded) or jumped: wait for the rows'
             // heights.
             return true;
         }
-        let room = self.room();
+        let room = self.motion_room();
         // Not 0.5 px: a wheel step must still cover a fraction a touchpad
         // left. A stray float error only costs one more frame.
         if room.at_edge(self.motion.direction()) {
@@ -328,7 +347,7 @@ impl Tab {
             -room.up.min(MEASURED_STEP),
             room.down.min(MEASURED_STEP),
         );
-        self.list.scroll_by(px(step));
+        self.scroll_by(step);
         self.motion.is_active()
     }
 
@@ -826,6 +845,13 @@ impl Viewer {
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
+        if let Some(ed) = tab.editor.as_deref_mut().filter(|ed| ed.source) {
+            let dx = event.delta.pixel_delta(px(scroll::LINE_HEIGHT)).x;
+            if dx != px(0.) {
+                ed.scroll_horizontal(dx);
+                cx.notify();
+            }
+        }
         let now = Instant::now();
         match event.delta {
             ScrollDelta::Lines(lines) => {
@@ -1420,9 +1446,11 @@ impl Render for Viewer {
         };
         let active = self.tabs.active_index();
         for (ix, tab) in self.tabs.iter_mut().enumerate() {
-            if ix != active || tab.editing() {
+            if ix != active {
                 // Background tabs don't keep gliding.
                 tab.motion.stop();
+            } else if tab.editing() && tab.advance_motion(Instant::now()) {
+                window.request_animation_frame();
             }
         }
         if let Some(tab) = self.tabs.active_mut().filter(|t| !t.editing()) {
@@ -1608,14 +1636,9 @@ impl Render for Viewer {
                     .min_h_0()
                     .w_full()
                     .relative()
-                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
-                        if let Some(ed) = this.editor() {
-                            ed.wheel(e);
-                            cx.notify();
-                        } else {
-                            this.wheel(e, cx);
-                        }
-                    }))
+                    .on_scroll_wheel(
+                        cx.listener(|this, e: &ScrollWheelEvent, _, cx| this.wheel(e, cx)),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {

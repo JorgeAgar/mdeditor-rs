@@ -4099,7 +4099,7 @@ fn toggling_modes_follows_the_visible_section_in_both_directions() {
     assert_eq!(scroll_top(&v, cx), before);
     cx.dispatch_action(ToggleEdit);
     // Scroll up twelve source lines, leaving the cursor in Section 30.
-    wheel_lines(cx, 4.);
+    touchpad(cx, 12. * 24., TouchPhase::Moved);
     cx.dispatch_action(ToggleEdit);
     assert_eq!(top_heading(&v, cx), "Section 27");
     cx.dispatch_action(ToggleEdit);
@@ -4133,10 +4133,69 @@ fn switching_inside_code_tracks_the_line_not_just_the_chunk() {
     std::fs::write(&path, format!("```\n{code}```\n")).unwrap();
     let (v, cx) = open(vec![load(path)]);
     cx.dispatch_action(ToggleEdit);
-    wheel_lines(cx, -30.);
+    // Move 90 source lines at the shared wheel speed, then finish the glide.
+    wheel_lines(cx, -90. * 24. / scroll::LINE_HEIGHT);
+    settle(&v, cx);
     cx.dispatch_action(ToggleEdit);
     cx.run_until_parked();
     let (row, y) = scroll_top(&v, cx);
     assert_eq!(row, 1);
     assert!((y - 25. * 20.25).abs() < 3., "offset {y}");
+}
+
+fn scrolling_editor() -> (Entity<Viewer>, &'static mut VisualTestContext) {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    v.update(cx, |v, cx| {
+        v.tabs.active_mut().unwrap().editor = Some(Box::new(Editor::new("line\n".repeat(240))));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (v, cx)
+}
+
+#[test]
+fn editor_touchpad_tracks_then_flings_until_interrupted() {
+    let (v, cx) = scrolling_editor();
+    for _ in 0..4 {
+        touchpad(cx, -30., TouchPhase::Moved);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(with_tab(&v, cx, |t| t.motion_room().up), 120.);
+    touchpad(cx, 0., TouchPhase::Ended);
+    assert_eq!(motion_active(&v, cx), !cfg!(target_os = "macos"));
+    let moved = with_tab(&v, cx, |t| t.motion_room().up);
+    assert!(moved >= 120.);
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(25));
+    redraw(&v, cx);
+    assert!(with_tab(&v, cx, |t| t.motion_room().up) > moved);
+    touchpad(cx, 10., TouchPhase::Moved);
+    assert!(!motion_active(&v, cx));
+}
+
+#[test]
+fn editor_wheel_glides_and_stops_at_edges_and_on_input() {
+    let (v, cx) = scrolling_editor();
+    wheel_lines(cx, -3.);
+    assert!(motion_active(&v, cx));
+    touchpad_x(cx, -30.);
+    settle(&v, cx);
+    assert!((with_tab(&v, cx, |t| t.motion_room().up) - 60.).abs() < 0.01);
+    wheel_lines(cx, 9.);
+    settle(&v, cx);
+    assert_eq!(with_tab(&v, cx, |t| t.motion_room().up), 0.);
+    touchpad(cx, -100_000., TouchPhase::Moved);
+    assert_eq!(with_tab(&v, cx, |t| t.motion_room().down), 0.);
+    wheel_lines(cx, 3.);
+    cx.simulate_keystrokes("down");
+    assert!(!motion_active(&v, cx));
+    wheel_lines(cx, -3.);
+    cx.simulate_input("x");
+    assert!(!motion_active(&v, cx));
+    wheel_lines(cx, -3.);
+    cx.dispatch_action(ToggleEdit);
+    assert!(!motion_active(&v, cx));
 }

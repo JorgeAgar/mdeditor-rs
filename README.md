@@ -52,10 +52,10 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 
 ## Preview
 
-In Preview, a mouse wheel step glides smoothly, a touchpad
-swipe keeps going after you lift your fingers and slows down, and a click
-stops it. The scrollbar on the right can be dragged, and a click on its track
-moves a page.
+In both Edit and Preview, the mouse wheel glides smoothly and a touchpad
+swipe slows to a stop after you lift your fingers. Click to stop scrolling.
+Typing or moving the caret also stops the glide. In Preview, you can drag
+the scrollbar or click its track to move a page.
 
 Text can be selected with the mouse, across paragraphs, lists, tables and code
 blocks: drag over it, double-click a word, triple-click a line, or

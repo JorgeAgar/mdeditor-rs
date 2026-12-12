@@ -16,7 +16,7 @@ pub(super) struct Editor {
     pub(super) last_preview: Option<ListOffset>,
     pub(super) pending: Option<(usize, f32)>,
     entry_y: Option<Pixels>,
-    bottom: bool,
+    max_scroll_y: Pixels,
     scroll: Point<Pixels>,
     reveal: bool,
     visible: Vec<(usize, Point<Pixels>, ShapedLine)>,
@@ -30,7 +30,7 @@ impl Editor {
             last_preview: None,
             pending: None,
             entry_y: None,
-            bottom: false,
+            max_scroll_y: px(0.),
             scroll: Default::default(),
             reveal: true,
             visible: vec![],
@@ -58,19 +58,35 @@ impl Editor {
             return None;
         }
         self.entry_y = Some(self.scroll.y);
-        Some(if self.bottom {
-            f32::INFINITY
-        } else {
-            f32::from(self.scroll.y) / HEIGHT
-        })
+        Some(
+            if self.scroll.y > px(0.) && self.scroll.y >= self.max_scroll_y {
+                f32::INFINITY
+            } else {
+                f32::from(self.scroll.y) / HEIGHT
+            },
+        )
     }
 
-    pub fn wheel(&mut self, event: &ScrollWheelEvent) {
-        let delta = event.delta.pixel_delta(px(HEIGHT * 3.));
-        self.scroll.y -= delta.y;
-        self.scroll.x = (self.scroll.x - delta.x).max(px(0.));
+    // Source lines have fixed height, so both edges are always known.
+    pub(super) fn room(&self) -> Room {
+        Room {
+            up: f32::from(self.scroll.y),
+            down: f32::from((self.max_scroll_y - self.scroll.y).max(px(0.))),
+            top: true,
+            bottom: true,
+        }
+    }
+
+    pub(super) fn scroll_by(&mut self, dy: f32) {
+        self.scroll.y += px(dy);
         self.reveal = false;
     }
+
+    pub(super) fn scroll_horizontal(&mut self, dx: Pixels) {
+        self.scroll.x = (self.scroll.x - dx).max(px(0.));
+        self.reveal = false;
+    }
+
     fn hit(&self, p: Point<Pixels>) -> Option<usize> {
         let (start, origin, line) = self
             .visible
@@ -92,14 +108,9 @@ impl Editor {
             let y = height * caret as f32;
             self.scroll.y = self.scroll.y.min(y).max(y + height - room);
         }
-        self.scroll.y = self
-            .scroll
-            .y
-            .min(height * b.lines.len() as f32 - room)
-            .max(px(0.));
+        self.max_scroll_y = (height * b.lines.len() as f32 - room).max(px(0.));
+        self.scroll.y = self.scroll.y.min(self.max_scroll_y).max(px(0.));
         self.entry_y.get_or_insert(self.scroll.y);
-        self.bottom =
-            self.scroll.y > px(0.) && self.scroll.y >= height * b.lines.len() as f32 - room;
         let first = (f32::from(self.scroll.y) / HEIGHT) as usize;
         let end = (first + (f32::from(bounds.size.height) / HEIGHT).ceil() as usize + 1)
             .min(b.lines.len());
@@ -179,6 +190,15 @@ impl Viewer {
             .editor
             .as_deref_mut()
             .filter(|e| e.source)
+    }
+
+    fn reveal_caret(&mut self) {
+        if let Some(tab) = self.tabs.active_mut()
+            && let Some(ed) = tab.editor.as_mut()
+        {
+            tab.motion.stop();
+            ed.reveal = true;
+        }
     }
 
     pub(super) fn source_view(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -320,7 +340,7 @@ impl Viewer {
                 _ => return,
             }
         }
-        ed.reveal = true;
+        self.reveal_caret();
         cx.stop_propagation();
         cx.notify();
     }
@@ -375,7 +395,7 @@ impl EntityInputHandler for Viewer {
                 .or_else(|| b.marked.take())
                 .unwrap_or_else(|| b.selection());
             b.edit(range, text);
-            ed.reveal = true;
+            self.reveal_caret();
             cx.notify();
         }
     }
