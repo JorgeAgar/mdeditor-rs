@@ -4050,3 +4050,25 @@ fn save_dialog_targets_original_tab_and_can_cancel() {
     cx.dispatch_action(Save);
     assert_eq!(std::fs::read_to_string(path).unwrap(), "original!");
 }
+
+#[test]
+fn save_preserves_read_only_files_and_keeps_the_draft() {
+    let dir = TempDir::new("read-only");
+    let path = dir.join("notes.md");
+    std::fs::write(&path, "original").unwrap();
+    let original = std::fs::metadata(&path).unwrap().permissions();
+    let mut permissions = original.clone();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_input("edited");
+    cx.dispatch_action(Save);
+    std::fs::set_permissions(&path, original).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    cx.update(|_, cx| {
+        let t = v.read(cx).tabs.active().unwrap();
+        assert!(t.dirty());
+        assert!(t.warning.as_ref().unwrap().contains("Save As"));
+    });
+}
