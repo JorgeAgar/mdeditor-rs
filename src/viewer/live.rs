@@ -159,14 +159,20 @@ pub(super) struct LiveRow {
 }
 
 impl LiveRow {
+    pub(super) fn highlight(&self, theme: Theme) -> Option<(Range<usize>, HighlightStyle)> {
+        (!self.selection.is_empty()).then(|| {
+            (
+                self.selection.clone(),
+                HighlightStyle {
+                    background_color: Some(theme.selection),
+                    ..Default::default()
+                },
+            )
+        })
+    }
+
     pub fn render(&self, theme: Theme) -> AnyElement {
-        let highlight = HighlightStyle {
-            background_color: Some(theme.selection),
-            ..Default::default()
-        };
-        let text = StyledText::new(self.text.clone()).with_highlights(
-            (!self.selection.is_empty()).then(|| (self.selection.clone(), highlight)),
-        );
+        let text = StyledText::new(self.text.clone()).with_highlights(self.highlight(theme));
         let layout = text.layout().clone();
         let slot = self.layout.clone();
         let reveal = self.reveal.clone();

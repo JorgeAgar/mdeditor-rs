@@ -4324,10 +4324,44 @@ fn live_click_inside_emphasis_and_replace_selection() {
     let p = text_point(&v, cx, &[1], 4);
     cx.simulate_click(p, Default::default());
     cx.simulate_keystrokes("shift-right shift-right");
+    with_tab(&v, cx, |tab| {
+        let row = tab.live_row().unwrap();
+        for theme in [Theme::light(), Theme::dark()] {
+            let (range, style) = row.highlight(theme).unwrap();
+            assert_eq!(range, 6..8);
+            assert_eq!(style.background_color, Some(theme.selection));
+        }
+    });
     cx.simulate_input("ok");
     cx.dispatch_action(Save);
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
         "# Start\n\nA **book** word"
+    );
+}
+
+#[test]
+fn live_click_after_growing_and_shrinking_a_block() {
+    let dir = TempDir::new("live-offsets");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "First\n\nSecond\n\nThird").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    cx.dispatch_action(ToggleLive);
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" with enough extra text to shift every later offset");
+    let p = text_point(&v, cx, &[2], 2);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("!");
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("One");
+    let p = text_point(&v, cx, &[1], 3);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("?");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "One\n\nSec?ond\n\nTh!ird"
     );
 }
