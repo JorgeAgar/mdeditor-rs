@@ -5371,3 +5371,125 @@ fn grid_handle_click_selects_and_escape_cancels_a_pending_move() {
     cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
     assert!(with_tab(&v, cx, |tab| !tab.dirty() && tab.grid_paint().is_none()));
 }
+
+#[test]
+fn settings_opens_without_a_file_and_escape_dismisses_it() {
+    let (_, cx) = open(vec![]);
+    let gear = cx.debug_bounds("settings-button").unwrap();
+    cx.simulate_click(gear.center(), Default::default());
+    assert!(cx.debug_bounds("settings-panel").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("settings-panel").is_none());
+}
+
+fn settings_click(cx: &mut VisualTestContext, id: &'static str) {
+    let button = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_click(button.center(), Default::default());
+}
+
+#[test]
+fn settings_record_save_reopen_and_reset() {
+    let dir = TempDir::new("preferences");
+    let path = dir.join("config/settings.json");
+    let (v, cx) = open(vec![]);
+    v.update(cx, |v, cx| {
+        v.prefs = Preferences::read(Some(path.clone()));
+        v.prefs.clone().install(cx);
+    });
+    cx.simulate_keystrokes("ctrl-n ctrl-,");
+    settings_click(cx, "dark");
+    assert!(cx.update(|_, cx| v.read(cx).current_theme(gpui::WindowAppearance::Light).dark));
+    settings_click(cx, "cancel-settings");
+    assert!(!cx.update(|_, cx| v.read(cx).current_theme(gpui::WindowAppearance::Light).dark));
+    assert!(!path.exists());
+    cx.simulate_keystrokes("ctrl-,");
+    settings_click(cx, "light");
+    settings_click(cx, "vim");
+    settings_click(cx, "bind-ctrl-e");
+    cx.simulate_keystrokes("ctrl-n");
+    assert_eq!(titles(&v, cx).len(), 1);
+    cx.simulate_keystrokes("ctrl-d");
+    settings_click(cx, "save-settings");
+    let saved = Preferences::read(Some(path.clone()));
+    v.update(cx, |v, cx| {
+        assert_eq!(v.prefs, saved);
+        assert!(v.vim_normal());
+        assert!(!v.current_theme(gpui::WindowAppearance::Dark).dark);
+        saved.install(cx);
+    });
+    cx.simulate_keystrokes("ctrl-e");
+    assert!(!with_tab(&v, cx, |t| t.editing()));
+    cx.simulate_keystrokes("ctrl-d");
+    assert!(with_tab(&v, cx, |t| t.editing()));
+    cx.simulate_keystrokes("ctrl-,");
+    settings_click(cx, "reset-keys");
+    settings_click(cx, "save-settings");
+    cx.simulate_keystrokes("ctrl-e");
+    assert!(!with_tab(&v, cx, |t| t.editing()));
+}
+
+#[test]
+fn settings_vim_motion_and_insert_in_both_views() {
+    let dir = TempDir::new("vim");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "one café\ntwo\nend").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    v.update(cx, |v, _| {
+        v.prefs = Preferences::read(Some(dir.join("prefs.json")))
+    });
+    settings_click(cx, "settings-button");
+    settings_click(cx, "vim");
+    settings_click(cx, "save-settings");
+    assert!(with_tab(&v, cx, |t| t.editor.is_none()));
+    cx.simulate_keystrokes("w");
+    let head =
+        |cx: &mut VisualTestContext| with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
+    assert_eq!(head(cx), 4);
+    cx.simulate_keystrokes("b l h j");
+    assert_eq!(head(cx), 10);
+    cx.simulate_keystrokes("k");
+    assert_eq!(head(cx), 0);
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("shift-g");
+    assert_eq!(head(cx), 14);
+    cx.simulate_keystrokes("g g shift-4");
+    assert_eq!(head(cx), 7);
+    cx.simulate_keystrokes("0 l l i");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("xyz");
+    assert_eq!(head(cx), 2);
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("?");
+    cx.simulate_keystrokes("escape shift-a");
+    cx.simulate_input(".");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "on!?e café.\ntwo\nend"
+    );
+}
+
+#[test]
+fn settings_modal_guards_the_active_draft_and_failed_saves_stay_open() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("draft");
+    settings_click(cx, "settings-button");
+    cx.simulate_input("hidden");
+    settings_click(cx, "bind-ctrl-e");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("settings-panel").is_some());
+    settings_click(cx, "vim");
+    // The test viewer has no config path. A failed write must not apply the draft.
+    settings_click(cx, "save-settings");
+    assert!(cx.debug_bounds("settings-panel").is_some());
+    assert!(!cx.update(|_, cx| v.read(cx).vim_enabled()));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("!");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "draft!"
+    );
+}

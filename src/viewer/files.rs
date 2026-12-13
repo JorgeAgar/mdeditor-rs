@@ -171,7 +171,44 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .child(self.render_tab_bar(&theme, cx))
+            .when(self.vim_enabled() && !self.tabs.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .text_xs()
+                        .text_color(theme.link)
+                        .child(if self.vim_normal() {
+                            "NORMAL"
+                        } else {
+                            "INSERT"
+                        }),
+                )
+            })
+            .when(
+                self.tabs.is_empty() || window.viewport_size().width >= px(320.),
+                |bar| {
+                    bar.child(
+                        div()
+                            .id("settings-button")
+                            .debug_selector(|| "settings-button".into())
+                            .flex_none()
+                            .w(px(38.))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.hover))
+                            .text_size(px(20.))
+                            .child("⚙")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                    )
+                },
+            )
             .when_some(self.tabs.active(), |bar, tab| {
+                let key = self.prefs.hint("e");
                 let source = tab.editing();
                 let icon = mode_icon_image(source, theme, scale, cx);
                 bar.child(
@@ -188,7 +225,9 @@ impl Viewer {
                         .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.hover))
-                        .tooltip(move |_, cx| cx.new(|_| ModeHint(source)).into())
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| ModeHint(source, theme, key.clone())).into()
+                        })
                         .child(mode_icon(icon))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
                 )
@@ -240,21 +279,17 @@ impl Viewer {
     }
 }
 
-struct ModeHint(bool);
+struct ModeHint(bool, Theme, String);
 
 impl Render for ModeHint {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::for_appearance(window.appearance());
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.1;
         let target = if self.0 {
             "Show Preview"
         } else {
             "Show Source"
         };
-        let key = if cfg!(target_os = "macos") {
-            "⌘E"
-        } else {
-            "Ctrl+E"
-        };
+        let key = &self.2;
         div()
             .px_2()
             .py_1()

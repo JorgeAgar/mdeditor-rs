@@ -1,0 +1,658 @@
+//! Settings are read by the document preload worker and applied before the first frame.
+use super::*;
+use gpui::{KeyBinding, Keystroke};
+use std::{collections::BTreeMap, io};
+
+/// Each alias can be rebound independently. The default stroke identifies it on disk.
+/// Viewer-only selection and scrolling stay fixed.
+fn bindings() -> Vec<(&'static str, KeyBinding)> {
+    vec![
+        (
+            "Source / Preview",
+            KeyBinding::new("ctrl-e", ToggleEdit, Some("!Settings")),
+        ),
+        ("Save", KeyBinding::new("ctrl-s", Save, Some("!Settings"))),
+        (
+            "Save as",
+            KeyBinding::new("ctrl-shift-s", SaveAs, Some("!Settings")),
+        ),
+        (
+            "New file",
+            KeyBinding::new("ctrl-n", NewFile, Some("!Settings")),
+        ),
+        (
+            "Open file",
+            KeyBinding::new("ctrl-o", Open, Some("!Settings")),
+        ),
+        (
+            "Close tab",
+            KeyBinding::new("ctrl-w", CloseTab, Some("!Settings")),
+        ),
+        (
+            "Next tab",
+            KeyBinding::new("ctrl-tab", NextTab, Some("!Settings")),
+        ),
+        (
+            "Next tab",
+            KeyBinding::new("ctrl-pagedown", NextTab, Some("!Settings")),
+        ),
+        (
+            "Previous tab",
+            KeyBinding::new("ctrl-shift-tab", PrevTab, Some("!Settings")),
+        ),
+        (
+            "Previous tab",
+            KeyBinding::new("ctrl-pageup", PrevTab, Some("!Settings")),
+        ),
+        (
+            "Reload",
+            KeyBinding::new("ctrl-r", Reload, Some("!Settings")),
+        ),
+        ("Reload", KeyBinding::new("f5", Reload, Some("!Settings"))),
+        ("Quit", KeyBinding::new("ctrl-q", Quit, Some("!Settings"))),
+        ("", KeyBinding::new("up", ScrollUp, Some("Viewer"))),
+        ("", KeyBinding::new("down", ScrollDown, Some("Viewer"))),
+        ("", KeyBinding::new("pageup", PageUp, Some("Viewer"))),
+        ("", KeyBinding::new("pagedown", PageDown, Some("Viewer"))),
+        ("", KeyBinding::new("home", Top, Some("Viewer"))),
+        ("", KeyBinding::new("end", Bottom, Some("Viewer"))),
+        ("", KeyBinding::new("ctrl-c", CopySelection, Some("Viewer"))),
+        ("", KeyBinding::new("ctrl-a", SelectAll, Some("Viewer"))),
+        ("", KeyBinding::new("escape", Cancel, Some("Viewer"))),
+        #[cfg(target_os = "macos")]
+        (
+            "New file",
+            KeyBinding::new("cmd-n", NewFile, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "Source / Preview",
+            KeyBinding::new("cmd-e", ToggleEdit, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        ("Save", KeyBinding::new("cmd-s", Save, Some("!Settings"))),
+        #[cfg(target_os = "macos")]
+        (
+            "Save as",
+            KeyBinding::new("cmd-shift-s", SaveAs, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "Open file",
+            KeyBinding::new("cmd-o", Open, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "Close tab",
+            KeyBinding::new("cmd-w", CloseTab, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "Reload",
+            KeyBinding::new("cmd-r", Reload, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        ("Quit", KeyBinding::new("cmd-q", Quit, Some("!Settings"))),
+        #[cfg(target_os = "macos")]
+        (
+            "Next tab",
+            KeyBinding::new("cmd-shift-]", NextTab, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "Previous tab",
+            KeyBinding::new("cmd-shift-[", PrevTab, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        ("", KeyBinding::new("cmd-c", CopySelection, Some("Viewer"))),
+        #[cfg(target_os = "macos")]
+        ("", KeyBinding::new("cmd-a", SelectAll, Some("Viewer"))),
+        (
+            "Settings",
+            KeyBinding::new("ctrl-,", Settings, Some("!Settings")),
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "Settings",
+            KeyBinding::new("cmd-,", Settings, Some("!Settings")),
+        ),
+    ]
+}
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Preferences {
+    path: Option<PathBuf>,
+    theme: Option<bool>, // None follows the system, true is dark.
+    vim: bool,
+    keys: BTreeMap<String, String>,
+}
+
+impl gpui::Global for Preferences {}
+
+fn config_path() -> Option<PathBuf> {
+    let var = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(target_os = "macos")]
+    let base = var("HOME")?.join("Library/Application Support");
+    #[cfg(windows)]
+    let base = var("APPDATA")?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|p| p.join(".config")))?;
+    Some(base.join("mdeditor/settings.json"))
+}
+
+fn allowed(key: &str) -> bool {
+    let Ok(k) = Keystroke::parse(key) else {
+        return false;
+    };
+    let m = k.modifiers;
+    let function = k
+        .key
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n));
+    !key.contains(char::is_whitespace)
+        && k.unparse() == key
+        && !k.key.is_empty()
+        && (m.control || m.platform || m.alt || function)
+        && !matches!(
+            k.key.as_str(),
+            "escape" | "control" | "alt" | "shift" | "platform" | "function"
+        )
+        && !((m.control || m.platform)
+            && !m.alt
+            && matches!(
+                k.key.as_str(),
+                "c" | "v"
+                    | "x"
+                    | "b"
+                    | "i"
+                    | "k"
+                    | "a"
+                    | "z"
+                    | "y"
+                    | "left"
+                    | "right"
+                    | "home"
+                    | "end"
+            ))
+}
+
+impl Preferences {
+    pub fn load() -> Self {
+        Self::read(config_path())
+    }
+
+    pub(super) fn read(path: Option<PathBuf>) -> Self {
+        let mut p = Self {
+            path,
+            theme: None,
+            vim: false,
+            keys: BTreeMap::new(),
+        };
+        let Some(data) = p
+            .path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        else {
+            return p;
+        };
+        p.theme = match data["theme"].as_str() {
+            Some("light") => Some(false),
+            Some("dark") => Some(true),
+            _ => None,
+        };
+        p.vim = data["vim"].as_bool().unwrap_or(false);
+        if let Some(keys) = data["keybinds"].as_object().filter(|k| !k.is_empty()) {
+            let mut seen = std::collections::HashSet::new();
+            for (label, b) in bindings() {
+                if label.is_empty() {
+                    continue;
+                }
+                let id = b.keystrokes()[0].unparse();
+                let key = keys
+                    .get(&id)
+                    .and_then(|k| k.as_str())
+                    .filter(|k| allowed(k))
+                    .unwrap_or(&id);
+                if !seen.insert(key.to_owned()) {
+                    p.keys.clear();
+                    break;
+                }
+                if key != id {
+                    p.keys.insert(id.clone(), key.to_owned());
+                }
+            }
+        }
+        p
+    }
+
+    fn save(&self) -> io::Result<()> {
+        let dir = self
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .ok_or_else(|| io::Error::other("No configuration directory"))?;
+        std::fs::create_dir_all(dir)?;
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        let theme = match self.theme {
+            None => "system",
+            Some(true) => "dark",
+            Some(false) => "light",
+        };
+        serde_json::to_writer_pretty(
+            &file,
+            &serde_json::json!({"theme":theme,"vim":self.vim,"keybinds":self.keys}),
+        )?;
+        file.persist(self.path.as_ref().unwrap())?;
+        Ok(())
+    }
+
+    pub fn install(self, cx: &mut App) {
+        let keys = bindings()
+            .into_iter()
+            .map(|(_, b)| {
+                if !self.keys.is_empty()
+                    && let Some(key) = self.keys.get(&b.keystrokes()[0].unparse())
+                {
+                    return KeyBinding::load(
+                        key,
+                        b.action().boxed_clone(),
+                        b.predicate(),
+                        false,
+                        None,
+                        cx.keyboard_mapper().as_ref(),
+                    )
+                    .unwrap_or(b);
+                }
+                b
+            })
+            .collect::<Vec<_>>();
+        cx.clear_key_bindings();
+        cx.bind_keys(keys);
+        cx.set_global(self);
+        #[cfg(target_os = "macos")]
+        crate::platform::mac::install_menus(cx);
+    }
+
+    fn stroke<'a>(&'a self, id: &'a str) -> &'a str {
+        self.keys.get(id).map_or(id, String::as_str)
+    }
+
+    pub(super) fn hint(&self, key: &str) -> String {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        display_key(self.stroke(&format!("{modifier}-{key}")))
+    }
+}
+
+fn display_key(key: &str) -> String {
+    let mut result = String::new();
+    let mut rest = key;
+    while rest != "-"
+        && let Some((modifier, end)) = rest.split_once('-')
+    {
+        result.push_str(&modifier[..1].to_ascii_uppercase());
+        result.push_str(&modifier[1..]);
+        result.push('+');
+        rest = end;
+    }
+    result
+        + &match rest {
+            "pagedown" => "PgDn".into(),
+            "pageup" => "PgUp".into(),
+            "tab" => "Tab".into(),
+            _ => rest.to_uppercase(),
+        }
+}
+
+pub(super) struct Panel {
+    draft: Preferences,
+    commands: Vec<(&'static str, String)>,
+    recording: Option<String>,
+    error: Option<String>,
+}
+
+impl Viewer {
+    pub(super) fn current_theme(&self, appearance: gpui::WindowAppearance) -> Theme {
+        match self.panel.as_ref().map_or(&self.prefs, |p| &p.draft).theme {
+            None => Theme::for_appearance(appearance),
+            Some(true) => Theme::dark(),
+            Some(false) => Theme::light(),
+        }
+    }
+
+    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.pending_g = false;
+        self.panel = Some(Panel {
+            draft: self.prefs.clone(),
+            commands: bindings()
+                .into_iter()
+                .filter(|(label, _)| !label.is_empty())
+                .map(|(label, b)| (label, b.keystrokes()[0].unparse()))
+                .collect(),
+            recording: None,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn settings_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        let p = self.panel.as_mut().unwrap();
+        p.error = None;
+        if k.key == "escape" {
+            if p.recording.take().is_none() {
+                self.panel = None
+            }
+        } else if let Some(id) = &p.recording {
+            let key = k.unparse();
+            if !allowed(&key) {
+                p.error =
+                    Some("Use a modifier or function key. Editing shortcuts are reserved.".into());
+            } else if let Some((label, _)) = p
+                .commands
+                .iter()
+                .find(|(_, other)| other != id && p.draft.stroke(other) == key)
+            {
+                p.error = Some(format!("{} is assigned to {label}.", display_key(&key)));
+            } else {
+                if key == *id {
+                    p.draft.keys.remove(id);
+                } else {
+                    p.draft.keys.insert(id.clone(), key);
+                }
+                p.recording = None;
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let p = self.panel.as_mut().unwrap();
+        if let Err(e) = p.draft.save() {
+            p.error = Some(format!("Could not save settings. {e}"));
+        } else {
+            if self.prefs.vim != p.draft.vim {
+                self.vim_insert = false;
+            }
+            self.prefs = self.panel.take().unwrap().draft;
+            self.prefs.clone().install(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn vim_normal(&self) -> bool {
+        self.prefs.vim && !self.vim_insert
+    }
+    pub(super) fn vim_enabled(&self) -> bool {
+        self.prefs.vim
+    }
+}
+
+impl Viewer {
+    pub(super) fn settings_panel(
+        &self,
+        p: &Panel,
+        t: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .w_full()
+                .flex_none()
+        };
+        let button = |id: &'static str, label: &'static str, active: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(if active { t.selection } else { t.code_bg })
+                .text_color(if active { t.link } else { t.fg })
+                .hover(move |s| s.bg(t.hover))
+                .child(label)
+        };
+        let mut themes = div().flex().gap_1();
+        for (id, label, value) in [
+            ("system", "System", None),
+            ("light", "Light", Some(false)),
+            ("dark", "Dark", Some(true)),
+        ] {
+            themes = themes.child(
+                button(id, label, p.draft.theme == value).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.panel.as_mut().unwrap().draft.theme = value;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let vim = p.draft.vim;
+        let mut body = div()
+            .id("preferences-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_5()
+            .py_2()
+            .child(row().py_2().child("Theme").child(themes))
+            .child(row().py_2().child("Vim motions").child(
+                button("vim", if vim { "On" } else { "Off" }, vim).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let p = this.panel.as_mut().unwrap();
+                        p.draft.vim = !p.draft.vim;
+                        cx.notify();
+                    },
+                )),
+            ))
+            .when(vim, |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(t.muted)
+                        .child("Move with h j k l. Press i to type and Esc to return to Normal."),
+                )
+            })
+            .child(
+                row()
+                    .mt_3()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Keybinds"))
+                    .child(
+                        button("reset-keys", "Reset all", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let p = this.panel.as_mut().unwrap();
+                                p.draft.keys.clear();
+                                p.recording = None;
+                                p.error = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.muted)
+                    .mb_2()
+                    .child("Click a shortcut, then press its replacement. Esc cancels."),
+            );
+        let mut labels = Vec::new();
+        for (label, _) in &p.commands {
+            if !labels.contains(label) {
+                labels.push(*label);
+            }
+        }
+        for label in labels {
+            let mut keys = div().flex().flex_wrap().justify_end().gap_1();
+            for (i, (_, id)) in p
+                .commands
+                .iter()
+                .enumerate()
+                .filter(|(_, (name, _))| *name == label)
+            {
+                let recording = p.recording.as_ref() == Some(id);
+                let key = p.draft.stroke(id);
+                let id = id.clone();
+                let selector = format!("bind-{id}");
+                keys = keys.child(
+                    div()
+                        .id(("binding", i))
+                        .debug_selector(move || selector.clone())
+                        .cursor_pointer()
+                        .px_2()
+                        .py(px(2.))
+                        .border_1()
+                        .rounded_md()
+                        .border_color(if recording { t.link } else { t.border })
+                        .bg(if recording { t.selection } else { t.code_bg })
+                        .hover(move |s| s.bg(t.hover))
+                        .text_color(if p.draft.keys.contains_key(&id) {
+                            t.link
+                        } else {
+                            t.fg
+                        })
+                        .child(if recording {
+                            "Press keys…".into()
+                        } else {
+                            display_key(key)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let p = this.panel.as_mut().unwrap();
+                            p.recording = Some(id.clone());
+                            p.error = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            body = body.child(row().py_1().child(label).child(keys));
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .occlude()
+            .bg(gpui::rgba(0x10152070))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_3()
+            .child(
+                div()
+                    .id("settings-panel")
+                    .debug_selector(|| "settings-panel".into())
+                    .flex()
+                    .flex_col()
+                    .w(px(510.))
+                    .max_w_full()
+                    .h(px(720.))
+                    .max_h_full()
+                    .rounded_xl()
+                    .shadow_lg()
+                    .bg(t.bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(px(14.))
+                    .child(
+                        row()
+                            .px_5()
+                            .py_3()
+                            .border_b_1()
+                            .border_color(t.border)
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Settings"),
+                            ),
+                    )
+                    .child(body)
+                    .when_some(p.error.clone(), |d, msg| {
+                        d.child(div().px_5().text_color(t.caution).child(msg))
+                    })
+                    .child(
+                        row()
+                            .justify_end()
+                            .border_t_1()
+                            .border_color(t.border)
+                            .py_3()
+                            .px_5()
+                            .child(button("cancel-settings", "Cancel", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.panel = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                button("save-settings", "Save", true).on_click(
+                                    cx.listener(|this, _, _, cx| this.apply_settings(cx)),
+                                ),
+                            ),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_validate_shortcuts() {
+        for key in ["ctrl-d", "alt-q", "ctrl-shift-s", "f1", "f24", "ctrl--"] {
+            assert!(allowed(key), "{key}");
+        }
+        for key in [
+            "",
+            "-",
+            "d",
+            "shift-j",
+            "ctrl-a",
+            "ctrl-z",
+            "ctrl-v",
+            "ctrl-shift-left",
+            "ctrl-escape",
+            "ctrl-d ctrl-e",
+            "f0",
+            "f25",
+        ] {
+            assert!(!allowed(key), "{key}");
+        }
+        assert_eq!(display_key("ctrl--"), "Ctrl+-");
+        assert_eq!(display_key("ctrl-shift-tab"), "Ctrl+Shift+Tab");
+    }
+
+    #[test]
+    fn settings_invalid_json_or_conflicts_preserve_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let read = || Preferences::read(Some(path.clone()));
+        let defaults = read();
+        for raw in [
+            "{",
+            r#"{"keybinds":{"ctrl-e":"ctrl-n"}}"#,
+            r#"{"keybinds":{"ctrl-s":"a"}}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert_eq!(read(), defaults);
+        }
+        assert!(Preferences::default().save().is_err());
+    }
+}

@@ -218,7 +218,7 @@ impl Viewer {
             .filter(|e| e.source || e.live.is_some())
     }
 
-    fn reveal_caret(&mut self) {
+    pub(super) fn reveal_caret(&mut self) {
         if let Some(tab) = self.tabs.active_mut()
             && let Some(ed) = tab.editor.as_mut()
         {
@@ -281,13 +281,32 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.panel.is_some() {
+            window.prevent_default();
+            self.settings_key(&e.keystroke, cx);
+            return;
+        }
         if e.keystroke.key == "escape" && self.menu.take().is_some() {
             cx.notify();
             cx.stop_propagation();
             return;
         }
-        let m = e.keystroke.modifiers;
-        let key = e.keystroke.key.as_str();
+        if self.vim_key(&e.keystroke, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        self.editor_key(&e.keystroke.key, e.keystroke.modifiers, window, cx);
+    }
+
+    pub(super) fn editor_key(
+        &mut self,
+        key: &str,
+        m: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if (m.control || m.platform) && matches!(key, "x" | "v" | "z" | "y" | "b" | "i" | "k" | "a")
             || !(m.control || m.platform || m.alt)
                 && matches!(
@@ -305,7 +324,7 @@ impl Viewer {
             return;
         }
         let Some(ed) = self.editor() else { return };
-        if ed.live.is_some() && e.keystroke.key == "escape" {
+        if ed.live.is_some() && key == "escape" {
             let tab = self.tabs.active_mut().unwrap();
             tab.preview();
             tab.editor.as_mut().unwrap().last_preview = Some(tab.list.logical_scroll_top());
@@ -490,6 +509,9 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.panel.is_some() || self.vim_normal() {
+            return;
+        }
         self.begin_typing(cx);
         if let Some(ed) = self.editor() {
             if ed.live.as_ref().is_some_and(|l| l.grid.is_some()) {
@@ -525,6 +547,9 @@ impl EntityInputHandler for Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.panel.is_some() || self.vim_normal() {
+            return;
+        }
         self.begin_typing(cx);
         if self
             .tabs

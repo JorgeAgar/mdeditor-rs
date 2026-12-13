@@ -562,7 +562,8 @@ runtime (for example by running `fc-match`), because it costs startup time.
 
 There are two hard-coded palettes, based on Zed's One Dark and One Light. The
 `Viewer` subscribes to `observe_window_appearance`, so switching the system
-between light and dark redraws the window right away.
+between light and dark redraws the window right away in System mode.
+Settings can override this with Light or Dark, including while previewing a draft.
 
 ## How to add support for new syntax
 

@@ -5,11 +5,11 @@
 ```
 .
 ├── src/
-│   ├── main.rs        Entry point: IPC/events, key bindings, font choice, window creation
+│   ├── main.rs        Entry point: IPC/events, preference loading, font choice, window creation
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -34,7 +34,7 @@
 
 ```mermaid
 flowchart TD
-    main["main.rs<br/>startup, IPC, key bindings"]
+    main["main.rs<br/>startup, IPC, preferences"]
     cli["cli.rs<br/>parse_args(), runtime_dir(), fallback_dir(), encode/decode_paths()"]
     viewer["viewer.rs<br/>Viewer: tabs, actions, reload"]
     tabs["tabs.rs<br/>Tabs: list + active index"]
@@ -100,6 +100,10 @@ flowchart TD
     render --> selection
     selection --> markdown
     viewer --> render
+    main --> settings
+    viewer --> settings["viewer/settings.rs<br/>Preferences and modal"]
+    settings --> theme
+    viewer --> vim["viewer/vim.rs<br/>Normal and Insert"]
     viewer --> theme
     rows --> markdown
     rows --> highlight
@@ -284,6 +288,20 @@ classDiagram
   `serve_paths` shows the same dialog from the working directory and sends
   the chosen files down the path channel, like IPC.
 
+### Settings and input
+
+The preload worker reads `mdeditor/settings.json` under XDG_CONFIG_HOME
+(default `~/.config`), macOS Application Support or Windows APPDATA.
+Preferences are installed before the first frame and shared with reopened
+windows. Missing or invalid JSON falls back to defaults. The settings panel
+previews a draft palette and isolates key recording with a GPUI key context.
+Save replaces the JSON file atomically before applying the draft. Keybind
+overrides map each default stroke to a replacement, so aliases remain independent.
+
+The optional Vim handler runs before editor keys. Normal mode suppresses text
+input and routes movement through the existing lazy editor and live caret
+logic. Insert mode resumes regular editing until Escape.
+
 ## Threads
 
 ```mermaid
@@ -292,7 +310,7 @@ flowchart LR
         UI["Event loop, layout, rendering, Viewer state"]
     end
     subgraph Startup["Startup only"]
-        P["preload: read + parse initial files"]
+        P["preload: read settings and parse initial files"]
         G["Linux gpu_init: Vulkan instance + device"]
         PL["8 threads: one render pipeline each"]
     end

@@ -30,25 +30,12 @@ pub fn configure(
 pub fn install_menus(cx: &mut gpui::App) {
     use crate::viewer::{CloseTab, CopySelection, NextTab, Open, PrevTab, Quit, Reload, SelectAll};
     use crate::viewer::{NewFile, Save, SaveAs, ToggleEdit};
-    use gpui::{KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
-    cx.bind_keys([
-        KeyBinding::new("cmd-n", NewFile, None),
-        KeyBinding::new("cmd-e", ToggleEdit, None),
-        KeyBinding::new("cmd-s", Save, None),
-        KeyBinding::new("cmd-shift-s", SaveAs, None),
-        KeyBinding::new("cmd-o", Open, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-r", Reload, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("cmd-shift-[", PrevTab, None),
-        KeyBinding::new("cmd-c", CopySelection, Some("Viewer")),
-        KeyBinding::new("cmd-a", SelectAll, Some("Viewer")),
-    ]);
+    use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
     cx.set_menus(vec![
         Menu {
             name: "mdeditor".into(),
             items: vec![
+                MenuItem::action("Settings…", crate::viewer::Settings),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action("Quit mdeditor", Quit),

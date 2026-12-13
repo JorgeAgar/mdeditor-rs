@@ -69,7 +69,7 @@ pie showData
 | Change | Where | Effect (ANV) | Effect (lavapipe) |
 | --- | --- | --- | --- |
 | Single instance over a Unix socket | `src/main.rs` | later launches take ~4 ms | same |
-| Parse files on a thread while GPUI starts | `src/main.rs` | parsing is off the critical path | same |
+| Parse files and load preferences on a worker while GPUI starts | `src/main.rs` | parsing is off the critical path | same |
 | Virtualized list (`gpui::list`) | `src/viewer.rs` | first frame lays out only the visible rows (large tables, lists, code blocks and quotes are split into rows, see [rendering.md](rendering.md)) | same |
 | Don't build the pipelines twice | `crates/gpui` (fix 1) | −11 ms | −30 ms |
 | Compile the pipelines in parallel | `crates/gpui` (fix 2) | 12 → 7 ms | 34 → 19 ms |

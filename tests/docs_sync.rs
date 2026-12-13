@@ -356,7 +356,13 @@ fn help_text() -> (String, String) {
 
 fn help_key_tokens(help: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for t in help.split(|c: char| c.is_whitespace() || c == '·' || c == '/' || c == ',') {
+    for t in help.split(|c: char| c.is_whitespace() || c == '·' || c == '/') {
+        // A comma can be the key itself (Ctrl+,) or punctuation after a shortcut.
+        let t = if t.ends_with("+,") {
+            t
+        } else {
+            t.trim_end_matches(',')
+        };
         if t.is_empty() {
             continue;
         }

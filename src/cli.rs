@@ -17,6 +17,7 @@ KEYS: Ctrl+N new · Ctrl+E source/preview · Ctrl+S save · Ctrl+Shift+S save as
       Ctrl+O open · Ctrl+W close tab · Ctrl+Tab / Ctrl+Shift+Tab switch tabs
       Ctrl+R reload · Ctrl+Q quit · ↑↓ PgUp PgDn Home End scroll
       Ctrl+C copy selection · Ctrl+A select all · Esc clear selection
+      Ctrl+, settings
       macOS also: Cmd+O open · Cmd+W close · Cmd+R reload · Cmd+Q quit
 ";
 

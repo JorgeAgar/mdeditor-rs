@@ -8,8 +8,11 @@ mod files;
 mod inline;
 mod live;
 mod position;
+mod settings;
 mod table;
+mod vim;
 use editor::Editor;
+pub use settings::Preferences;
 
 use std::{
     collections::HashMap,
@@ -42,6 +45,7 @@ use crate::{
 actions!(
     mdeditor,
     [
+        Settings,
         ToggleEdit,
         Save,
         SaveAs,
@@ -651,6 +655,10 @@ pub fn default_open_directory() -> Option<PathBuf> {
 }
 
 pub struct Viewer {
+    prefs: Preferences,
+    panel: Option<settings::Panel>,
+    vim_insert: bool,
+    pending_g: bool,
     tabs: Tabs<Tab>,
     tab_scroll: gpui::ScrollHandle,
     revealed_tab: Option<(u64, Pixels, bool)>,
@@ -703,6 +711,10 @@ impl Viewer {
         .detach();
 
         let mut this = Self {
+            prefs: cx.try_global::<Preferences>().cloned().unwrap_or_default(),
+            panel: None,
+            vim_insert: false,
+            pending_g: false,
             tabs: Tabs::default(),
             tab_scroll: Default::default(),
             revealed_tab: None,
@@ -1433,17 +1445,17 @@ impl Viewer {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("mdeditor"),
             )
-            .child(if cfg!(target_os = "macos") {
-                "Drop a Markdown file here, press Cmd+O to open, or Cmd+N to create"
-            } else {
-                "Drop a Markdown file here, press Ctrl+O to open, or Ctrl+N to create"
-            })
+            .child(format!(
+                "Drop a Markdown file here, press {} to open, or {} to create",
+                self.prefs.hint("o"),
+                self.prefs.hint("n")
+            ))
     }
 }
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::for_appearance(window.appearance());
+        let theme = self.current_theme(window.appearance());
 
         if !self.traced_startup {
             self.traced_startup = true;
@@ -1654,7 +1666,14 @@ impl Render for Viewer {
 
         div()
             .id("viewer")
-            .key_context(if editing || live { "Editor" } else { "Viewer" })
+            .on_action(cx.listener(|this, _: &Settings, _, cx| this.open_settings(cx)))
+            .key_context(if self.panel.is_some() {
+                "Settings"
+            } else if editing || live {
+                "Editor"
+            } else {
+                "Viewer"
+            })
             .on_key_down(cx.listener(Self::source_key))
             .on_action(cx.listener(|this, _: &ToggleEdit, _, cx| this.toggle(cx)))
             .on_action(cx.listener(|this, _: &NewFile, _, cx| this.new_file(cx)))
@@ -1802,6 +1821,9 @@ impl Render for Viewer {
                     })
                     .when_some(self.menu, |d, at| d.child(self.render_menu(at, &theme, cx))),
             )
+            .when_some(self.panel.as_ref(), |d, p| {
+                d.child(self.settings_panel(p, theme, cx))
+            })
     }
 }
 

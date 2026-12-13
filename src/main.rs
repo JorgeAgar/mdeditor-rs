@@ -29,15 +29,12 @@ use futures::{StreamExt, channel::mpsc};
 // Re-exported at the crate root so the rest of the app can keep writing
 // `crate::markdown`.
 use gpui::{
-    App, AppContext, Application, Bounds, KeyBinding, TitlebarOptions, WeakEntity, WindowBounds,
+    App, AppContext, Application, Bounds, TitlebarOptions, WeakEntity, WindowBounds,
     WindowDecorations, WindowHandle, WindowOptions, px, size,
 };
 use mdview_core::{highlight, markdown};
 
-use viewer::{
-    Bottom, Cancel, CloseTab, CopySelection, Fonts, NextTab, Open, PageDown, PageUp, PrevTab, Quit,
-    Reload, ScrollDown, ScrollUp, SelectAll, Top, Viewer,
-};
+use viewer::{Fonts, Open, Quit, Viewer};
 
 /// Process start, for `MDVIEW_TRACE_STARTUP=1`.
 pub static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -66,7 +63,12 @@ fn main() {
     platform::ipc::configure_vulkan_drivers();
 
     // Parse in parallel with GPUI start-up.
-    let preload = std::thread::spawn(move || paths.into_iter().map(viewer::load).collect());
+    let preload = std::thread::spawn(move || {
+        (
+            paths.into_iter().map(viewer::load).collect(),
+            viewer::Preferences::load(),
+        )
+    });
 
     let (tx, rx) = mpsc::unbounded::<Vec<PathBuf>>();
     let app = Application::new().with_http_client(std::sync::Arc::new(http::ImageHttpClient));
@@ -81,32 +83,8 @@ fn main() {
         tx.clone(),
     );
     app.run(move |cx: &mut App| {
-        #[cfg(target_os = "macos")]
-        platform::mac::install_menus(cx);
-        cx.bind_keys([
-            KeyBinding::new("ctrl-e", viewer::ToggleEdit, None),
-            KeyBinding::new("ctrl-s", viewer::Save, None),
-            KeyBinding::new("ctrl-shift-s", viewer::SaveAs, None),
-            KeyBinding::new("ctrl-n", viewer::NewFile, None),
-            KeyBinding::new("ctrl-o", Open, None),
-            KeyBinding::new("ctrl-w", CloseTab, None),
-            KeyBinding::new("ctrl-tab", NextTab, None),
-            KeyBinding::new("ctrl-pagedown", NextTab, None),
-            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-            KeyBinding::new("ctrl-pageup", PrevTab, None),
-            KeyBinding::new("ctrl-r", Reload, None),
-            KeyBinding::new("f5", Reload, None),
-            KeyBinding::new("ctrl-q", Quit, None),
-            KeyBinding::new("up", ScrollUp, Some("Viewer")),
-            KeyBinding::new("down", ScrollDown, Some("Viewer")),
-            KeyBinding::new("pageup", PageUp, Some("Viewer")),
-            KeyBinding::new("pagedown", PageDown, Some("Viewer")),
-            KeyBinding::new("home", Top, Some("Viewer")),
-            KeyBinding::new("end", Bottom, Some("Viewer")),
-            KeyBinding::new("ctrl-c", CopySelection, Some("Viewer")),
-            KeyBinding::new("ctrl-a", SelectAll, Some("Viewer")),
-            KeyBinding::new("escape", Cancel, Some("Viewer")),
-        ]);
+        let (loaded, preferences) = preload.join().unwrap_or_default();
+        preferences.install(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         #[cfg(not(target_os = "macos"))]
         cx.on_window_closed(|cx| {
@@ -116,7 +94,6 @@ fn main() {
         })
         .detach();
 
-        let loaded = preload.join().unwrap_or_default();
         let window = open_viewer(loaded, cx);
         #[cfg(target_os = "macos")]
         cx.activate(true);

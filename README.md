@@ -97,6 +97,7 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 
 | Key                                  | Action                                    |
 | ------------------------------------ | ----------------------------------------- |
+| `Ctrl+,` / `Cmd+,` | Open Settings |
 | `Ctrl+N` / `Cmd+N` | New draft |
 | `Ctrl+E` / `Cmd+E` | Toggle Source and Preview |
 | `Ctrl+S` / `Cmd+S` | Save |
@@ -115,6 +116,20 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 | `Cmd+Shift+]` / `Cmd+Shift+[` (macOS) | Next / previous tab                     |
 | `Cmd+C` / `Cmd+A` (macOS)          | Copy the selected text / select all       |
 | Middle click on a tab                | Close it                                  |
+
+### Settings
+
+Click the gear in the tab bar or press **Ctrl+,** (**Cmd+,** on macOS).
+Preview System, Light or Dark, then choose **Save** to keep changes across
+launches. **Cancel** restores the previous theme. Click a keybind and press
+a new shortcut to reassign it. Esc cancels recording and **Reset all** restores
+the default keybinds. Editing and selection shortcuts stay fixed.
+
+**Vim motions** starts in Normal mode in both Preview and Source. Use
+`h j k l` to move, `w b` for words, `0 $` for line boundaries and `gg G`
+for the first and last lines. Press `i` or `a` to insert or append, `I` or
+`A` to start at the first nonblank character or line end, and Esc to return
+to Normal. The tab bar shows the mode. This is a navigation subset of Vim.
 
 ## Preview
 
@@ -195,17 +210,17 @@ tests run locally with `scripts/check.sh --e2e`; see [testing](docs/testing.md).
 ## Layout
 
 ```
-src/main.rs      startup, single-instance socket, key bindings, font pick
+src/main.rs      startup, single-instance socket, preferences, font pick
 src/cli.rs       argument parsing, help text, socket message format
 src/viewer.rs    window: tabs, actions, live reload, drag & drop
-src/viewer/      source buffer, native text input, file actions and window tests
+src/viewer/      source buffer, native text input, settings, Vim, file actions and tests
 src/tabs.rs      the tab list and active tab
 src/links.rs     link routing (anchors, other Markdown files, URLs)
 src/rows.rs      virtualized list rows (splits large tables, lists, code and quotes)
 src/selection.rs text selection: positions in the document, hit-testing, copied text
 src/graphics.rs  display math and Mermaid -> images, rendered in the background and cached
 src/render.rs    block model -> GPUI elements
-src/theme.rs     light/dark palettes (follows the system appearance)
+src/theme.rs     light/dark palettes (system appearance by default)
 crates/mdview-core/  the GUI-free core (no GPUI dependency, fast tests):
   src/markdown.rs   Markdown -> block model (pulldown-cmark)
   src/highlight.rs  syntax highlighting for code blocks (built-in lexers)
