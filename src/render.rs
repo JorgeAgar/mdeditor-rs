@@ -282,16 +282,15 @@ pub fn render_row(
             let Block::Quote { callout, blocks } = &doc.blocks[*block] else {
                 unreachable!("QuoteBlock row points to a Quote block");
             };
-            let color = callout.map(|c| t.callout(c)).unwrap_or(t.border);
+            let color = callout.map(|c| t.callout(c)).unwrap_or(t.accent);
             let el = div()
                 .w_full()
-                .border_l_4()
+                .when(callout.is_some(), |d| d.border_l_4().pl_4())
+                .when(callout.is_none(), |d| d.border_l_2().pl(px(11.)))
                 .border_color(color)
-                .pl_4()
-                .when(*first, |d| d.pt_1())
-                .when(*last, |d| d.pb_1())
+                .when(*first && callout.is_some(), |d| d.pt_1())
+                .when(*last && callout.is_some(), |d| d.pb_1())
                 .when(!*last, |d| d.pb_3())
-                .when(callout.is_none(), |d| d.text_color(t.muted))
                 .child(render_block(&blocks[*child], rcx, &mut c, 1))
                 .into_any_element();
             row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
@@ -668,17 +667,16 @@ fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyE
             highlights,
         } => code_box(lang, code, 0, highlights, true, true, None, rcx, c).into_any_element(),
         Block::Quote { callout, blocks } => {
-            let color = callout.map(|c| t.callout(c)).unwrap_or(t.border);
+            let color = callout.map(|c| t.callout(c)).unwrap_or(t.accent);
             div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .border_l_4()
+                .when(callout.is_some(), |d| d.border_l_4().pl_4())
+                .when(callout.is_none(), |d| d.border_l_2().pl(px(11.)))
                 .border_color(color)
-                .pl_4()
-                .py_1()
-                .when(callout.is_none(), |d| d.text_color(t.muted))
+                .when(callout.is_some(), |d| d.py_1())
                 .when_some(*callout, |d, c| d.child(quote_callout(c, color)))
                 .children(
                     blocks

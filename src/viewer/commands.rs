@@ -8,11 +8,23 @@ pub(super) struct Prefix<'a> {
     pub indent: &'a str,
 }
 
+// Preserve the exact marker spacing, including compact nested quotes.
+pub(super) fn quote_prefix(line: &str) -> &str {
+    let mut rest = line;
+    while let Some(body) = rest.trim_start_matches(' ').strip_prefix('>') {
+        if rest.len() - body.len() > 4 {
+            break;
+        }
+        rest = body.strip_prefix([' ', '\t']).unwrap_or(body);
+    }
+    &line[..line.len() - rest.len()]
+}
+
 pub(super) fn prefix(line: &str) -> Option<Prefix<'_>> {
     let body = line.trim_start_matches([' ', '\t']);
     let indent = &line[..line.len() - body.len()];
     let (marker, rest) = body.split_once(' ')?;
-    if !matches!(marker, "-" | "*" | "+" | ">") {
+    if !matches!(marker, "-" | "*" | "+") {
         let digits = marker.strip_suffix(['.', ')'])?;
         if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -54,15 +66,28 @@ impl Buffer {
         let sel = self.selection();
         let line = self.line(self.row(sel.start));
         let raw = &self.text[line.clone()];
-        if !plain
-            && let Some(p) = prefix(raw)
-            && sel.start >= line.start + p.len
+        let quote = quote_prefix(raw);
+        let body = &raw[quote.len()..];
+        let content = line.start + quote.len();
+        if sel.start < content {
+            self.edit(sel, nl);
+        } else if !plain && !quote.is_empty() && body.trim().is_empty() && sel.is_empty() {
+            // Keep a separator so plain text can't become a lazy continuation.
+            let parent = &quote[..quote.rfind('>').unwrap()];
+            self.edit(line, &format!("{parent}{nl}{parent}"));
+        } else if let Some(p) = prefix(body)
+            && sel.start >= content + p.len
+            && (!plain || !quote.is_empty())
         {
-            if raw[p.len..].trim().is_empty() && sel.is_empty() {
-                self.edit(line, "");
+            if plain {
+                self.edit(sel, &format!("{nl}{quote}{}", " ".repeat(p.len)));
                 return;
             }
-            let mut insert = format!("{nl}{}", p.indent);
+            if body[p.len..].trim().is_empty() && sel.is_empty() {
+                self.edit(content..line.end, "");
+                return;
+            }
+            let mut insert = format!("{nl}{quote}{}", p.indent);
             if let Some(digits) = p.marker.strip_suffix(['.', ')']) {
                 insert.push_str(&(digits.parse::<u32>().unwrap() + 1).to_string());
                 insert.push_str(&p.marker[digits.len()..]);
@@ -75,7 +100,7 @@ impl Buffer {
             }
             self.edit(sel, &insert);
         } else {
-            self.edit(sel, nl);
+            self.edit(sel, &format!("{nl}{quote}"));
         }
     }
 
@@ -216,5 +241,32 @@ mod tests {
         assert!(b.indent_item(true));
         b.newline(true);
         assert_eq!(b.text, "- item\r\n\r\n");
+    }
+
+    #[test]
+    fn quote_continuation_matches_live_preview() {
+        for (before, plain, expected) in [
+            ("   > hi", false, "   > hi\n   > "),
+            ("    > hi", false, "    > hi\n"),
+            ("> hi", true, "> hi\n> "),
+            (">no", false, ">no\n>"),
+            ("> ", false, "\n"),
+            ("> ", true, "> \n> "),
+            ("> > nest", false, "> > nest\n> > "),
+            ("> > ", false, "> \n> "),
+            (">> ", false, ">\n>"),
+            ("> 1. item", false, "> 1. item\n> 2. "),
+            ("> - [x] done", false, "> - [x] done\n> - [ ] "),
+            ("> - item", true, "> - item\n>   "),
+            ("> - ", false, "> "),
+            ("> foo\r\n> ", false, "> foo\r\n\r\n"),
+        ] {
+            let mut b = Buffer::new(before.into());
+            b.goto(before.len(), false);
+            b.newline(plain);
+            assert_eq!(b.text, expected, "{before:?}");
+            b.history(false);
+            assert_eq!(b.text, before);
+        }
     }
 }

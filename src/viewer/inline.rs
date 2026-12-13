@@ -11,9 +11,12 @@ pub(super) struct DisplayText {
     hidden: Vec<Range<usize>>,
     styles: Vec<(Range<usize>, u8)>,
     removed: Vec<usize>,
+    // Display byte positions of each quote bar and its logical line end.
+    pub bars: Vec<(usize, usize)>,
 }
 
 const MARKER: u8 = 1 << 5;
+const HIDDEN_QUOTE: u8 = 1 << 6;
 impl DisplayText {
     pub fn code(raw: &str) -> Self {
         let mut out = Self::default();
@@ -32,6 +35,37 @@ impl DisplayText {
         let mut changes = Vec::new();
         if prefix > 0 {
             out.hidden.push(0..prefix);
+        }
+        let mut bars = Vec::new();
+        if raw.contains('>') || raw.contains("\r\n") {
+            let mut start = 0;
+            for line in raw.split('\n') {
+                let end = start + line.len();
+                let quote = commands::quote_prefix(line);
+                if !quote.is_empty() {
+                    if let Some(focus) = &focus {
+                        // Reserve identical marker widths as the caret moves.
+                        let active = focus.start <= end && focus.end >= start;
+                        let style = if active { MARKER } else { HIDDEN_QUOTE };
+                        changes.push((start, style, true));
+                        changes.push((start + quote.len(), style, false));
+                        for (i, _) in quote.match_indices('>') {
+                            bars.push((start + i, end));
+                            if active {
+                                break;
+                            }
+                        }
+                    } else {
+                        out.hidden.push(start..start + quote.len());
+                    }
+                }
+                if line.ends_with('\r') && end < raw.len() {
+                    // Let the displayed break start at CR. Clicking the
+                    // end of the line must never split the CRLF pair.
+                    out.hidden.push(end..end + 1);
+                }
+                start = end + 1;
+            }
         }
         for span in spans {
             let show = focus
@@ -76,14 +110,17 @@ impl DisplayText {
         }
         out.text.push_str(&raw[from..]);
         if out.text.contains(['\r', '\t']) {
-            out.text = out.text.replace(['\r', '\t'], " ");
+            out.text = out.text.replace('\r', "\n").replace('\t', " ");
+        }
+        for (start, end) in bars {
+            out.bars.push((out.display(start), out.display(end)));
         }
         changes.sort_unstable();
         let hashes = raw.bytes().take_while(|&b| b == b'#').count();
         if (1..=6).contains(&hashes) && raw[hashes..].starts_with(' ') {
             out.styles.push((0..hashes, MARKER));
         }
-        let mut counts = [0usize; 6];
+        let mut counts = [0usize; 7];
         let mut style = 0;
         let mut start = 0;
         for (offset, bit, on) in changes {
@@ -139,6 +176,7 @@ impl DisplayText {
             }
             let link = bits & LINK != 0;
             let style = HighlightStyle {
+                fade_out: (bits & HIDDEN_QUOTE != 0).then_some(1.),
                 color: if bits & MARKER != 0 {
                     Some(theme.muted)
                 } else if link {
@@ -162,7 +200,6 @@ impl DisplayText {
                     thickness: px(1.),
                     color: Some(theme.fg),
                 }),
-                ..Default::default()
             };
             runs.push((r, style));
         };

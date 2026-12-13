@@ -13,6 +13,8 @@ flowchart LR
     L -->|"Click or type in Preview"| A["LiveRow: editable StyledText and caret"]
     B["Focused Markdown source"] -->|"markdown::edit_spans"| S["Inline source ranges"]
     S -->|"DisplayText hides inactive markers"| A
+    B -->|"Quote prefix positions"| Q["Quote bars and active markers"]
+    Q --> A
     B -->|"Fenced code body"| C["DisplayText::code and syntax tokens"]
     C -->|Possible fence or edit to active closing line| P
     C --> A
@@ -51,6 +53,13 @@ endings. No list markers or emphasis are interpreted inside the body.
 A newly typed closing fence remains visible on its own line while the caret
 is there. The list renders the following Markdown immediately. Editing
 the delimiter checks the boundary again, including on undo and redo.
+
+Plain block quotes use an accent bar per nesting level. The active row
+keeps the marker widths for hit testing and fades out the markers on
+unfocused lines. The caret overlay paints each bar through the final
+wrapped line. On the focused line the outer bar remains and the markers
+are visible. For static quote hits, `DisplayText` removes each line’s
+prefix before mapping the visible text back to source bytes.
 
 Ordinary list markers and task checkboxes keep their position while the
 item is edited. Moving into the prefix exposes its underlying Markdown.

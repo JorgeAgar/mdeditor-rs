@@ -4898,3 +4898,96 @@ fn closing_fence_checks_only_edited_lines_and_skips_ordinary_code() {
     }
     assert!(code::possible_closer(&b, b.lines[1]..b.lines[3]));
 }
+
+#[test]
+fn quote_enter_exits_with_a_blank_separator_and_preserves_prose() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("> first");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("second");
+    cx.simulate_keystrokes("enter enter");
+    cx.simulate_input("outside");
+    cx.simulate_keystrokes("escape");
+    with_tab(&v, cx, |t| {
+        assert_eq!(
+            t.editor.as_ref().unwrap().buffer.text,
+            "> first\n> second\n\noutside"
+        );
+        assert!(matches!(
+            t.doc.blocks.as_slice(),
+            [Block::Quote { .. }, Block::Paragraph(_)]
+        ));
+    });
+}
+
+#[test]
+fn quote_click_maps_repeated_lines_and_shows_only_active_markers() {
+    let dir = TempDir::new("quote-click");
+    let path = dir.join("Note.md");
+    let original = "> **same** line\r\n> same line";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0], "same line\nsam".len());
+    cx.simulate_click(p, Default::default());
+    with_tab(&v, cx, |t| {
+        assert_eq!(
+            t.editor.as_ref().unwrap().buffer.head,
+            original.rfind("same").unwrap() + 3
+        );
+        let row = t.live_row().unwrap();
+        let highlights = row.highlights(Theme::dark());
+        let color = |i| {
+            highlights
+                .iter()
+                .find(|(r, _)| r.contains(&i))
+                .and_then(|(_, h)| h.color)
+        };
+        assert_eq!(highlights[0].0, 0..2);
+        assert_eq!(highlights[0].1.fade_out, Some(1.));
+        assert_eq!(
+            color(row.text.rfind('>').unwrap()),
+            Some(Theme::dark().muted)
+        );
+    });
+    cx.simulate_input("!");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "> **same** line\r\n> sam!e line"
+    );
+}
+
+#[test]
+fn quote_drag_replaces_the_correct_repeated_word() {
+    let dir = TempDir::new("quote-repeat");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "> same line\n> same line").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let from = text_point(&v, cx, &[0, 0], 10);
+    let to = text_point(&v, cx, &[0, 0], 14);
+    drag(cx, from, to);
+    cx.simulate_input("new");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "> same line\n> new line"
+    );
+}
+
+#[test]
+fn quote_nested_return_and_list_exit_preserve_outer_quote() {
+    for (input, expected) in [
+        ("> > Nested", "> > Nested\n> \n> next"),
+        ("> - Item", "> - Item\n> next"),
+        ("> 1. Item", "> 1. Item\n> next"),
+    ] {
+        let (v, cx) = open(vec![]);
+        cx.dispatch_action(NewFile);
+        cx.simulate_input(input);
+        cx.simulate_keystrokes("enter enter");
+        cx.simulate_input("next");
+        assert_eq!(
+            with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+            expected
+        );
+    }
+}

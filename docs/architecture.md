@@ -71,6 +71,7 @@ flowchart TD
     live --> inline["inline.rs: displayed text and source offsets"]
     markdown -->|EditSpan| inline
     editor --> commands["commands.rs: list continuation, pairing and formatting"]
+    commands -->|Quote prefixes| inline
     commands --> buffer
     live --> position
     live --> buffer
@@ -507,6 +508,12 @@ refresh the active row's ranges. The caret and selection use UTF-8 source
 offsets even where the display hides syntax. The two selection endpoints
 map back to rendered positions when a selection spans multiple rows.
 The list still draws only the visible rows.
+
+`commands::quote_prefix` finds consecutive quote markers and preserves
+their original spacing. The input handler uses this prefix before applying
+list continuation rules. An empty quote steps back one level and inserts
+a separator in the same undo step. The inline renderer uses the same
+prefix to map preview clicks and selections back to the source.
 
 For fenced code, `viewer/code.rs` maps each preview chunk to the source
 lines inside the fences. `Buffer::virtual_line` records a missing line

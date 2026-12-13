@@ -365,9 +365,13 @@ impl Viewer {
                 "pagedown" => b.goto(b.vertical(page), m.shift),
                 "home" => {
                     let line = b.line(b.row(b.head));
-                    let first = commands::prefix(&b.text[line.clone()])
-                        .filter(|_| code.is_none())
-                        .map_or(line.start, |p| line.start + p.len);
+                    let raw = &b.text[line.clone()];
+                    let quote = commands::quote_prefix(raw).len();
+                    let first = if code.is_some() {
+                        line.start
+                    } else {
+                        line.start + quote + commands::prefix(&raw[quote..]).map_or(0, |p| p.len)
+                    };
                     b.goto(if b.head == first { line.start } else { first }, m.shift);
                 }
                 "end" => b.goto(b.line(b.row(b.head)).end, m.shift),

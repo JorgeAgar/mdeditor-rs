@@ -183,6 +183,18 @@ impl Tab {
             );
         }
         let selected = hit.text.get(local.clone())?;
+        if !commands::quote_prefix(raw).is_empty() {
+            let display = DisplayText::new(raw, &markdown::edit_spans(raw), None, 0);
+            if display.text == hit.text.as_ref() {
+                let from = display.source(local.start);
+                // A closing inline marker can follow the selected word.
+                // Replace only the exact visible bytes at this occurrence.
+                if raw[from..].starts_with(selected) {
+                    let at = range.start + from;
+                    return Some(at..at + selected.len());
+                }
+            }
+        }
         let offset = if let Some(pos) = raw.find(hit.text.as_ref()) {
             pos + local.start
         } else {
@@ -432,7 +444,7 @@ impl Tab {
             ..sel.end.saturating_sub(start).min(raw.len());
         let marker = commands::prefix(raw)
             .filter(|_| live.code.is_none())
-            .filter(|p| !raw.contains('\n') && p.marker != ">" && local.start >= p.len);
+            .filter(|p| !raw.contains('\n') && local.start >= p.len);
         let prefix = marker.as_ref().map_or(0, |p| p.len);
         let display = Rc::new(if live.code.is_some() {
             DisplayText::code(raw)
@@ -509,9 +521,21 @@ impl LiveRow {
         let list = self.list.clone();
         let caret = self.caret;
         let selected = !self.selection.is_empty();
+        let display = self.display.clone();
         let overlay = canvas(
             |_, _, _| (),
             move |_, _, window, cx| {
+                for &(start, end) in &display.bars {
+                    if let (Some(a), Some(z)) = (
+                        layout.position_for_index(start),
+                        layout.position_for_index(end),
+                    ) {
+                        window.paint_quad(fill(
+                            Bounds::new(a, size(px(2.), z.y - a.y + layout.line_height())),
+                            theme.accent,
+                        ));
+                    }
+                }
                 if let Some(p) = layout.position_for_index(caret) {
                     let h = layout.line_height();
                     if !selected {

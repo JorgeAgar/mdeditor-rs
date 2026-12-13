@@ -19,9 +19,15 @@ Typing an opening bracket or Markdown delimiter can insert its closing
 partner. Backspace between an empty pair removes both characters.
 
 Press **Enter** to continue a bullet, numbered list, task or quote. Enter
-on an empty item ends it. **Shift+Enter** inserts a plain newline.
+on an empty item ends it. **Shift+Enter** inserts a plain newline outside quotes.
 **Tab** and **Shift+Tab** indent and outdent list items. Click a task
 checkbox to toggle it. The change is undoable and saved with the note.
+
+In a block quote, Preview shows the `>` markers on the line you’re editing
+and vertical bars on the others. **Enter** continues the quote and any
+list inside it. Enter on an empty item drops the list marker. Enter on an
+empty quote line exits one level and leaves a blank separator.
+**Shift+Enter** stays in the quote without adding another list marker.
 
 In Preview, click inside a fenced code block to edit it with syntax
 highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
