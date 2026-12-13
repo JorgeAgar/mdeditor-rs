@@ -18,6 +18,11 @@ Use **Ctrl+B**, **Ctrl+I** and **Ctrl+K** for bold, italic and links.
 Typing an opening bracket or Markdown delimiter can insert its closing
 partner. Backspace between an empty pair removes both characters.
 
+Type `---` on its own line to insert a horizontal divider, even directly
+below a paragraph. Preview treats three or more dashes this way. Use
+`## Title` for a level-two heading. Other Markdown readers may interpret
+the dashes as a heading underline unless you leave a blank line above them.
+
 Press **Enter** to continue a bullet, numbered list, task or quote. Enter
 on an empty item ends it. **Shift+Enter** inserts a plain newline outside quotes.
 **Tab** and **Shift+Tab** indent and outdent list items. Click a task

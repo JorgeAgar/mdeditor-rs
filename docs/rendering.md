@@ -7,7 +7,7 @@ How a `.md` file becomes pixels, and how to change or extend that.
 ```mermaid
 flowchart LR
     F["file bytes"] -->|"viewer::load<br/>(any thread)"| P["pulldown-cmark events"]
-    P -->|"markdown::parse_editor"| D["Document<br/>Vec of Block"]
+    P -->|"markdown::parse_editor preserves breaks and separates dash rules"| D["Document<br/>Vec of Block"]
     D -->|"rows::Rows"| L["gpui::list<br/>(ListState)"]
     L -->|"only visible rows:<br/>render::render_row(ix)"| E["GPUI elements<br/>div / StyledText / img"]
     L -->|"Click or type in Preview"| A["LiveRow: editable StyledText and caret"]
@@ -29,6 +29,13 @@ flowchart LR
 Preview parses **once per load** and draws only visible rows. The editor
 keeps soft breaks as line breaks. Other users of `markdown::parse` keep
 the usual space for a soft break.
+
+In Preview, the parser converts a Setext level-two heading with an underline
+of three or more dashes into a paragraph and a separate rule. The paragraph
+keeps its inline formatting and the rule starts at the first dash in the
+source. The standard `markdown::parse` path keeps CommonMark headings.
+When the rule has focus the caret overlay draws a line after the editable
+markers. Leaving the row shows the full-width divider.
 
 For prose, `viewer/live.rs` replaces one row with wrapped Markdown.
 A single soft break stays in the paragraph. When the caret moves to a blank

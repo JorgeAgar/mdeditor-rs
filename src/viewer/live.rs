@@ -10,6 +10,7 @@ pub(super) struct Live {
     pub range: Range<usize>,
     pub code: Option<code::Code>,
     trailing: bool,
+    rule: bool,
     // Document offsets still refer to the last parse until we leave this row.
     original_end: usize,
     suffix: usize,
@@ -278,6 +279,11 @@ impl Tab {
         ed.last_preview = None;
         ed.live = Some(Live {
             ix: low,
+            rule: !trailing
+                && self
+                    .rows
+                    .block_and_offset(low)
+                    .is_some_and(|(i, _)| matches!(self.doc.blocks[i], Block::Rule)),
             original_end: range.end,
             suffix: ed.buffer.text.len() - range.end,
             spans: if code.is_some() {
@@ -342,7 +348,14 @@ impl Tab {
                                 matches!(self.doc.blocks[block], Block::Paragraph(_))
                             })
                         && !raw.trim_start().starts_with(['#', '~', '`', '>']);
-                    outside = live.trailing || (lines_changed && !soft_break) || raw.is_empty();
+                    // Split off a newly completed divider without waiting
+                    // for focus to move. Rejoin the text if it is undone.
+                    let line = &b.text[b.line(b.row(old.start))];
+                    outside = live.trailing
+                        || (lines_changed && !soft_break)
+                        || raw.is_empty()
+                        || live.rule
+                        || markdown::is_dash_rule(line);
                     if raw.contains('\n')
                         && commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
                     {
@@ -461,6 +474,7 @@ impl Tab {
         Some(LiveRow {
             ix: live.ix,
             heading,
+            rule: live.rule,
             code: live.code.clone(),
             trailing: live.trailing,
             marker: marker.map(|p| (p.marker.to_owned(), p.task, p.indent.len())),
@@ -486,6 +500,7 @@ pub(super) struct LiveRow {
     pub trailing: bool,
     code: Option<code::Code>,
     heading: Option<u8>,
+    rule: bool,
     display: Rc<DisplayText>,
     compact: bool,
     marker: Option<(String, Option<bool>, usize)>,
@@ -522,9 +537,22 @@ impl LiveRow {
         let caret = self.caret;
         let selected = !self.selection.is_empty();
         let display = self.display.clone();
+        let rule = self.rule;
         let overlay = canvas(
             |_, _, _| (),
-            move |_, _, window, cx| {
+            move |bounds, _, window, cx| {
+                if rule && let Some(end) = layout.position_for_index(display.text.len()) {
+                    let x = end.x + px(8.);
+                    if x < bounds.right() {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(x, end.y + layout.line_height() * 0.5),
+                                size(bounds.right() - x, px(2.)),
+                            ),
+                            theme.border,
+                        ));
+                    }
+                }
                 for &(start, end) in &display.bars {
                     if let (Some(a), Some(z)) = (
                         layout.position_for_index(start),

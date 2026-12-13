@@ -4991,3 +4991,32 @@ fn quote_nested_return_and_list_exit_preserve_outer_quote() {
         );
     }
 }
+
+#[test]
+fn dash_rule_appears_during_typing_and_survives_enter_and_undo() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("Above");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("---");
+    let rule = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| {
+            matches!(t.doc.blocks.as_slice(), [Block::Paragraph(_), Block::Rule])
+        })
+    };
+    assert!(rule(cx));
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(!rule(cx));
+    cx.simulate_keystrokes("ctrl-y");
+    assert!(rule(cx));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Below");
+    cx.simulate_keystrokes("escape");
+    with_tab(&v, cx, |t| {
+        assert!(matches!(
+            t.doc.blocks.as_slice(),
+            [Block::Paragraph(_), Block::Rule, Block::Paragraph(_)]
+        ));
+        assert_eq!(t.editor.as_ref().unwrap().buffer.text, "Above\n---\nBelow");
+    });
+}

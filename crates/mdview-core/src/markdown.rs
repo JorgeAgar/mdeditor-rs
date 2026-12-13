@@ -324,6 +324,13 @@ pub fn parse_editor(src: &str) -> Document {
     parse_document(src, true)
 }
 
+/// In Preview, a line of three or more dashes is a divider even when
+/// CommonMark would use it as a heading underline.
+pub fn is_dash_rule(line: &str) -> bool {
+    let line = line.trim_matches([' ', '\t']);
+    line.len() >= 3 && line.bytes().all(|c| c == b'-')
+}
+
 fn parse_document(src: &str, preserve_lines: bool) -> Document {
     let original_len = src.len();
     // Editors on Windows like to start UTF-8 files with a byte order mark;
@@ -341,17 +348,38 @@ fn parse_document(src: &str, preserve_lines: bool) -> Document {
         | Options::ENABLE_GFM
         | Options::ENABLE_MATH;
     let prefix = original_len - src.len();
-    let events = Parser::new_ext(src, opts)
-        .into_offset_iter()
-        .map(|(event, range)| {
-            let event = if preserve_lines && matches!(event, Event::SoftBreak) {
-                Event::HardBreak
-            } else {
-                event
-            };
-            (event, prefix + range.start)
-        })
-        .collect();
+    let mut events = Vec::new();
+    let mut rule = None;
+    for (mut event, range) in Parser::new_ext(src, opts).into_offset_iter() {
+        if preserve_lines {
+            match event {
+                Event::SoftBreak => event = Event::HardBreak,
+                Event::Start(Tag::Heading {
+                    level: HeadingLevel::H2,
+                    ..
+                }) => {
+                    // Inspect only parser-confirmed headings. Leave ATX
+                    // headings, code, tables and front matter alone.
+                    let heading = src[range.clone()].trim_end_matches(['\r', '\n']);
+                    if let Some((_, line)) = heading.rsplit_once('\n')
+                        && is_dash_rule(line)
+                    {
+                        rule = Some(prefix + range.start + heading.len() - line.trim_start().len());
+                        event = Event::Start(Tag::Paragraph);
+                    }
+                }
+                Event::End(TagEnd::Heading(HeadingLevel::H2)) => {
+                    if let Some(offset) = rule.take() {
+                        events.push((Event::End(TagEnd::Paragraph), prefix + range.start));
+                        events.push((Event::Rule, offset));
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        events.push((event, prefix + range.start));
+    }
     let mut blocks = Vec::new();
     let mut p = P {
         starts: Vec::new(),
@@ -986,6 +1014,60 @@ mod tests {
                 Link::Footnote(f) => format!("[^{f}]"),
             })
             .collect()
+    }
+
+    #[test]
+    fn dash_rule_requires_a_line_of_at_least_three_hyphens() {
+        for line in ["", "-", "--", "a---", "---b", "-=-", "--- #"] {
+            assert!(!is_dash_rule(line));
+        }
+        assert!(is_dash_rule("  ---\t"));
+    }
+
+    #[test]
+    fn dash_rule_offsets_after_other_blocks() {
+        let src = "## Earlier\n\nA\n---\nB\n----\nC";
+        let doc = parse_editor(src);
+        assert_eq!(doc.starts, [0, 12, 14, 18, 20, 25]);
+        assert!(matches!(
+            doc.blocks.as_slice(),
+            [
+                Block::Heading { .. },
+                Block::Paragraph(_),
+                Block::Rule,
+                Block::Paragraph(_),
+                Block::Rule,
+                Block::Paragraph(_)
+            ]
+        ));
+    }
+
+    #[test]
+    fn dash_rule_below_prose_keeps_styles_lines_and_source_offsets() {
+        let src =
+            "\u{feff}---\r\ntitle: test\r\n---\r\nFirst\r\n**second**\r\n  ----  \r\n## Below";
+        let doc = parse_editor(src);
+        assert!(matches!(
+            doc.blocks.as_slice(),
+            [Block::Paragraph(t), Block::Rule, Block::Heading { level: 2, .. }]
+                if t.text == "First\nsecond" && t.spans.iter().any(|s| s.style & BOLD != 0)
+        ));
+        assert_eq!(
+            doc.starts,
+            [
+                src.find("First").unwrap(),
+                src.find("----").unwrap(),
+                src.find("##").unwrap()
+            ]
+        );
+        assert!(matches!(
+            parse("Title\n---").blocks.as_slice(),
+            [Block::Heading { level: 2, .. }]
+        ));
+        assert!(matches!(
+            parse_editor("Title\n===\n\n```\ntext\n---\n```").blocks.as_slice(),
+            [Block::Heading { level: 1, .. }, Block::Code { code, .. }] if code == "text\n---"
+        ));
     }
 
     #[test]
