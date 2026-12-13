@@ -257,14 +257,7 @@ impl Tab {
                     if marker.is_empty() {
                         field.clear()
                     } else if !field.is_empty() {
-                        *field = if let Some(inner) = field
-                            .strip_prefix(marker)
-                            .and_then(|s| s.strip_suffix(marker))
-                        {
-                            inner.to_owned()
-                        } else {
-                            format!("{marker}{field}{marker}")
-                        };
+                        *field = toggle_cell_marker(field, marker);
                     }
                 }
             }
@@ -503,5 +496,60 @@ impl Viewer {
             }
             cx.notify();
         }
+    }
+}
+
+fn toggle_cell_marker(field: &str, marker: &str) -> String {
+    let want = match marker {
+        "**" => markdown::BOLD,
+        "*" => markdown::ITALIC,
+        _ => {
+            return if let Some(inner) = field
+                .strip_prefix(marker)
+                .and_then(|s| s.strip_suffix(marker))
+            {
+                inner.to_owned()
+            } else {
+                format!("{marker}{field}{marker}")
+            };
+        }
+    };
+    if let Some(span) = markdown::edit_spans(field).into_iter().find(|s| {
+        s.style == want
+            && s.inner.start - s.outer.start == marker.len()
+            && s.outer.end - s.inner.end == marker.len()
+            && field[..s.outer.start].bytes().all(|b| b == b'*')
+            && field[s.outer.end..].bytes().all(|b| b == b'*')
+            && s.outer.start == field.len() - s.outer.end
+            && field[s.outer.start..s.inner.start] == *marker
+            && field[s.inner.end..s.outer.end] == *marker
+    }) {
+        let mut out = String::with_capacity(field.len() - marker.len() * 2);
+        out.push_str(&field[..span.outer.start]);
+        out.push_str(&field[span.inner.clone()]);
+        out.push_str(&field[span.outer.end..]);
+        out
+    } else {
+        format!("{marker}{field}{marker}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_marker_toggle_preserves_combined_bold_and_italic() {
+        assert_eq!(toggle_cell_marker("Total", "**"), "**Total**");
+        assert_eq!(toggle_cell_marker("**Total**", "*"), "***Total***");
+        assert_eq!(toggle_cell_marker("***Total***", "*"), "**Total**");
+        assert_eq!(toggle_cell_marker("***Total***", "**"), "*Total*");
+        assert_eq!(toggle_cell_marker("**Total**", "**"), "Total");
+        assert_eq!(toggle_cell_marker("*Total*", "*"), "Total");
+        assert_eq!(toggle_cell_marker("*Total*", "**"), "***Total***");
+        assert_eq!(
+            toggle_cell_marker("**a** and **b**", "**"),
+            "****a** and **b****"
+        );
     }
 }
