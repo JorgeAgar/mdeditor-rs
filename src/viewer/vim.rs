@@ -69,7 +69,19 @@ impl State {
         .into()
     }
 
-    fn escape(&mut self, b: &mut Buffer) {
+    pub(super) fn reset_insert(&mut self, b: &Buffer) {
+        if self.insert.is_some() {
+            self.insert = Some(b.head);
+        }
+    }
+
+    pub(super) fn escape(&mut self, b: &mut Buffer) -> bool {
+        let active = !self.pending.is_empty()
+            || self.count != 0
+            || self.command.is_some()
+            || self.visual.is_some()
+            || self.insert.is_some()
+            || self.replace;
         self.pending.clear();
         self.count = 0;
         self.command = None;
@@ -84,6 +96,7 @@ impl State {
             self.replace = false;
             b.goto(b.previous().max(b.lines[b.row(b.head)]), false);
         }
+        active
     }
 
     fn run(&mut self, b: &mut Buffer, key: &str, page: isize, reg: &mut Register) {
@@ -148,6 +161,7 @@ impl State {
             }
             "u" | "ctrl-r" => {
                 b.history(key == "ctrl-r");
+                b.goto(b.head.min(last(b, b.row(b.head))), false);
                 return;
             }
             "i" | "I" | "a" | "A" | "o" | "O" | "R" => {
@@ -358,11 +372,15 @@ impl Viewer {
             return false;
         }
         if esc {
-            if let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut()) {
-                ed.vim.escape(&mut ed.buffer);
+            let handled = self
+                .tabs
+                .active_mut()
+                .and_then(|t| t.editor.as_mut())
+                .is_some_and(|ed| ed.vim.escape(&mut ed.buffer));
+            if handled {
                 self.reveal_caret();
             }
-            return true;
+            return handled;
         }
         self.begin_typing(cx);
         let Some(ed) = self
@@ -448,6 +466,13 @@ impl Viewer {
                     _ => "right",
                 };
                 self.editor_key(arrow, Default::default(), window, cx);
+                if matches!(key.as_str(), "j" | "k")
+                    && let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut())
+                    && ed.live.as_ref().is_none_or(|l| l.cell.is_none())
+                {
+                    let b = &mut ed.buffer;
+                    b.goto(b.head.min(last(b, b.row(b.head))), false);
+                }
                 return true;
             }
             if matches!(key.as_str(), "v" | "V" | "ctrl-v" | "gv" | ".")
@@ -546,5 +571,50 @@ mod tests {
         }
         assert_eq!(edit("a\n  b\nc", ":2").1, 4);
         assert_eq!([number(1, 3), number(3, 3), number(4, 3)], [2, 4, 1]);
+    }
+
+    #[test]
+    fn normal_caret_clamps_after_undo_visual_delete_and_block_change_aligns() {
+        // #23: u / ctrl-r / V d at EOF / v $ d must clamp caret onto last char so x/~ works.
+        assert_eq!(edit("hello\nworld", "j V d x").0, "hell");
+        assert_eq!(edit("hello", "A ! esc u x").0, "hell");
+        assert_eq!(edit("hello", "$ x u x").0, "hell");
+        assert_eq!(edit("hello", "$ v h d ~").0, "heL");
+
+        // #24: Visual Block `c` across a shorter intermediate line keeps start column.
+        assert_eq!(
+            edit("foo bar\n\nbaz qux", "w ctrl-v j j w c X esc").0,
+            "foo Xar\n    X\nbaz Xux"
+        );
+
+        // #25: Single-step `u` after `O`, Visual Block `c`, Backspace, and auto-pairing.
+        assert_eq!(edit("abc", "O h i esc u").0, "abc");
+        assert_eq!(edit("abc\ndef", "ctrl-v j c Q esc u").0, "abc\ndef");
+        let mut b = Buffer::new(String::new());
+        let mut state = State::default();
+        let mut reg = Register::default();
+        state.run(&mut b, "i", 4, &mut reg);
+        for ch in ["h", "e", "l", "x"] {
+            b.type_text(ch);
+        }
+        b.edit(b.previous()..b.head, "");
+        for ch in ["l", "o"] {
+            b.type_text(ch);
+        }
+        state.escape(&mut b);
+        assert_eq!(b.text, "hello");
+        state.run(&mut b, "u", 4, &mut reg);
+        assert_eq!(b.text, "");
+
+        let mut b = Buffer::new(String::new());
+        let mut state = State::default();
+        state.run(&mut b, "i", 4, &mut reg);
+        for ch in ["(", "h", "i"] {
+            b.type_text(ch);
+        }
+        state.escape(&mut b);
+        assert_eq!(b.text, "(hi)");
+        state.run(&mut b, "u", 4, &mut reg);
+        assert_eq!(b.text, "");
     }
 }

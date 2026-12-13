@@ -13,8 +13,11 @@ fn offset(b: &Buffer, row: usize, col: usize) -> usize {
 }
 
 pub(super) fn insert_block(b: &mut Buffer, at: usize, text: &str) {
+    insert_block_at_col(b, at, column(b, at), text);
+}
+
+fn insert_block_at_col(b: &mut Buffer, at: usize, col: usize, text: &str) {
     let row = b.row(at);
-    let col = column(b, at);
     let parts: Vec<_> = text.split('\n').collect();
     let end = b.line((row + parts.len() - 1).min(b.lines.len() - 1)).end;
     let mut result = String::new();
@@ -69,15 +72,16 @@ impl State {
             return;
         }
         let dest = offset(b, row + 1, col);
-        insert_block(
+        insert_block_at_col(
             b,
             dest,
+            col,
             &vec![self.typed.as_str(); self.block_rows].join("\n"),
         );
         b.goto(at, false);
     }
 
-    pub(super) fn leave_visual(&mut self, b: &Buffer) {
+    pub(in crate::viewer) fn leave_visual(&mut self, b: &Buffer) {
         if let Some(sel) = self.visual.take() {
             self.saved = Some((sel, b.head));
         }
@@ -199,7 +203,12 @@ impl State {
                 }
             }
         }
-        b.goto(span.start, false);
+        let dest = if key == "c" {
+            span.start
+        } else {
+            span.start.min(last(b, b.row(span.start)))
+        };
+        b.goto(dest, false);
     }
 
     pub(super) fn ex(&mut self, b: &mut Buffer, cmd: &str, reg: &mut Register) -> bool {
@@ -210,7 +219,8 @@ impl State {
         }
         self.leave_visual(b);
         if let Ok(n) = cmd.parse::<usize>() {
-            b.goto(first(b, n.saturating_sub(1).min(b.lines.len() - 1)), false);
+            let target = first(b, n.saturating_sub(1).min(b.lines.len() - 1));
+            b.goto(target.min(last(b, b.row(target))), false);
             return true;
         }
         let span = b.lines[rows.start]..b.line(rows.end - 1).end;
