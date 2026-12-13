@@ -9,3 +9,15 @@ pub mod ipc;
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub mod mac;
+
+/// Return freed heap pages from allocator arenas back to the OS.
+///
+/// On Linux/glibc, short-lived startup threads (parallel shader pipeline
+/// compilation) and background diagram/math renders leave several MiB of freed
+/// memory sitting in per-thread malloc arenas unless trimmed.
+pub fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}

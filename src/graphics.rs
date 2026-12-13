@@ -18,7 +18,7 @@ use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
     rc::Rc,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use gpui::{
@@ -175,6 +175,12 @@ impl Cache {
             }
         }
         evicted
+    }
+
+    fn has_pending(&self, kind: Option<Kind>) -> bool {
+        self.slots.iter().any(|(k, slot)| {
+            matches!(slot, Slot::Pending) && kind.is_none_or(|want| k.kind == want)
+        })
     }
 }
 
@@ -462,9 +468,26 @@ fn spawn(key: Key, rcx: &RenderCx, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
-            let evicted = cx.global_mut::<Cache>().finish(key, result);
+            let (evicted, release_mermaid, trim) = {
+                let cache = cx.global_mut::<Cache>();
+                let evicted = cache.finish(key, result);
+                let release_mermaid = !cache.has_pending(Some(Kind::Mermaid));
+                let trim = !cache.has_pending(None);
+                (evicted, release_mermaid, trim)
+            };
             for image in evicted {
                 cx.drop_image(image, None);
+            }
+            let dropped_fonts = release_mermaid.then(take_mermaid_fonts).flatten();
+            if dropped_fonts.is_some() || trim {
+                cx.background_executor()
+                    .spawn(async move {
+                        drop(dropped_fonts);
+                        if trim {
+                            crate::platform::trim_heap();
+                        }
+                    })
+                    .detach();
             }
             viewer.update(cx, |_, cx| cx.notify()).ok();
         })
@@ -501,7 +524,7 @@ fn render(key: &Key, theme: &Theme, ui_font: &str) -> Result<Graphic, String> {
         }
         Kind::Mermaid => {
             let fonts = mermaid_fonts(ui_font);
-            let svg = mermaid_svg(&key.source, theme, ui_font, fonts)?;
+            let svg = mermaid_svg(&key.source, theme, ui_font, &fonts)?;
             rasterize(&svg, scale, &fonts.db)
         }
     }
@@ -533,8 +556,11 @@ fn math_svg(tex: &str, [r, g, b]: [f32; 3]) -> Result<String, String> {
     ))
 }
 
-/// Fonts for diagrams, loaded once, on first use, on a background thread.
+/// Fonts for diagrams, shared across concurrent Mermaid renders on background
+/// threads and released once no Mermaid jobs remain pending so the system font
+/// database and font byte copies don't stay resident while idle.
 struct MermaidFonts {
+    ui_font: String,
     /// System fonts for resvg, with `sans-serif` mapped to the UI font.
     db: Arc<usvg::fontdb::Database>,
     /// The UI font's regular and bold faces, so merman measures labels with
@@ -543,39 +569,64 @@ struct MermaidFonts {
     measure: Option<merman::svg::export::NativeFontContext>,
 }
 
-fn mermaid_fonts(ui_font: &str) -> &'static MermaidFonts {
-    static FONTS: OnceLock<MermaidFonts> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        use usvg::fontdb::{Database, Family, Query, Weight};
-        let mut db = Database::new();
-        db.load_system_fonts();
-        db.set_sans_serif_family(ui_font);
-        let mut faces = Vec::new();
-        for weight in [Weight::NORMAL, Weight::BOLD] {
-            let query = Query {
-                families: &[Family::Name(ui_font)],
-                weight,
-                ..Default::default()
-            };
-            if let Some(id) = db.query(&query) {
-                db.with_face_data(id, |data, _| faces.push(data.to_vec()));
-            }
+static MERMAID_FONTS: Mutex<Option<Arc<MermaidFonts>>> = Mutex::new(None);
+
+fn mermaid_fonts(ui_font: &str) -> Arc<MermaidFonts> {
+    if let Some(fonts) = MERMAID_FONTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|f| f.ui_font == ui_font)
+    {
+        return Arc::clone(fonts);
+    }
+    let built = Arc::new(build_mermaid_fonts(ui_font));
+    let mut guard = MERMAID_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.as_ref().filter(|f| f.ui_font == ui_font) {
+        return Arc::clone(existing);
+    }
+    *guard = Some(Arc::clone(&built));
+    built
+}
+
+fn take_mermaid_fonts() -> Option<Arc<MermaidFonts>> {
+    MERMAID_FONTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+fn build_mermaid_fonts(ui_font: &str) -> MermaidFonts {
+    use usvg::fontdb::{Database, Family, Query, Weight};
+    let mut db = Database::new();
+    db.load_system_fonts();
+    db.set_sans_serif_family(ui_font);
+    let mut faces = Vec::new();
+    for weight in [Weight::NORMAL, Weight::BOLD] {
+        let query = Query {
+            families: &[Family::Name(ui_font)],
+            weight,
+            ..Default::default()
+        };
+        if let Some(id) = db.query(&query) {
+            db.with_face_data(id, |data, _| faces.push(data.to_vec()));
         }
-        let measure = (!faces.is_empty())
-            .then(|| {
-                merman::svg::export::NativeFontContext::from_font_bytes(
-                    faces,
-                    Default::default(),
-                    &merman::OperationControl::new(),
-                )
-                .ok()
-            })
-            .flatten();
-        MermaidFonts {
-            db: Arc::new(db),
-            measure,
-        }
-    })
+    }
+    let measure = (!faces.is_empty())
+        .then(|| {
+            merman::svg::export::NativeFontContext::from_font_bytes(
+                faces,
+                Default::default(),
+                &merman::OperationControl::new(),
+            )
+            .ok()
+        })
+        .flatten();
+    MermaidFonts {
+        ui_font: ui_font.to_owned(),
+        db: Arc::new(db),
+        measure,
+    }
 }
 
 /// Mermaid's "base" theme, with colors from our palette.

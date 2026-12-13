@@ -155,7 +155,13 @@ impl Viewer {
         }
     }
 
-    pub(super) fn toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn toolbar(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let scale = window.scale_factor();
         div()
             .flex()
             .flex_none()
@@ -167,6 +173,7 @@ impl Viewer {
             .child(self.render_tab_bar(&theme, cx))
             .when_some(self.tabs.active(), |bar, tab| {
                 let source = tab.editing();
+                let icon = mode_icon_image(source, theme, scale, cx);
                 bar.child(
                     div()
                         .id("mode-switch")
@@ -182,7 +189,7 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.hover))
                         .tooltip(move |_, cx| cx.new(|_| ModeHint(source)).into())
-                        .child(mode_icon(source, theme))
+                        .child(mode_icon(icon))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
                 )
             })
@@ -261,41 +268,162 @@ impl Render for ModeHint {
     }
 }
 
-// Draw the destination mode at native resolution without loading an icon font.
-fn mode_icon(source: bool, theme: Theme) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let p = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
-            let mut path = gpui::PathBuilder::stroke(px(1.5));
-            if source {
-                // Preview window and magnifier.
-                path.move_to(p(7., 14.));
-                path.line_to(p(1.5, 14.));
-                path.line_to(p(1.5, 2.5));
-                path.line_to(p(16.5, 2.5));
-                path.line_to(p(16.5, 8.));
-                path.move_to(p(1.5, 5.5));
-                path.line_to(p(16.5, 5.5));
-                path.move_to(p(15., 11.5));
-                path.cubic_bezier_to(p(8.5, 11.5), p(15., 7.2), p(8.5, 7.2));
-                path.cubic_bezier_to(p(15., 11.5), p(8.5, 15.8), p(15., 15.8));
-                path.move_to(p(14., 13.8));
-                path.line_to(p(17., 16.8));
-            } else {
-                path.move_to(p(5.5, 4.5));
-                path.line_to(p(1., 9.));
-                path.line_to(p(5.5, 13.5));
-                path.move_to(p(11., 2.));
-                path.line_to(p(7., 16.));
-                path.move_to(p(12.5, 4.5));
-                path.line_to(p(17., 9.));
-                path.line_to(p(12.5, 13.5));
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ModeIconKey {
+    source: bool,
+    dark: bool,
+    scale: u32,
+}
+
+#[derive(Default)]
+struct ModeIconCache(Vec<(ModeIconKey, Arc<gpui::RenderImage>)>);
+
+impl gpui::Global for ModeIconCache {}
+
+// Rasterize the 18x18 mode icon at native resolution into a tiny cached
+// RenderImage rather than calling `window.paint_path`, which would trigger
+// full-window 4x MSAA path intermediate GPU textures (~80 MiB on HiDPI).
+fn mode_icon_image(
+    source: bool,
+    theme: Theme,
+    scale_factor: f32,
+    cx: &mut App,
+) -> Option<Arc<gpui::RenderImage>> {
+    let key = ModeIconKey {
+        source,
+        dark: theme.dark,
+        scale: (scale_factor * 100.).round() as u32,
+    };
+    if let Some((_, image)) = cx
+        .default_global::<ModeIconCache>()
+        .0
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Some(Arc::clone(image));
+    }
+    let image = rasterize_mode_icon(source, theme.fg, scale_factor)?;
+    let evicted = {
+        let cache = cx.default_global::<ModeIconCache>();
+        cache.0.push((key, Arc::clone(&image)));
+        const MAX_CACHED_ICONS: usize = 8;
+        if cache.0.len() > MAX_CACHED_ICONS {
+            Some(cache.0.remove(0).1)
+        } else {
+            None
+        }
+    };
+    if let Some(old) = evicted {
+        cx.drop_image(old, None);
+    }
+    Some(image)
+}
+
+fn rasterize_mode_icon(
+    source: bool,
+    fg: gpui::Hsla,
+    scale_factor: f32,
+) -> Option<Arc<gpui::RenderImage>> {
+    use resvg::tiny_skia::{
+        Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+    };
+    let scale = scale_factor.max(1.);
+    let side = (18. * scale).ceil() as u32;
+    let mut pixmap = Pixmap::new(side, side)?;
+    let mut pb = PathBuilder::new();
+    if source {
+        // Preview window and magnifier.
+        pb.move_to(7., 14.);
+        pb.line_to(1.5, 14.);
+        pb.line_to(1.5, 2.5);
+        pb.line_to(16.5, 2.5);
+        pb.line_to(16.5, 8.);
+        pb.move_to(1.5, 5.5);
+        pb.line_to(16.5, 5.5);
+        pb.move_to(15., 11.5);
+        pb.cubic_to(15., 7.2, 8.5, 7.2, 8.5, 11.5);
+        pb.cubic_to(8.5, 15.8, 15., 15.8, 15., 11.5);
+        pb.move_to(14., 13.8);
+        pb.line_to(17., 16.8);
+    } else {
+        pb.move_to(5.5, 4.5);
+        pb.line_to(1., 9.);
+        pb.line_to(5.5, 13.5);
+        pb.move_to(11., 2.);
+        pb.line_to(7., 16.);
+        pb.move_to(12.5, 4.5);
+        pb.line_to(17., 9.);
+        pb.line_to(12.5, 13.5);
+    }
+    let path = pb.finish()?;
+    let c = gpui::Rgba::from(fg);
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    paint.set_color(Color::from_rgba(c.r, c.g, c.b, c.a)?);
+    let stroke = Stroke {
+        width: 1.5,
+        line_cap: LineCap::Butt,
+        line_join: LineJoin::Miter,
+        ..Default::default()
+    };
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        Transform::from_scale(scale, scale),
+        None,
+    );
+    // tiny-skia produces premultiplied RGBA; GPUI expects straight BGRA.
+    let mut data = pixmap.take();
+    for px in data.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for ch in &mut px[..3] {
+                *ch = ((*ch as u32 * 255 + a / 2) / a).min(255) as u8;
             }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, theme.fg);
+        }
+    }
+    let buffer = image::RgbaImage::from_raw(side, side, data)?;
+    Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+        buffer,
+    )])))
+}
+
+fn mode_icon(icon: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {
+    div().size(px(18.)).when_some(icon, |d, img_data| {
+        d.child(gpui::img(gpui::ImageSource::Render(img_data)).size(px(18.)))
+    })
+}
+
+#[cfg(test)]
+mod mode_icon_tests {
+    use super::*;
+
+    #[test]
+    fn mode_icons_rasterize_non_empty_pixels_for_both_modes_and_scales() {
+        let fg = Theme::dark().fg;
+        for source in [false, true] {
+            for scale in [1.0, 2.0] {
+                let image = rasterize_mode_icon(source, fg, scale).expect("icon rasterizes");
+                let expected_side = (18. * scale) as u32;
+                let size = image.size(0);
+                assert_eq!(size.width.0 as u32, expected_side);
+                assert_eq!(size.height.0 as u32, expected_side);
+                let bytes = image.as_bytes(0).expect("icon has pixels");
+                let opaque = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|px| px[3] > 0)
+                    .count();
+                assert!(
+                    opaque > 20,
+                    "expected visible strokes for source={source} scale={scale}, got {opaque} px"
+                );
             }
-        },
-    )
-    .size(px(18.))
+        }
+    }
 }

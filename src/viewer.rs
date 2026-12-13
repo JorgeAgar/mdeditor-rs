@@ -835,6 +835,9 @@ impl Viewer {
             return;
         }
         if self.tabs.close(ix).is_some() {
+            cx.background_executor()
+                .spawn(async { crate::platform::trim_heap() })
+                .detach();
             cx.notify();
         }
     }
@@ -1428,15 +1431,22 @@ impl Render for Viewer {
 
         if !self.traced_startup {
             self.traced_startup = true;
-            if std::env::var_os("MDVIEW_TRACE_STARTUP").is_some() {
-                let start = *crate::START.get().unwrap();
-                window.on_next_frame(move |_, cx| {
+            let trace = std::env::var_os("MDVIEW_TRACE_STARTUP");
+            window.on_next_frame(move |_, cx| {
+                if let Some(ref mode) = trace {
+                    let start = *crate::START.get().unwrap();
                     eprintln!("first frame: {:?}", start.elapsed());
-                    if std::env::var_os("MDVIEW_TRACE_STARTUP").is_some_and(|v| v == "quit") {
+                    if mode == "quit" {
                         cx.quit();
+                        return;
                     }
-                });
-            }
+                }
+                // Reclaim transient startup heap/arena pages (such as parallel
+                // shader pipeline compilation) after the first frame is drawn.
+                cx.background_executor()
+                    .spawn(async { crate::platform::trim_heap() })
+                    .detach();
+            });
         }
 
         let title: SharedString = match self.tabs.active() {
@@ -1703,7 +1713,7 @@ impl Render for Viewer {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.open_paths(paths.paths().to_vec(), cx);
             }))
-            .child(self.toolbar(theme, cx))
+            .child(self.toolbar(theme, window, cx))
             .when(notice, |d| d.child(self.notice(cx)))
             .child(
                 div()

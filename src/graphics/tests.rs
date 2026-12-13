@@ -1735,3 +1735,51 @@ fn cache_ready_makes_the_image_the_most_recently_used() {
     cache.ready(&k("a"));
     assert!(used(&cache, "a") > used(&cache, "b"), "strictly newer");
 }
+
+#[test]
+fn cache_tracks_pending_entries_by_kind() {
+    let mut cache = Cache::default();
+    assert!(!cache.has_pending(None));
+    assert!(!cache.has_pending(Some(Kind::Math)));
+    assert!(!cache.has_pending(Some(Kind::Mermaid)));
+
+    let math_key = Key {
+        kind: Kind::Math,
+        source: "x".into(),
+        dark: true,
+        scale: 100,
+    };
+    let mermaid_key = Key {
+        kind: Kind::Mermaid,
+        source: "flowchart LR\nA-->B".into(),
+        dark: true,
+        scale: 100,
+    };
+
+    assert!(matches!(cache.lookup(&math_key), Lookup::Missing));
+    assert!(cache.has_pending(None));
+    assert!(cache.has_pending(Some(Kind::Math)));
+    assert!(!cache.has_pending(Some(Kind::Mermaid)));
+
+    assert!(matches!(cache.lookup(&mermaid_key), Lookup::Missing));
+    assert!(cache.has_pending(Some(Kind::Mermaid)));
+
+    cache.finish(mermaid_key, Ok(graphic(1, 1)));
+    assert!(!cache.has_pending(Some(Kind::Mermaid)));
+    assert!(cache.has_pending(Some(Kind::Math)));
+    assert!(cache.has_pending(None));
+
+    cache.finish(math_key, Ok(graphic(1, 1)));
+    assert!(!cache.has_pending(Some(Kind::Math)));
+    assert!(!cache.has_pending(None));
+}
+
+#[test]
+fn mermaid_fonts_are_shared_while_cached_and_releasable() {
+    let _ = take_mermaid_fonts();
+    let first = mermaid_fonts("Sans");
+    let second = mermaid_fonts("Sans");
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(take_mermaid_fonts().is_some());
+    assert!(take_mermaid_fonts().is_none());
+}
