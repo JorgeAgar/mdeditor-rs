@@ -116,6 +116,46 @@ fn bindings() -> Vec<(&'static str, KeyBinding)> {
             "Settings",
             KeyBinding::new("cmd-,", Settings, Some("!Settings")),
         ),
+        (
+            "Switch to tab 1",
+            KeyBinding::new("ctrl-1", SelectTab(0), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 2",
+            KeyBinding::new("ctrl-2", SelectTab(1), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 3",
+            KeyBinding::new("ctrl-3", SelectTab(2), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 4",
+            KeyBinding::new("ctrl-4", SelectTab(3), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 5",
+            KeyBinding::new("ctrl-5", SelectTab(4), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 6",
+            KeyBinding::new("ctrl-6", SelectTab(5), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 7",
+            KeyBinding::new("ctrl-7", SelectTab(6), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 8",
+            KeyBinding::new("ctrl-8", SelectTab(7), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 9",
+            KeyBinding::new("ctrl-9", SelectTab(8), Some("!Settings")),
+        ),
+        (
+            "Switch to tab 10",
+            KeyBinding::new("ctrl-0", SelectTab(9), Some("!Settings")),
+        ),
     ]
 }
 
@@ -214,11 +254,18 @@ impl Preferences {
                     continue;
                 }
                 let id = b.keystrokes()[0].unparse();
-                let key = keys
+                let mut key = keys
                     .get(&id)
                     .and_then(|k| k.as_str())
                     .filter(|k| allowed(k))
                     .unwrap_or(&id);
+                // Older settings may already use a digit. Give the new tab
+                // action the shortcut freed by that remapping.
+                if key == id && b.action().as_any().is::<SelectTab>() {
+                    while let Some((original, _)) = p.keys.iter().find(|(_, v)| *v == key) {
+                        key = original;
+                    }
+                }
                 if !seen.insert(key.to_owned()) {
                     p.keys.clear();
                     break;
@@ -644,6 +691,21 @@ mod tests {
         }
         assert_eq!(display_key("ctrl--"), "Ctrl+-");
         assert_eq!(display_key("ctrl-shift-tab"), "Ctrl+Shift+Tab");
+    }
+
+    #[test]
+    fn numbered_tabs_preserve_existing_digit_bindings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"keybinds":{"ctrl-e":"ctrl-2","ctrl-n":"ctrl-e","ctrl-s":"f7"}}"#,
+        )
+        .unwrap();
+        let prefs = Preferences::read(Some(path));
+        assert_eq!(prefs.stroke("ctrl-e"), "ctrl-2");
+        assert_eq!(prefs.stroke("ctrl-2"), "ctrl-n");
+        assert_eq!(prefs.stroke("ctrl-s"), "f7");
     }
 
     #[test]

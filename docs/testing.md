@@ -58,7 +58,7 @@ flowchart TD
 | Spec examples | `crates/mdview-core/tests/spec.rs`, `data/` | The same invariants on all CommonMark 0.31.2 and GFM examples, plus block counts against the spec's HTML |
 | Pure app logic | `src/tabs.rs`, `src/links.rs`, `src/cli.rs`, `src/rows.rs`, `src/scroll.rs` | Tab dedupe and active tab after closing; link routing and percent decoding; argument parsing and the socket message format; row splitting, code chunking and highlight slicing; wheel glides, flings, the room to unmeasured rows and scrollbar geometry |
 | Image HTTP | `src/http.rs`, `src/viewer/app_tests.rs` | Loopback downloads, redirects, HTTP errors, and the viewer requesting URL images |
-| Settings | `src/viewer/settings.rs`, `src/viewer/app_tests.rs` | Preferences, theme previews, shortcut recording and Vim key routing in both views |
+| Settings | `src/viewer/settings.rs`, `src/viewer/app_tests.rs` | Preferences, theme previews, shortcut recording, numbered tabs with and without Vim, and Vim key routing in both views |
 | Vim | `src/viewer/vim.rs`, `src/viewer/vim/motion.rs` | Grapheme movement, line numbers, operators, repeat, visual ranges and commands |
 | Theme | `src/theme.rs` | Contrast of every color on its background in both themes (see [Theme contrast](#theme-contrast)) |
 | Graphics | `src/graphics/tests.rs`, `tests/golden/math/` | Display math against golden images; Mermaid diagrams render, aren't blank and stay under the size limit; bad input gives an error, not a panic |

@@ -105,6 +105,8 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 | `Ctrl+O`                             | Open files (native file picker)           |
 | `Ctrl+W`                             | Close tab (closes the window if empty)    |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab`        | Next / previous tab                       |
+| `Ctrl+1 Ctrl+2 Ctrl+3 Ctrl+4 Ctrl+5` | Switch to tabs 1–5 by position |
+| `Ctrl+6 Ctrl+7 Ctrl+8 Ctrl+9 Ctrl+0` | Switch to tabs 6–10 by position |
 | `Ctrl+PgDn` / `Ctrl+PgUp`            | Next / previous tab                       |
 | `Ctrl+R` / `F5`                      | Reload                                    |
 | `Ctrl+Q`                             | Quit                                      |
@@ -124,6 +126,10 @@ Preview System, Light or Dark, then choose **Save** to keep changes across
 launches. **Cancel** restores the previous theme. Click a keybind and press
 a new shortcut to reassign it. Esc cancels recording and **Reset all** restores
 the default keybinds. Editing and selection shortcuts stay fixed.
+
+Each numbered tab shortcut can be changed separately under **Keybinds**.
+Positions count from the left, with Ctrl+0 selecting the tenth tab. Missing
+positions do nothing. The shortcuts work with Vim mode on or off.
 
 ### Vim mode
 

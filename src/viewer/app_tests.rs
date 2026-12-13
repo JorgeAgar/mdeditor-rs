@@ -5294,3 +5294,57 @@ fn vim_operators_visual_and_command_input() {
     cx.simulate_keystrokes("0 2 j r t 2 k x");
     assert_eq!(text(cx), "ew\né!o\nt\nz");
 }
+
+#[test]
+fn numbered_tabs_follow_positions_and_ignore_missing_tabs() {
+    let (v, cx) = open_docs(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]);
+    v.update(cx, |v, cx| v.prefs.clone().install(cx));
+    for (key, name) in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+        .into_iter()
+        .enumerate()
+    {
+        cx.simulate_keystrokes(&format!("ctrl-{}", (key + 1) % 10));
+        assert_eq!(active(&v, cx).as_deref(), Some(name));
+    }
+    cx.simulate_keystrokes("ctrl-1 ctrl-w ctrl-2 ctrl-0");
+    assert_eq!(active(&v, cx).as_deref(), Some("c"));
+    assert!(with_tab(&v, cx, |t| t.editor.is_none()));
+}
+
+#[test]
+fn numbered_tabs_can_be_rebound_and_keep_vim_insert_per_tab() {
+    let dir = TempDir::new("tab-keys");
+    let path = dir.join("settings.json");
+    let (v, cx) = open(vec![]);
+    v.update(cx, |v, cx| {
+        v.prefs = Preferences::read(Some(path.clone()));
+        v.prefs.clone().install(cx);
+    });
+    cx.simulate_keystrokes("ctrl-n ctrl-n ctrl-1 ctrl-e ctrl-,");
+    settings_click(cx, "vim");
+    let center = cx.debug_bounds("settings-panel").unwrap().center();
+    let key = cx.debug_bounds("bind-ctrl-1").unwrap().center();
+    cx.simulate_event(ScrollWheelEvent {
+        position: center,
+        delta: ScrollDelta::Pixels(point(px(0.), center.y - key.y)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    settings_click(cx, "bind-ctrl-1");
+    cx.simulate_keystrokes("alt-1");
+    settings_click(cx, "save-settings");
+    cx.update(|_, cx| Preferences::read(Some(path)).install(cx));
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("first");
+    cx.simulate_keystrokes("ctrl-2");
+    assert_eq!(cx.update(|_, cx| v.read(cx).tabs.active_index()), 1);
+    cx.simulate_keystrokes("ctrl-1");
+    assert_eq!(cx.update(|_, cx| v.read(cx).tabs.active_index()), 1);
+    assert!(cx.update(|_, cx| v.read(cx).vim_normal()));
+    cx.simulate_keystrokes("alt-1");
+    cx.simulate_input("!");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "first!"
+    );
+}

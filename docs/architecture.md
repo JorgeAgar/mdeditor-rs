@@ -90,7 +90,7 @@ flowchart TD
     editor --> buffer["Buffer: source, line starts, undo and redo"]
     buffer -->|Preview when changed| markdown
     buffer -->|Save| disk["Temporary file and atomic replacement"]
-    viewer --> tabs
+    viewer -->|SelectTab by position| tabs
     main --> gpui
     viewer --> markdown
     viewer --> rows
@@ -299,6 +299,9 @@ windows. Missing or invalid JSON falls back to defaults. The settings panel
 previews a draft palette and isolates key recording with a GPUI key context.
 Save replaces the JSON file atomically before applying the draft. Keybind
 overrides map each default stroke to a replacement, so aliases remain independent.
+Ctrl+1 through Ctrl+9 and Ctrl+0 dispatch SelectTab with indices 0–9 in both
+views, independently of Vim. Tabs ignores missing positions. When an existing
+binding uses a digit, the new tab action inherits the freed shortcut.
 
 The optional Vim handler runs before editor keys. Each lazy Editor owns its
 mode, pending keys, repeat command and visual endpoints. The Viewer shares a

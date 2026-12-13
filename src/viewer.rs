@@ -68,6 +68,10 @@ actions!(
     ]
 );
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = mdeditor, no_json)]
+struct SelectTab(usize);
+
 pub type Loaded = (PathBuf, Result<(Document, Option<SystemTime>), String>);
 
 /// Read + parse a file. Safe to call from any thread.
@@ -1739,6 +1743,10 @@ impl Render for Viewer {
                 } else {
                     this.close_tab(this.tabs.active_index(), cx);
                 }
+            }))
+            .on_action(cx.listener(|this, action: &SelectTab, _, cx| {
+                this.tabs.activate(action.0);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
                 if !this.tabs.is_empty() {
