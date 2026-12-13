@@ -235,11 +235,7 @@ impl Viewer {
 
     pub(super) fn notice(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.tabs.active().unwrap();
-        let id = tab.id;
-        let theme_text = tab
-            .warning
-            .clone()
-            .unwrap_or_else(|| "Unsaved changes. Save or discard before closing.".into());
+        let theme_text = tab.warning.clone().unwrap_or_default();
         div()
             .flex()
             .items_center()
@@ -248,32 +244,169 @@ impl Viewer {
             .gap_3()
             .text_sm()
             .child(div().flex_1().child(theme_text))
-            .when(tab.confirm_close, |d| {
-                d.child(
-                    div()
-                        .id("discard")
-                        .cursor_pointer()
-                        .child("Discard")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(ix) = this.tabs.position(|t| t.id == id) {
-                                this.tabs.close(ix);
-                                cx.notify();
-                            }
-                        })),
-                )
-            })
             .child(
                 div()
-                    .id("cancel-close")
+                    .id("dismiss-warning")
                     .cursor_pointer()
-                    .child("Cancel")
+                    .child("Dismiss")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(t) = this.tabs.active_mut() {
-                            t.confirm_close = false;
                             t.warning = None;
                             cx.notify();
                         }
                     })),
+            )
+    }
+
+    pub(super) fn confirm_close_dialog(
+        &self,
+        tab: &Tab,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = tab.id;
+        let title = tab.title.clone();
+        let warning = tab.warning.clone();
+        div()
+            .id("confirm-close-backdrop")
+            .absolute()
+            .inset_0()
+            .size_full()
+            .occlude()
+            .bg(gpui::rgba(0x10152070))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_3()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(t) = this.tabs.active_mut() {
+                        t.confirm_close = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .id("confirm-close-dialog")
+                    .debug_selector(|| "confirm-close-dialog".into())
+                    .flex()
+                    .flex_col()
+                    .w(px(400.))
+                    .max_w_full()
+                    .rounded_xl()
+                    .shadow_lg()
+                    .bg(theme.bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(14.))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .px_5()
+                            .pt_4()
+                            .pb_2()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Unsaved changes"),
+                    )
+                    .child(
+                        div()
+                            .px_5()
+                            .pb_4()
+                            .text_color(theme.muted)
+                            .child(format!("Save changes to \"{title}\" before closing?")),
+                    )
+                    .when_some(warning, |d, msg| {
+                        d.child(
+                            div()
+                                .px_5()
+                                .pb_3()
+                                .text_sm()
+                                .text_color(theme.caution)
+                                .child(msg),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .py_3()
+                            .px_5()
+                            .child(
+                                div()
+                                    .id("cancel-close")
+                                    .debug_selector(|| "cancel-close".into())
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(theme.code_bg)
+                                    .text_color(theme.fg)
+                                    .hover(move |s| s.bg(theme.hover))
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(t) = this.tabs.active_mut() {
+                                            t.confirm_close = false;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("discard")
+                                    .debug_selector(|| "discard".into())
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(theme.caution.opacity(0.16))
+                                    .text_color(theme.caution)
+                                    .hover(move |s| s.bg(theme.caution.opacity(0.26)))
+                                    .child("Discard")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(ix) = this.tabs.position(|t| t.id == id) {
+                                            this.tabs.close(ix);
+                                            cx.background_executor()
+                                                .spawn(async { crate::platform::trim_heap() })
+                                                .detach();
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("save-close")
+                                    .debug_selector(|| "save-close".into())
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(theme.selection)
+                                    .text_color(theme.link)
+                                    .hover(move |s| s.bg(theme.hover))
+                                    .child("Save")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.save(false, cx);
+                                        if let Some(ix) =
+                                            this.tabs.position(|t| t.id == id && !t.dirty())
+                                        {
+                                            this.tabs.close(ix);
+                                            cx.background_executor()
+                                                .spawn(async { crate::platform::trim_heap() })
+                                                .detach();
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    ),
             )
     }
 }

@@ -354,6 +354,15 @@ impl Viewer {
             self.settings_key(&e.keystroke, cx);
             return;
         }
+        if self.tabs.active().is_some_and(|t| t.confirm_close) {
+            window.prevent_default();
+            cx.stop_propagation();
+            if e.keystroke.key == "escape" {
+                self.tabs.active_mut().unwrap().confirm_close = false;
+                cx.notify();
+            }
+            return;
+        }
         if e.keystroke.key == "escape" && self.menu.take().is_some() {
             cx.notify();
             cx.stop_propagation();

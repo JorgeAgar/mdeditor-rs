@@ -1546,10 +1546,7 @@ impl Render for Viewer {
                 });
             }
         }
-        let notice = self
-            .tabs
-            .active()
-            .is_some_and(|t| t.warning.is_some() || t.confirm_close);
+        let notice = self.tabs.active().is_some_and(|t| t.warning.is_some());
         let viewport = if notice {
             self.tabs
                 .active()
@@ -1901,6 +1898,12 @@ impl Render for Viewer {
                         d.child(self.track_selection(cx))
                     })
                     .when_some(self.menu, |d, at| d.child(self.render_menu(at, &theme, cx))),
+            )
+            .when_some(
+                self.tabs
+                    .active()
+                    .filter(|t| t.confirm_close && self.panel.is_none()),
+                |d, tab| d.child(self.confirm_close_dialog(tab, theme, cx)),
             )
             .when_some(self.panel.as_ref(), |d, p| {
                 d.child(self.settings_panel(p, theme, cx))

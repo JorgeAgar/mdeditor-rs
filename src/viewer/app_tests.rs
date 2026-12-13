@@ -5513,3 +5513,49 @@ fn code_block_copy_button_copies_full_code_and_resets_feedback_after_one_second(
         Some(long_code.trim_end_matches('\n'))
     );
 }
+
+#[test]
+fn confirm_close_shows_centered_floating_dialog_for_unsaved_changes() {
+    let dir = TempDir::new("confirm-close-dialog");
+    let a = dir.join("a.md");
+    let b = dir.join("b.md");
+    std::fs::write(&a, "one").unwrap();
+    std::fs::write(&b, "two").unwrap();
+    let (v, cx) = open(vec![load(a.clone()), load(b.clone())]);
+
+    // Dirty active tab (b.md) and request close -> floating centered dialog appears.
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_input("!");
+    cx.dispatch_action(CloseTab);
+    let dialog = cx
+        .debug_bounds("confirm-close-dialog")
+        .expect("confirm close dialog is shown");
+    let vp = cx.update(|window, _| window.viewport_size());
+    assert!(
+        (f32::from(dialog.center().y) - f32::from(vp.height) / 2.).abs() < 40.,
+        "dialog should be vertically centered: dialog={dialog:?} vp={vp:?}"
+    );
+
+    // Escape dismisses the dialog without closing the tab.
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("confirm-close-dialog").is_none());
+    assert_eq!(cx.update(|_, cx| v.read(cx).tabs.len()), 2);
+
+    // Reopen and click Save -> saves changes to b.md and closes the tab.
+    cx.dispatch_action(CloseTab);
+    let save = cx.debug_bounds("save-close").expect("Save button visible");
+    cx.simulate_click(save.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| v.read(cx).tabs.len()), 1);
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "!two");
+
+    // Dirty remaining tab (a.md), request close, and click Discard -> closes without saving.
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_input("?");
+    cx.dispatch_action(CloseTab);
+    let discard = cx.debug_bounds("discard").expect("Discard button visible");
+    cx.simulate_click(discard.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| v.read(cx).tabs.len()), 0);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
+}
