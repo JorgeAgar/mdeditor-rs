@@ -877,6 +877,11 @@ impl Viewer {
             .list
             .bounds_for_item(ix)
             .is_some_and(|bounds| e.position.y >= bounds.bottom());
+        let gutter = if self.vim_enabled() && tab.editor.is_some() {
+            32.
+        } else {
+            0.
+        };
         let tab = self.tabs.active_mut().unwrap();
         if !tab.ensure_editor() {
             cx.notify();
@@ -901,6 +906,7 @@ impl Viewer {
                 bounds,
                 e.position.x,
                 render::table_width(&tab.doc.blocks[tab.rows[ix].block()]),
+                gutter,
             );
             let mut target = cell;
             target.col = col;
@@ -975,10 +981,11 @@ impl Viewer {
         if !e.dragging() || self.thumb_drag.is_some() {
             return;
         }
+        let vim = self.vim_enabled();
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
-        if tab.drag_grid(e.position) {
+        if tab.drag_grid(e.position, vim) {
             cx.notify();
             return;
         }

@@ -83,7 +83,7 @@ impl Editor {
         }
     }
 
-    fn line_height(&self) -> f32 {
+    pub(super) fn line_height(&self) -> f32 {
         HEIGHT * self.zoom
     }
 
@@ -545,7 +545,8 @@ impl Viewer {
                     .map_or(at, |l| l.skip_fence(b, at, vertical));
                 b.goto(target, m.shift);
             };
-            let page = (f32::from(window.viewport_size().height) / line_height) as isize - 2;
+            let page =
+                ((f32::from(window.viewport_size().height) / line_height) as isize - 2).max(1);
             match key {
                 "left" if !m.shift && !sel.is_empty() => b.goto(sel.start, false),
                 "right" if !m.shift && !sel.is_empty() => b.goto(sel.end, false),

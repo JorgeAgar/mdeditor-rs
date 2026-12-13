@@ -17,12 +17,11 @@ pub(super) struct Cell {
     pub col: usize,
 }
 
-pub(super) fn horizontal(bounds: Bounds<Pixels>, max_width: f32) -> (f32, f32) {
-    let width = (f32::from(bounds.size.width).min(render::CONTENT_MAX_WIDTH) - 64.).max(1.);
-    (
-        f32::from(bounds.center().x) - width / 2.,
-        width.min(max_width),
-    )
+pub(super) fn horizontal(bounds: Bounds<Pixels>, max_width: f32, gutter: f32) -> (f32, f32) {
+    let left_edge = f32::from(bounds.origin.x) + gutter;
+    let avail = (f32::from(bounds.size.width) - gutter).max(1.);
+    let width = (avail.min(render::CONTENT_MAX_WIDTH) - 64.).max(1.);
+    (left_edge + (avail - width) / 2., width.min(max_width))
 }
 
 impl Tab {
@@ -91,8 +90,8 @@ impl Cell {
         ranges.get(self.col).cloned().unwrap_or(at..at)
     }
 
-    pub fn column(self, bounds: Bounds<Pixels>, x: Pixels, max_width: f32) -> usize {
-        let (left, width) = horizontal(bounds, max_width);
+    pub fn column(self, bounds: Bounds<Pixels>, x: Pixels, max_width: f32, gutter: f32) -> usize {
+        let (left, width) = horizontal(bounds, max_width, gutter);
         (((f32::from(x) - left) / width * self.cols as f32) as usize).min(self.cols - 1)
     }
 

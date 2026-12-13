@@ -407,7 +407,7 @@ pub(super) struct Panel {
     draft: Preferences,
     commands: Vec<(&'static str, String)>,
     recording: Option<String>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl Viewer {
@@ -471,6 +471,8 @@ impl Viewer {
             if !allowed(&key) {
                 p.error =
                     Some("Use a modifier or function key. Editing shortcuts are reserved.".into());
+            } else if p.draft.vim && key == "ctrl-r" {
+                p.error = Some("Ctrl+R is reserved for Vim redo while Vim mode is enabled.".into());
             } else if let Some((label, _)) = p
                 .commands
                 .iter()
@@ -492,6 +494,11 @@ impl Viewer {
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let p = self.panel.as_mut().unwrap();
+        if p.draft.vim && p.draft.keys.values().any(|k| k == "ctrl-r") {
+            p.error = Some("Ctrl+R is reserved for Vim redo while Vim mode is enabled.".into());
+            cx.notify();
+            return;
+        }
         if let Err(e) = p.draft.save() {
             p.error = Some(format!("Could not save settings. {e}"));
         } else {

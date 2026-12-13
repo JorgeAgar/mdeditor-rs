@@ -483,7 +483,12 @@ impl Viewer {
                 self.toggle(cx);
             }
         }
-        let page = ((f32::from(window.viewport_size().height) / 24.) as isize - 2).max(2);
+        let line_height = self
+            .tabs
+            .active()
+            .and_then(|t| t.editor.as_ref())
+            .map_or(24. * self.zoom_factor(), |ed| ed.line_height());
+        let page = ((f32::from(window.viewport_size().height) / line_height) as isize - 2).max(2);
         let ed = self.tabs.active_mut().unwrap().editor.as_mut().unwrap();
         let yank = matches!(key.as_str(), "yy" | "Y" | "yw" | "y$")
             || key == "y" && ed.vim.visual.is_some();
@@ -562,6 +567,7 @@ mod tests {
             ("abc\ndef", "ctrl-v j c Q esc", "Qbc\nQef"),
             ("abc\ndef", "ctrl-v j y P", "aabc\nddef"),
             ("z\na\nb", "V j :sort", "a\nz\nb"),
+            ("c\na\nb", ":sort", "a\nb\nc"),
             ("foo\nfoo", "V j :s/o/x/g", "fxx\nfxx"),
             ("abc\ndef", "V d", "def"),
             ("ÁBC", "v $ u", "ábc"),
