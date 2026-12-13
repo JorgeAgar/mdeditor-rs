@@ -6072,3 +6072,127 @@ fn table_cell_word_shortcuts_inline_br_escaping_and_ime_stay_intact() {
         });
     });
 }
+
+#[test]
+fn empty_code_block_double_and_triple_click_and_after_fence_delete_preserve_closing_fence() {
+    let dir = TempDir::new("empty-fence");
+    let path = dir.join("code.md");
+    std::fs::write(&path, "```\n```\n\nImportant text below.").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // Click inside empty code block, then double-click and triple-click it.
+    let bounds = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap());
+    let click = point(bounds.center().x, bounds.center().y);
+    cx.simulate_click(click, Default::default());
+    cx.simulate_mouse_down(click, MouseButton::Left, Default::default());
+    cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: click,
+        modifiers: Default::default(),
+        click_count: 3,
+        first_mouse: false,
+    });
+    cx.simulate_input("x");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "```\nx\n```\n\nImportant text below."
+    );
+
+    // On a file ending with a code fence, pressing Delete on AfterFence must not jump back into code.
+    let eof_path = dir.join("eof.md");
+    std::fs::write(&eof_path, "```\nhi\n```").unwrap();
+    let (v, cx) = open(vec![load(eof_path)]);
+    let row0 = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap());
+    let below = point(row0.center().x, row0.bottom() + px(40.));
+    cx.simulate_click(below, Default::default());
+    let before = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        before
+    );
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().trailing));
+}
+
+#[test]
+fn display_math_blocks_record_distinct_starts_for_live_editing() {
+    let dir = TempDir::new("math-starts");
+    let path = dir.join("math.md");
+    let src = "Before math\n$$\nx^2 + y^2 = z^2\n$$\nAfter math";
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let doc = crate::markdown::parse_editor(src);
+    assert_eq!(doc.blocks.len(), 3);
+    assert_eq!(doc.starts[0], 0);
+    assert_eq!(doc.starts[1], src.find("$$").unwrap());
+    assert_eq!(doc.starts[2], src.find("After math").unwrap());
+
+    // Clicking the math block (row 1) must edit the `$$...$$` formula, not `Before math`.
+    let math_bounds = with_tab(&v, cx, |t| t.list.bounds_for_item(1).unwrap());
+    cx.simulate_click(math_bounds.center(), Default::default());
+    let live_text = with_tab(&v, cx, |t| {
+        let ed = t.editor.as_ref().unwrap();
+        let r = ed.live.as_ref().unwrap().range.clone();
+        ed.buffer.text[r].to_owned()
+    });
+    assert_eq!(live_text, "$$\nx^2 + y^2 = z^2\n$$");
+
+    // Clicking `After math` (row 2) must edit only `After math`.
+    let after = text_point(&v, cx, &[2], 2);
+    cx.simulate_click(after, Default::default());
+    let live_text = with_tab(&v, cx, |t| {
+        let ed = t.editor.as_ref().unwrap();
+        let r = ed.live.as_ref().unwrap().range.clone();
+        ed.buffer.text[r].to_owned()
+    });
+    assert_eq!(live_text, "After math");
+}
+
+#[test]
+fn multi_block_live_selection_highlights_quotes_and_drags_across_tables() {
+    let dir = TempDir::new("live-multi-sel");
+    let path = dir.join("sel.md");
+    std::fs::write(
+        &path,
+        "Para above\n\n> Quoted text here\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nPara below",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // 1. Shift-selecting upward from single-block quote into `Para above` must highlight `[1, 0]`.
+    let q0 = text_point(&v, cx, &[1, 0], 6);
+    cx.simulate_click(q0, Default::default());
+    cx.simulate_keystrokes("shift-up shift-up");
+    let quote_range = with_tab(&v, cx, |t| {
+        t.selection
+            .as_ref()
+            .and_then(|s| s.range_in(&selection::Key(vec![1, 0]), 0..16))
+    });
+    assert_eq!(
+        quote_range,
+        Some(0..6),
+        "single-block quote must receive exact selection highlight in rendered_selection"
+    );
+
+    // 2. Dragging from `Para above` across the table into `Para below` must not hijack into table grid.
+    cx.simulate_keystrokes("escape");
+    let start = text_point(&v, cx, &[0], 2);
+    let mid = text_point(&v, cx, &[2, 0, 0], 0);
+    let end = text_point(&v, cx, &[3], 4);
+    cx.simulate_click(start, Default::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(mid, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    with_tab(&v, cx, |t| {
+        assert!(
+            t.live().and_then(|l| l.grid).is_none(),
+            "dragging from prose across a table must not switch to table grid mode"
+        );
+        let ed = t.editor.as_ref().unwrap();
+        let sel = ed.buffer.selection();
+        assert!(ed.buffer.text[sel].contains("Para below".get(..4).unwrap()));
+        assert!(ed.buffer.text[ed.buffer.selection()].contains("Quoted"));
+    });
+}

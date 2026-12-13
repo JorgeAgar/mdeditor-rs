@@ -164,11 +164,23 @@ impl Editor {
     pub(super) fn select_at(&mut self, at: usize, e: &MouseDownEvent) {
         let b = &mut self.buffer;
         if e.click_count >= 2 {
-            let line = self
-                .live
-                .as_ref()
-                .filter(|l| l.cell.is_some())
-                .map_or_else(|| b.line(b.row(at)), |l| l.range.clone());
+            if b.virtual_line.is_some() {
+                b.goto(at, false);
+                return;
+            }
+            let line = if let Some(l) = self.live.as_ref().filter(|l| l.cell.is_some()) {
+                l.range.clone()
+            } else {
+                let mut line = b.line(b.row(at));
+                if let Some(l) = self
+                    .live
+                    .as_ref()
+                    .filter(|l| l.code.is_some() || l.trailing)
+                {
+                    line = line.start.max(l.range.start)..line.end.min(l.range.end);
+                }
+                line
+            };
             let range = if e.click_count == 2 {
                 if self.live.as_ref().is_some_and(|l| l.cell.is_some()) {
                     let raw = &b.text[line.clone()];
@@ -549,15 +561,21 @@ impl Viewer {
                 "pageup" => b.goto(b.vertical(-page), m.shift),
                 "pagedown" => b.goto(b.vertical(page), m.shift),
                 "home" => {
-                    let line = b.line(b.row(b.head));
-                    let raw = &b.text[line.clone()];
-                    let quote = commands::quote_prefix(raw).len();
-                    let first = if code.is_some() {
-                        line.start
+                    if b.virtual_line.is_some() {
+                        b.goto(b.head, false);
                     } else {
-                        line.start + quote + commands::prefix(&raw[quote..]).map_or(0, |p| p.len)
-                    };
-                    b.goto(if b.head == first { line.start } else { first }, m.shift);
+                        let line = b.line(b.row(b.head));
+                        let raw = &b.text[line.clone()];
+                        let quote = commands::quote_prefix(raw).len();
+                        let first = if code.is_some() {
+                            line.start
+                        } else {
+                            line.start
+                                + quote
+                                + commands::prefix(&raw[quote..]).map_or(0, |p| p.len)
+                        };
+                        b.goto(if b.head == first { line.start } else { first }, m.shift);
+                    }
                 }
                 "end" => b.goto(b.line(b.row(b.head)).end, m.shift),
                 "escape" => b.goto(b.head, false),
@@ -699,7 +717,9 @@ fn delete_key(b: &mut Buffer, live: Option<&super::live::Live>, key: &str, word:
             Some(super::buffer::VirtualLine::AfterFence(_))
         )
     {
-        b.goto(b.previous(), false);
+        if key == "backspace" {
+            b.goto(b.previous(), false);
+        }
     } else if !protected {
         b.edit(range, "");
     }

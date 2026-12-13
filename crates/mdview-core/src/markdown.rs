@@ -463,27 +463,40 @@ impl<'a> P<'a> {
     fn blocks(&mut self, out: &mut Vec<Block>, capture: Capture) {
         while let Some(ev) = self.peek() {
             let start = self.ev[self.i].1;
+            // Record each block's exact source offset (a single paragraph split by
+            // display math can emit several blocks with distinct starts).
+            let mut starts = Vec::new();
             let before = out.len();
             if is_inline(ev) {
                 // Tight list items emit inline content without a Paragraph.
-                self.paragraph(out);
+                self.paragraph(out, &mut starts);
             } else {
                 match self.next().unwrap() {
                     Event::End(_) => return,
+                    Event::Start(Tag::Paragraph) => {
+                        self.paragraph(out, &mut starts);
+                        self.next(); // End(Paragraph)
+                    }
                     Event::Start(tag) => self.block(tag, out, capture == Capture::Root),
                     Event::Rule => out.push(Block::Rule),
                     _ => {}
                 }
             }
-            // One paragraph can emit several blocks (display math), or none.
-            match capture {
-                Capture::Root => self.starts.resize(out.len(), start),
-                Capture::Quote if out.len() > before => self
-                    .children
-                    .entry(self.starts.len())
-                    .or_default()
-                    .resize(out.len(), start),
-                _ => {}
+            let emitted = out.len() - before;
+            if emitted > 0 {
+                if starts.len() != emitted {
+                    starts.clear();
+                    starts.resize(emitted, start);
+                }
+                match capture {
+                    Capture::Root => self.starts.extend(starts),
+                    Capture::Quote => self
+                        .children
+                        .entry(self.starts.len())
+                        .or_default()
+                        .extend(starts),
+                    Capture::None => {}
+                }
             }
         }
     }
@@ -491,11 +504,12 @@ impl<'a> P<'a> {
     fn block(&mut self, tag: Tag<'a>, out: &mut Vec<Block>, root: bool) {
         match tag {
             Tag::Paragraph => {
-                self.paragraph(out);
+                let mut ignored = Vec::new();
+                self.paragraph(out, &mut ignored);
                 self.next(); // End(Paragraph)
             }
             Tag::Heading { level, .. } => {
-                let (mut text, _) = self.inlines(false, &mut Open::default());
+                let (mut text, _, _) = self.inlines(false, &mut Open::default());
                 self.next();
                 text.trim_end();
                 let slug = self.unique_slug(slugify(&text.text));
@@ -668,7 +682,7 @@ impl<'a> P<'a> {
         while let Some(ev) = self.next() {
             match ev {
                 Event::Start(Tag::TableCell) => {
-                    let (rich, _) = self.inlines(false, &mut Open::default());
+                    let (rich, _, _) = self.inlines(false, &mut Open::default());
                     self.next();
                     cells.push(rich);
                 }
@@ -681,13 +695,18 @@ impl<'a> P<'a> {
     /// A paragraph's inline content. Display math (`$$…$$`) splits it: the
     /// text before and after become paragraphs and the math its own block.
     /// Emphasis and links open across the formula carry on after it.
-    fn paragraph(&mut self, out: &mut Vec<Block>) {
+    fn paragraph(&mut self, out: &mut Vec<Block>, starts: &mut Vec<usize>) {
         let mut open = Open::default();
         loop {
-            let (rich, images) = self.inlines(true, &mut open);
+            let before = out.len();
+            let (rich, images, first_offset) = self.inlines(true, &mut open);
             push_paragraph(out, rich, images);
+            if out.len() > before {
+                starts.push(first_offset.unwrap_or(0));
+            }
             match self.peek() {
                 Some(Event::DisplayMath(_)) => {
+                    let math_start = self.ev[self.i].1;
                     if let Some(Event::DisplayMath(tex)) = self.next() {
                         // pulldown-cmark normalizes CRLF in code blocks but
                         // not here: make the source independent of the
@@ -698,6 +717,7 @@ impl<'a> P<'a> {
                         } else {
                             tex.into()
                         }));
+                        starts.push(math_start);
                     }
                 }
                 Some(ev) if is_inline(ev) => {}
@@ -715,9 +735,14 @@ impl<'a> P<'a> {
     /// (besides whitespace): images, each maybe inside a link whose text is
     /// only that image. Any other text, link text or footnote reference
     /// means `None`, and the images stay in `RichText` as their fallbacks.
-    fn inlines(&mut self, split_display: bool, open: &mut Open) -> (RichText, Option<Vec<Image>>) {
+    fn inlines(
+        &mut self,
+        split_display: bool,
+        open: &mut Open,
+    ) -> (RichText, Option<Vec<Image>>, Option<usize>) {
         let mut rich = RichText::default();
         let mut images = Vec::new();
+        let mut first_offset = None;
         // Visible content other than images: text (in a link or not), code,
         // math, footnote references, task markers.
         let mut other = false;
@@ -743,7 +768,14 @@ impl<'a> P<'a> {
             {
                 break;
             }
+            let ev_offset = self.ev[self.i].1;
             let ev = self.next().unwrap();
+            if first_offset.is_none()
+                && !matches!(ev, Event::SoftBreak | Event::HardBreak | Event::End(_))
+                && !matches!(&ev, Event::Text(t) if t.trim().is_empty())
+            {
+                first_offset = Some(ev_offset);
+            }
             // Inside an image description everything is alt text: keep the
             // text of code, math, links and nested images, drop the markup.
             if let Some(img) = image.as_mut() {
@@ -869,7 +901,7 @@ impl<'a> P<'a> {
             link: target,
         };
         let images = (!images.is_empty() && !other).then_some(images);
-        (rich, images)
+        (rich, images, first_offset)
     }
 }
 
@@ -1527,7 +1559,7 @@ mod tests {
             i: 0,
             slugs: HashMap::new(),
         };
-        let (rt, _) = p.inlines(false, &mut Open::default());
+        let (rt, _, _) = p.inlines(false, &mut Open::default());
         assert_eq!(
             linked_spans(&rt),
             [

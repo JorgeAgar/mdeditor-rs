@@ -11,7 +11,7 @@ pub(super) struct Live {
     pub range: Range<usize>,
     pub cell: Option<table::Cell>,
     pub code: Option<code::Code>,
-    trailing: bool,
+    pub trailing: bool,
     rule: bool,
     // Document offsets still refer to the last parse until we leave this row.
     original_end: usize,
@@ -328,7 +328,10 @@ impl Tab {
         self.preview();
         let b = &self.editor.as_ref().unwrap().buffer;
         let line = b.row(at);
-        let low = self.row_for_line(b, line);
+        let mut low = self.row_for_line(b, line);
+        while low > 0 && self.source_line(b, low - 1) == line {
+            low -= 1;
+        }
         let body = self.code_body(low);
         let table = self.table(low);
         let span = self.span(b, low);
@@ -523,7 +526,26 @@ impl Tab {
             let row = self.row_bytes(ix);
             let raw = &b.text[row.clone()];
             let mut path = render::row_path(&self.rows[ix]);
-            if matches!(self.rows[ix], crate::rows::Row::ListItem { .. }) {
+            if let Some(mut cell) = self.table(ix) {
+                let range = cell.locate(b, at);
+                path.push(cell.col);
+                let cell_raw = &b.text[range.clone()];
+                let display = DisplayText::cell(cell_raw, &markdown::edit_spans(cell_raw), None);
+                return Pos {
+                    key: selection::Key(path.into_iter().map(|i| i as u32).collect()),
+                    offset: display.display(at.saturating_sub(range.start).min(cell_raw.len())),
+                };
+            }
+            if matches!(self.rows[ix], crate::rows::Row::ListItem { .. })
+                || matches!(
+                    self.rows[ix],
+                    crate::rows::Row::Block(block)
+                        if matches!(
+                            self.doc.blocks[block],
+                            Block::Quote { .. } | Block::Footnote { .. }
+                        )
+                )
+            {
                 path.push(0);
             }
             if self.code_body(ix).is_some() {
@@ -538,10 +560,16 @@ impl Tab {
                             .display(at.saturating_sub(row.start).min(raw.len())),
                 };
             }
-            let prefix = commands::prefix(raw).map_or_else(
-                || raw.len() - raw.trim_start_matches('#').trim_start().len(),
-                |p| p.len,
-            );
+            let prefix = if let Some(p) = commands::prefix(raw) {
+                p.len
+            } else if raw.starts_with("[^")
+                && let Some(colon) = raw.find("]:")
+            {
+                let after = &raw[colon + 2..];
+                colon + 2 + after.len() - after.trim_start_matches([' ', '\t']).len()
+            } else {
+                raw.len() - raw.trim_start_matches('#').trim_start().len()
+            };
             let display = DisplayText::new(raw, &markdown::edit_spans(raw), None, prefix);
             Pos {
                 key: selection::Key(path.into_iter().map(|i| i as u32).collect()),
@@ -589,6 +617,7 @@ impl Tab {
                 .then_some(hashes as u8);
         Some(LiveRow {
             ix: live.ix,
+            original_range: live.range.start..live.original_end,
             cell: live.cell,
             heading,
             rule: live.rule,
@@ -614,6 +643,7 @@ impl Tab {
 
 pub(super) struct LiveRow {
     pub ix: usize,
+    pub original_range: Range<usize>,
     pub cell: Option<table::Cell>,
     pub trailing: bool,
     code: Option<code::Code>,
@@ -955,7 +985,7 @@ impl Viewer {
         let Some(live) = tab.live() else { return };
         let ix = tab.row_at(e.position.y);
         let b = &tab.editor.as_ref().unwrap().buffer;
-        let at = if ix == live.ix || live.cell.is_some() {
+        let at = if ix == live.ix {
             live.hit(b, e.position)
         } else {
             let range = tab.row_bytes(ix);

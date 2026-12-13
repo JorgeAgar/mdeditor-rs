@@ -1691,29 +1691,40 @@ impl Render for Viewer {
                     .child(
                         list(tab.list.clone(), move |ix, window, cx| {
                             let mut render = || {
-                                if let Some(row) = inline.as_ref().filter(|row| row.ix == ix) {
-                                    let active = row.render(&rcx);
-                                    if let Some(cell) = row.cell {
-                                        return render::render_row(
-                                            &doc,
-                                            &rows[ix],
-                                            ix,
-                                            &rcx,
-                                            window,
-                                            cx,
-                                            Some((cell.col, active)),
-                                        );
+                                if let Some(row) = inline.as_ref() {
+                                    if row.ix == ix {
+                                        let active = row.render(&rcx);
+                                        if let Some(cell) = row.cell {
+                                            return render::render_row(
+                                                &doc,
+                                                &rows[ix],
+                                                ix,
+                                                &rcx,
+                                                window,
+                                                cx,
+                                                Some((cell.col, active)),
+                                            );
+                                        }
+                                        if row.trailing {
+                                            return div()
+                                                .w_full()
+                                                .child(render::render_row(
+                                                    &doc, &rows[ix], ix, &rcx, window, cx, None,
+                                                ))
+                                                .child(active)
+                                                .into_any_element();
+                                        }
+                                        return active;
                                     }
-                                    if row.trailing {
-                                        return div()
-                                            .w_full()
-                                            .child(render::render_row(
-                                                &doc, &rows[ix], ix, &rcx, window, cx, None,
-                                            ))
-                                            .child(active)
-                                            .into_any_element();
+                                    // Hide sibling blocks split from the same source line (e.g.
+                                    // inline `Before $$x^2$$ after`) while that line is live-edited.
+                                    if !row.trailing
+                                        && row.cell.is_none()
+                                        && let crate::rows::Row::Block(block) = rows[ix]
+                                        && row.original_range.contains(&doc.starts[block])
+                                    {
+                                        return div().into_any_element();
                                     }
-                                    return active;
                                 }
                                 render::render_row(&doc, &rows[ix], ix, &rcx, window, cx, None)
                             };
