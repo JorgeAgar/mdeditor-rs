@@ -62,6 +62,9 @@ fn main() {
     };
     let owns_socket = listener.is_some();
 
+    #[cfg(target_os = "linux")]
+    platform::ipc::configure_vulkan_drivers();
+
     // Parse in parallel with GPUI start-up.
     let preload = std::thread::spawn(move || paths.into_iter().map(viewer::load).collect());
 

@@ -373,6 +373,120 @@ impl Owned {
     }
 }
 
+/// Vulkan loader environment variables that indicate the user explicitly
+/// selected or filtered Vulkan drivers.
+#[cfg(target_os = "linux")]
+const VULKAN_DRIVER_OVERRIDE_VARS: &[&str] = &[
+    "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    "VK_ADD_DRIVER_FILES",
+    "VK_LOADER_DRIVERS_SELECT",
+    "VK_LOADER_DRIVERS_DISABLE",
+    "ZED_DEVICE_ID",
+];
+
+/// Avoid loading Mesa's lavapipe software Vulkan ICD (`libvulkan_lvp.so` +
+/// `libLLVM.so`, ~23 MiB RSS) when a matching hardware GPU and Vulkan ICD are
+/// present and the user hasn't configured Vulkan driver selection.
+///
+/// Must be called on the main thread before spawning any worker threads so
+/// mutating the process environment cannot race with concurrent `getenv`.
+#[cfg(target_os = "linux")]
+pub fn configure_vulkan_drivers() {
+    let has_override = VULKAN_DRIVER_OVERRIDE_VARS
+        .iter()
+        .any(|var| std::env::var_os(var).is_some());
+    if has_override {
+        return;
+    }
+    let icd_dirs = [
+        Path::new("/usr/share/vulkan/icd.d"),
+        Path::new("/etc/vulkan/icd.d"),
+        Path::new("/usr/local/share/vulkan/icd.d"),
+    ];
+    if should_disable_software_vulkan(
+        Path::new("/sys/class/drm"),
+        Path::new("/dev/nvidiactl").exists(),
+        &icd_dirs,
+    ) {
+        // SAFETY: called from `main()` before any worker threads are spawned.
+        unsafe {
+            std::env::set_var("VK_LOADER_DRIVERS_DISABLE", "*lvp*");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn should_disable_software_vulkan(
+    sys_drm_dir: &Path,
+    has_nvidia_ctl: bool,
+    icd_dirs: &[&Path],
+) -> bool {
+    let icds: Vec<String> = icd_dirs
+        .iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .map(|name| name.to_ascii_lowercase())
+        .filter(|name| name.ends_with(".json"))
+        .collect();
+
+    if icds.is_empty() {
+        return false;
+    }
+    let has_icd = |needles: &[&str]| {
+        icds.iter()
+            .any(|name| needles.iter().any(|needle| name.contains(needle)))
+    };
+
+    if has_nvidia_ctl && has_icd(&["nvidia"]) {
+        return true;
+    }
+
+    let Ok(entries) = fs::read_dir(sys_drm_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !name.starts_with("renderD") {
+            continue;
+        }
+        let vendor_path = entry.path().join("device/vendor");
+        match fs::read_to_string(&vendor_path) {
+            Ok(vendor) => {
+                let matched = match vendor.trim().to_ascii_lowercase().as_str() {
+                    "0x8086" => has_icd(&["intel"]),
+                    "0x1002" => has_icd(&["radeon", "amd"]),
+                    "0x10de" => has_icd(&["nvidia", "nouveau", "nvk"]),
+                    _ => false,
+                };
+                if matched {
+                    return true;
+                }
+            }
+            Err(_) => {
+                // Non-PCI DRM render nodes (ARM/SoC GPUs) expose no PCI vendor file.
+                if has_icd(&[
+                    "broadcom",
+                    "freedreno",
+                    "panfrost",
+                    "asahi",
+                    "turnip",
+                    "v3dv",
+                    "honeykrisp",
+                    "powervr",
+                ]) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,5 +1274,68 @@ mod tests {
         drop(held);
         // Subsequent open still succeeds.
         drop(lock(&dir).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn software_vulkan_disabled_only_for_matching_hardware_gpu_and_icd() {
+        let root = TempDir::new("vk-detect");
+        let drm = root.join("drm");
+        let icd = root.join("icd");
+        fs::create_dir_all(drm.join("renderD128/device")).unwrap();
+        fs::create_dir_all(&icd).unwrap();
+
+        // Only lavapipe installed -> keep software Vulkan enabled.
+        fs::write(icd.join("lvp_icd.json"), "{}").unwrap();
+        fs::write(drm.join("renderD128/device/vendor"), "0x8086\n").unwrap();
+        assert!(!should_disable_software_vulkan(
+            &drm,
+            false,
+            &[icd.as_path()]
+        ));
+
+        // Intel GPU + Intel ICD -> disable lavapipe.
+        fs::write(icd.join("intel_icd.json"), "{}").unwrap();
+        assert!(should_disable_software_vulkan(
+            &drm,
+            false,
+            &[icd.as_path()]
+        ));
+
+        // Virtual GPU vendor (QEMU virtio) with only Intel ICD -> keep lavapipe.
+        fs::write(drm.join("renderD128/device/vendor"), "0x1af4\n").unwrap();
+        assert!(!should_disable_software_vulkan(
+            &drm,
+            false,
+            &[icd.as_path()]
+        ));
+
+        // AMD GPU + Radeon ICD -> disable lavapipe.
+        fs::write(drm.join("renderD128/device/vendor"), "0x1002\n").unwrap();
+        assert!(!should_disable_software_vulkan(
+            &drm,
+            false,
+            &[icd.as_path()]
+        ));
+        fs::write(icd.join("radeon_icd.x86_64.json"), "{}").unwrap();
+        assert!(should_disable_software_vulkan(
+            &drm,
+            false,
+            &[icd.as_path()]
+        ));
+
+        // NVIDIA proprietary device node + NVIDIA ICD -> disable lavapipe.
+        let empty_drm = root.join("no-drm");
+        assert!(!should_disable_software_vulkan(
+            &empty_drm,
+            true,
+            &[icd.as_path()]
+        ));
+        fs::write(icd.join("nvidia_icd.json"), "{}").unwrap();
+        assert!(should_disable_software_vulkan(
+            &empty_drm,
+            true,
+            &[icd.as_path()]
+        ));
     }
 }
