@@ -588,7 +588,7 @@ pub(crate) fn table_width(block: &Block) -> f32 {
         .max()
         .unwrap_or(0)
         .clamp(5, 80);
-    (chars as f32 * 9. + 19.) * header.len() as f32
+    (chars as f32 * 9. + 29.) * header.len() as f32
 }
 
 fn table_controls(row: gpui::Div, ix: usize, last: bool, rcx: &RenderCx) -> AnyElement {

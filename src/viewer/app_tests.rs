@@ -5160,3 +5160,15 @@ fn preview_table_edge_buttons_and_literal_pipes() {
     cx.simulate_click(add.center(), Default::default());
     assert_eq!(text(cx), "| A | B |  |\n| --- | --- | --- |\n| αβ |  |  |");
 }
+
+#[test]
+fn preview_table_short_headers_have_room_for_bold_text_and_caret() {
+    let (v, cx) = open(vec![(
+        PathBuf::from("/x/t.md"),
+        parsed("| Name | Qty |\n| --- | --- |\n| apple | 12 |"),
+    )]);
+    let first = text_point(&v, cx, &[0, 0, 0], 0);
+    let second = text_point(&v, cx, &[0, 0, 1], 0);
+    // 48px for the label, 16px padding, a divider and the trailing caret.
+    assert!(second.x - first.x >= px(70.));
+}
