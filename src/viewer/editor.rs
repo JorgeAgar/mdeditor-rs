@@ -752,4 +752,7 @@ fn zoom_preserves_source_position_and_preview_anchor() {
     ed.scroll.y = px(36.);
     ed.max_scroll_y = px(100.);
     assert_eq!(ed.anchor(), Some(1.));
+    ed.set_zoom(0.75);
+    assert_eq!(ed.scroll.y, px(18.));
+    assert_eq!(ed.anchor(), None);
 }
