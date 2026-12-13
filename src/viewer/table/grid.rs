@@ -371,6 +371,16 @@ impl Tab {
             return false;
         };
         let Some(cell) = live.cell else { return false };
+        if live.grid.is_none()
+            && let Some(b) = self.editor.as_ref().map(|e| &e.buffer)
+            && b.anchor != b.head
+        {
+            let table_start = b.lines[cell.first];
+            let table_end = b.line(cell.first + cell.last + 1).end;
+            if !(table_start..=table_end).contains(&b.anchor) {
+                return false;
+            }
+        }
         let first = live.ix - cell.row;
         let ix = self.row_at(p.y).clamp(first, first + cell.last);
         let Some(bounds) = self.list.bounds_for_item(ix) else {
