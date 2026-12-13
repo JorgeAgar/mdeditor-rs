@@ -3,7 +3,7 @@
 mdview uses its own copy of [GPUI](https://crates.io/crates/gpui) 0.2.2. The
 copy lives in `crates/gpui` and replaces the crates.io version through
 `[patch.crates-io]` in the root `Cargo.toml`. It's identical to upstream
-except for three startup fixes and six small follow-up patches.
+except for three startup fixes and seven small follow-up patches.
 
 - Every change is marked in the code with a `// mdview:` comment.
 - `patches/gpui-0.2.2-startup.patch` holds the full diff against upstream.
@@ -45,6 +45,7 @@ flowchart TB
 | 7 | The test platform panics in `prompt_for_paths` and ignores `activate`, so tests can't cover the Open dialog or app activation. | Queue path prompts (`pending_paths_prompts`, `simulate_paths_selection`) and record activations (`activations`). Test support only. | `platform/test/platform.rs`, `app/test_context.rs` |
 | 8 | A scroll offset restored after a reset (or kept while the item shrank) can be past the end of the item at the scroll top, which is then drawn above the viewport. | When the scroll-top item is measured and the offset is at or past its end, the list starts at the item's top; `scroll_to_reveal_item` uses `Bias::Right` so exact row boundaries normalize to the next row at offset 0. | `elements/list.rs` |
 | 9 | `App::remove_asset` drops a cached image without returning it, so its texture stays in the sprite atlas. | `App::take_asset` removes an asset and returns it if it had loaded (never starting a load), for `App::drop_image`. | `app.rs` |
+| 10 | `CosmicTextSystem` eagerly mmaps every face in a family, keeps duplicate CPU glyph bitmaps in `swash_cache`, and triggers a linear scan of dozens of unrelated fonts for `"Noto Sans Symbols 2"` glyphs; `LinuxDispatcher` spawns a worker thread per CPU core; `BladeRenderer` eagerly allocates full-window MSAA path render targets. | Match against `fontdb` metadata and load only the winning face, alias `"Noto Sans Symbols2"` and evict excess probed fallback fonts, move bitmaps out of `swash_cache`, cap Linux workers at 4, and allocate path intermediate/MSAA textures lazily on first path draw. | `platform/linux/text_system.rs`, `platform/linux/dispatcher.rs`, `platform/blade/blade_renderer.rs` |
 
 The X11 code compiles with fix 3, but it has only been tested on Wayland
 (niri).

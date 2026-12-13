@@ -116,6 +116,39 @@ the sprite atlas. `App::take_asset` removes it and returns it if it had
 finished loading, without starting a load the way `fetch_asset` would, so
 the caller can free the texture with `App::drop_image`.
 
+## 10. Reduce Linux font, worker, and path-texture memory
+
+`platform/linux/text_system.rs`, `platform/linux/dispatcher.rs`,
+`platform/blade/blade_renderer.rs`
+
+Four changes cut steady-state CPU and GPU memory without changing visual output:
+
+- **Lazy per-face font loading (`platform/linux/text_system.rs`)**: upstream
+  `CosmicTextSystem::load_family` loads and mmaps every face in a font family
+  (all 12 weights/styles of Noto Sans, all 6 of Noto Sans Mono) on the first
+  lookup. `font_id` now matches against `fontdb::FaceInfo` metadata first and
+  mmaps/parses only the single winning face, caching per requested face.
+- **Symbols fallback alias and unused probed-font eviction
+  (`platform/linux/text_system.rs`)**: `cosmic-text` 0.14's Unix
+  `common_fallback` spells `"Noto Sans Symbols 2"` without the space
+  (`"Noto Sans Symbols2"`), causing missing symbols like `✓` to fall through to
+  a linear scan that mmaps and caches dozens of unrelated system fonts (~12 MiB
+  for a single glyph). `CosmicTextSystem::new` registers the spaceless alias on
+  `"Noto Sans Symbols 2"` faces, and `layout_line` evicts excess unused
+  probed-fallback faces from `font_system`'s cache and unshares their mmaps.
+- **No duplicate CPU glyph bitmap cache (`platform/linux/text_system.rs`)**:
+  `raster_bounds` borrows the `SwashImage` instead of cloning its bitmap, and
+  `rasterize_glyph` moves the bitmap out of `swash_cache.image_cache` instead of
+  retaining a permanent CPU copy alongside the GPU sprite atlas.
+- **Capped background worker pool (`platform/linux/dispatcher.rs`)**: caps
+  `LinuxDispatcher`'s worker pool at `available_parallelism().min(4)` instead of
+  spawning one thread (and per-thread glibc malloc arena) per hardware thread.
+- **Lazy path intermediate textures (`platform/blade/blade_renderer.rs`)**:
+  `path_intermediate_texture` and `path_intermediate_msaa_texture` (full-window
+  4x MSAA render targets, tens of MiB on HiDPI displays) are allocated on first
+  `PrimitiveBatch::Paths` draw instead of unconditionally at window creation
+  and resize.
+
 ## Measurements
 
 Time from `main()` to the first frame submitted and presented. Medians;

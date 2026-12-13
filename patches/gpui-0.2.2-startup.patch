@@ -462,6 +462,209 @@ diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platf
      }
  
      fn destroy(&mut self, gpu: &gpu::Context) {
+@@ -336,8 +367,11 @@
+     atlas_sampler: gpu::Sampler,
+     #[cfg(target_os = "macos")]
+     core_video_texture_cache: CVMetalTextureCache,
+-    path_intermediate_texture: gpu::Texture,
+-    path_intermediate_texture_view: gpu::TextureView,
++    // mdview: allocate path rasterization textures lazily on first path draw
++    // so windows that draw no GPUI vector paths don't hold full-window MSAA
++    // render targets in GPU/system RAM.
++    path_intermediate_texture: Option<gpu::Texture>,
++    path_intermediate_texture_view: Option<gpu::TextureView>,
+     path_intermediate_msaa_texture: Option<gpu::Texture>,
+     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
+     rendering_parameters: RenderingParameters,
+@@ -385,23 +419,6 @@
+             ..Default::default()
+         });
+ 
+-        let (path_intermediate_texture, path_intermediate_texture_view) =
+-            create_path_intermediate_texture(
+-                &context.gpu,
+-                surface.info().format,
+-                config.size.width,
+-                config.size.height,
+-            );
+-        let (path_intermediate_msaa_texture, path_intermediate_msaa_texture_view) =
+-            create_msaa_texture_if_needed(
+-                &context.gpu,
+-                surface.info().format,
+-                config.size.width,
+-                config.size.height,
+-                rendering_parameters.path_sample_count,
+-            )
+-            .unzip();
+-
+         #[cfg(target_os = "macos")]
+         let core_video_texture_cache = unsafe {
+             CVMetalTextureCache::new(
+@@ -422,10 +439,10 @@
+             atlas_sampler,
+             #[cfg(target_os = "macos")]
+             core_video_texture_cache,
+-            path_intermediate_texture,
+-            path_intermediate_texture_view,
+-            path_intermediate_msaa_texture,
+-            path_intermediate_msaa_texture_view,
++            path_intermediate_texture: None,
++            path_intermediate_texture_view: None,
++            path_intermediate_msaa_texture: None,
++            path_intermediate_msaa_texture_view: None,
+             rendering_parameters,
+         })
+     }
+@@ -479,35 +496,7 @@
+             self.surface_config.size = gpu_size;
+             self.gpu
+                 .reconfigure_surface(&mut self.surface, self.surface_config);
+-            self.gpu.destroy_texture(self.path_intermediate_texture);
+-            self.gpu
+-                .destroy_texture_view(self.path_intermediate_texture_view);
+-            if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
+-                self.gpu.destroy_texture(msaa_texture);
+-            }
+-            if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
+-                self.gpu.destroy_texture_view(msaa_view);
+-            }
+-            let (path_intermediate_texture, path_intermediate_texture_view) =
+-                create_path_intermediate_texture(
+-                    &self.gpu,
+-                    self.surface.info().format,
+-                    gpu_size.width,
+-                    gpu_size.height,
+-                );
+-            self.path_intermediate_texture = path_intermediate_texture;
+-            self.path_intermediate_texture_view = path_intermediate_texture_view;
+-            let (path_intermediate_msaa_texture, path_intermediate_msaa_texture_view) =
+-                create_msaa_texture_if_needed(
+-                    &self.gpu,
+-                    self.surface.info().format,
+-                    gpu_size.width,
+-                    gpu_size.height,
+-                    self.rendering_parameters.path_sample_count,
+-                )
+-                .unzip();
+-            self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
+-            self.path_intermediate_msaa_texture_view = path_intermediate_msaa_texture_view;
++            self.destroy_path_intermediate_textures();
+         }
+     }
+ 
+@@ -560,6 +549,44 @@
+         objc2::rc::Retained::as_ptr(&self.surface.metal_layer()) as *mut _
+     }
+ 
++    fn ensure_path_intermediate_textures(&mut self) {
++        if self.path_intermediate_texture.is_none() {
++            let (tex, view) = create_path_intermediate_texture(
++                &self.gpu,
++                self.surface.info().format,
++                self.surface_config.size.width,
++                self.surface_config.size.height,
++            );
++            self.path_intermediate_texture = Some(tex);
++            self.path_intermediate_texture_view = Some(view);
++            let (msaa_tex, msaa_view) = create_msaa_texture_if_needed(
++                &self.gpu,
++                self.surface.info().format,
++                self.surface_config.size.width,
++                self.surface_config.size.height,
++                self.rendering_parameters.path_sample_count,
++            )
++            .unzip();
++            self.path_intermediate_msaa_texture = msaa_tex;
++            self.path_intermediate_msaa_texture_view = msaa_view;
++        }
++    }
++
++    fn destroy_path_intermediate_textures(&mut self) {
++        if let Some(texture) = self.path_intermediate_texture.take() {
++            self.gpu.destroy_texture(texture);
++        }
++        if let Some(view) = self.path_intermediate_texture_view.take() {
++            self.gpu.destroy_texture_view(view);
++        }
++        if let Some(msaa_texture) = self.path_intermediate_msaa_texture.take() {
++            self.gpu.destroy_texture(msaa_texture);
++        }
++        if let Some(msaa_view) = self.path_intermediate_msaa_texture_view.take() {
++            self.gpu.destroy_texture_view(msaa_view);
++        }
++    }
++
+     #[profiling::function]
+     fn draw_paths_to_intermediate(
+         &mut self,
+@@ -567,8 +594,11 @@
+         width: f32,
+         height: f32,
+     ) {
++        self.ensure_path_intermediate_textures();
++        let path_intermediate_texture = self.path_intermediate_texture.unwrap();
++        let path_intermediate_texture_view = self.path_intermediate_texture_view.unwrap();
+         self.command_encoder
+-            .init_texture(self.path_intermediate_texture);
++            .init_texture(path_intermediate_texture);
+         if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
+             self.command_encoder.init_texture(msaa_texture);
+         }
+@@ -577,11 +607,11 @@
+             gpu::RenderTarget {
+                 view: msaa_view,
+                 init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+-                finish_op: gpu::FinishOp::ResolveTo(self.path_intermediate_texture_view),
++                finish_op: gpu::FinishOp::ResolveTo(path_intermediate_texture_view),
+             }
+         } else {
+             gpu::RenderTarget {
+-                view: self.path_intermediate_texture_view,
++                view: path_intermediate_texture_view,
+                 init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                 finish_op: gpu::FinishOp::Store,
+             }
+@@ -629,15 +659,7 @@
+         self.gpu.destroy_command_encoder(&mut self.command_encoder);
+         self.pipelines.destroy(&self.gpu);
+         self.gpu.destroy_surface(&mut self.surface);
+-        self.gpu.destroy_texture(self.path_intermediate_texture);
+-        self.gpu
+-            .destroy_texture_view(self.path_intermediate_texture_view);
+-        if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
+-            self.gpu.destroy_texture(msaa_texture);
+-        }
+-        if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
+-            self.gpu.destroy_texture_view(msaa_view);
+-        }
++        self.destroy_path_intermediate_textures();
+     }
+ 
+     pub fn draw(&mut self, scene: &Scene) {
+@@ -751,7 +773,7 @@
+                         0,
+                         &ShaderPathsData {
+                             globals,
+-                            t_sprite: self.path_intermediate_texture_view,
++                            t_sprite: self.path_intermediate_texture_view.unwrap(),
+                             s_sprite: self.atlas_sampler,
+                             b_path_sprites: instance_buf,
+                         },
+diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platform/linux/dispatcher.rs gpui-0.2.2-mdview/src/platform/linux/dispatcher.rs
+--- gpui-0.2.2/src/platform/linux/dispatcher.rs
++++ gpui-0.2.2-mdview/src/platform/linux/dispatcher.rs
+@@ -27,8 +27,10 @@
+ impl LinuxDispatcher {
+     pub fn new(main_sender: Sender<Runnable>) -> Self {
+         let (background_sender, background_receiver) = flume::unbounded::<Runnable>();
++        // mdview: cap the background worker pool so high-core CPUs don't keep
++        // dozens of idle thread stacks and per-thread glibc malloc arenas alive.
+         let thread_count = std::thread::available_parallelism()
+-            .map(|i| i.get())
++            .map(|i| i.get().min(4))
+             .unwrap_or(1);
+ 
+         let mut background_threads = (0..thread_count)
 diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platform/linux/platform.rs gpui-0.2.2-mdview/src/platform/linux/platform.rs
 --- gpui-0.2.2/src/platform/linux/platform.rs
 +++ gpui-0.2.2-mdview/src/platform/linux/platform.rs
@@ -495,6 +698,387 @@ diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platf
                      Ok(request) => request,
                      Err(err) => {
                          let result = match err {
+diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platform/linux/text_system.rs gpui-0.2.2-mdview/src/platform/linux/text_system.rs
+--- gpui-0.2.2/src/platform/linux/text_system.rs
++++ gpui-0.2.2-mdview/src/platform/linux/text_system.rs
+@@ -25,11 +25,20 @@
+ struct FontKey {
+     family: SharedString,
+     features: FontFeatures,
++    // mdview: key per requested face so `font_id` loads only the matched face
++    // instead of every weight/style in the family.
++    weight_bits: u32,
++    style: FontStyle,
+ }
+ 
+ impl FontKey {
+-    fn new(family: SharedString, features: FontFeatures) -> Self {
+-        Self { family, features }
++    fn new(font: &Font) -> Self {
++        Self {
++            family: font.family.clone(),
++            features: font.features.clone(),
++            weight_bits: font.weight.0.to_bits(),
++            style: font.style,
++        }
+     }
+ }
+ 
+@@ -39,9 +48,9 @@
+     scratch: ShapeBuffer,
+     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
+     loaded_fonts: Vec<LoadedFont>,
+-    /// Caches the `FontId`s associated with a specific family to avoid iterating the font database
+-    /// for every font face in a family.
+-    font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
++    // mdview: cache individual matched faces instead of eagerly loading every
++    // face in a family.
++    font_id_cache: HashMap<FontKey, FontId>,
+ }
+ 
+ struct LoadedFont {
+@@ -55,12 +64,42 @@
+         // todo(linux) make font loading non-blocking
+         let mut font_system = FontSystem::new();
+ 
++        // mdview: cosmic-text 0.14's Unix common_fallback spells "Noto Sans Symbols 2"
++        // without the space ("Noto Sans Symbols2"). Without this alias, missing symbols
++        // like `✓` miss common_fallback and linearly mmap/cache dozens of unrelated fonts.
++        let db = font_system.db_mut();
++        let has_spaceless = db.faces().any(|face| {
++            face.families
++                .iter()
++                .any(|(name, _)| name == "Noto Sans Symbols2")
++        });
++        if !has_spaceless {
++            let to_alias: Vec<_> = db
++                .faces()
++                .filter(|face| {
++                    face.families
++                        .iter()
++                        .any(|(name, _)| name == "Noto Sans Symbols 2")
++                })
++                .cloned()
++                .collect();
++            for mut face in to_alias {
++                db.remove_face(face.id);
++                face.id = cosmic_text::fontdb::ID::dummy();
++                face.families.push((
++                    "Noto Sans Symbols2".to_string(),
++                    cosmic_text::fontdb::Language::English_UnitedStates,
++                ));
++                db.push_face_info(face);
++            }
++        }
++
+         Self(RwLock::new(CosmicTextSystemState {
+             font_system,
+             swash_cache: SwashCache::new(),
+             scratch: ShapeBuffer::default(),
+             loaded_fonts: Vec::new(),
+-            font_ids_by_family_cache: HashMap::default(),
++            font_id_cache: HashMap::default(),
+         }))
+     }
+ }
+@@ -91,32 +130,17 @@
+     }
+ 
+     fn font_id(&self, font: &Font) -> Result<FontId> {
+-        // todo(linux): Do we need to use CosmicText's Font APIs? Can we consolidate this to use font_kit?
++        // mdview: match against fontdb metadata first and load only the winning face,
++        // avoiding mmapping and parsing unused weights/styles in large font families.
+         let mut state = self.0.write();
+-        let key = FontKey::new(font.family.clone(), font.features.clone());
+-        let candidates = if let Some(font_ids) = state.font_ids_by_family_cache.get(&key) {
+-            font_ids.as_slice()
+-        } else {
+-            let font_ids = state.load_family(&font.family, &font.features)?;
+-            state.font_ids_by_family_cache.insert(key.clone(), font_ids);
+-            state.font_ids_by_family_cache[&key].as_ref()
+-        };
+-
+-        // todo(linux) ideally we would make fontdb's `find_best_match` pub instead of using font-kit here
+-        let candidate_properties = candidates
+-            .iter()
+-            .map(|font_id| {
+-                let database_id = state.loaded_font(*font_id).font.id();
+-                let face_info = state.font_system.db().face(database_id).expect("");
+-                face_info_into_properties(face_info)
+-            })
+-            .collect::<SmallVec<[_; 4]>>();
+-
+-        let ix =
+-            font_kit::matching::find_best_match(&candidate_properties, &font_into_properties(font))
+-                .context("requested font family contains no font matching the other parameters")?;
++        let key = FontKey::new(font);
++        if let Some(&font_id) = state.font_id_cache.get(&key) {
++            return Ok(font_id);
++        }
+ 
+-        Ok(candidates[ix])
++        let font_id = state.load_best_face(font)?;
++        state.font_id_cache.insert(key, font_id);
++        Ok(font_id)
+     }
+ 
+     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+@@ -203,56 +227,78 @@
+                 }
+             }
+         }
++        // mdview: newly added fonts may beat previously cached matches.
++        self.font_id_cache.clear();
+         Ok(())
+     }
+ 
++    // mdview: select the best face from fontdb metadata and only mmap/parse
++    // that single face (skipping bad faces that lack 'm' just like load_family).
+     #[profiling::function]
+-    fn load_family(
+-        &mut self,
+-        name: &str,
+-        features: &FontFeatures,
+-    ) -> Result<SmallVec<[FontId; 4]>> {
+-        // TODO: Determine the proper system UI font.
+-        let name = crate::text_system::font_name_with_fallbacks(name, "IBM Plex Sans");
++    fn load_best_face(&mut self, font: &Font) -> Result<FontId> {
++        let name = crate::text_system::font_name_with_fallbacks(&font.family, "IBM Plex Sans");
++        let target_properties = font_into_properties(font);
++        let features: CosmicFontFeatures = (&font.features).try_into()?;
++
++        // HACK: To let the storybook run and render Windows caption icons. We should actually do better font fallback.
++        let allowed_bad_font_names = [
++            "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
++            "Segoe Fluent Icons",
++        ];
+ 
+-        let families = self
+-            .font_system
+-            .db()
+-            .faces()
+-            .filter(|face| face.families.iter().any(|family| *name == family.0))
+-            .map(|face| (face.id, face.post_script_name.clone()))
+-            .collect::<SmallVec<[_; 4]>>();
+-
+-        let mut loaded_font_ids = SmallVec::new();
+-        for (font_id, postscript_name) in families {
+-            let font = self
++        loop {
++            let candidates = self
+                 .font_system
+-                .get_font(font_id)
+-                .context("Could not load font")?;
++                .db()
++                .faces()
++                .filter(|face| face.families.iter().any(|family| *name == family.0))
++                .map(|face| {
++                    (
++                        face.id,
++                        face_info_into_properties(face),
++                        face.post_script_name.clone(),
++                    )
++                })
++                .collect::<SmallVec<[_; 4]>>();
++
++            let candidate_properties = candidates
++                .iter()
++                .map(|(_, props, _)| *props)
++                .collect::<SmallVec<[_; 4]>>();
++
++            let ix = font_kit::matching::find_best_match(&candidate_properties, &target_properties)
++                .context("requested font family contains no font matching the other parameters")?;
+ 
+-            // HACK: To let the storybook run and render Windows caption icons. We should actually do better font fallback.
+-            let allowed_bad_font_names = [
+-                "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
+-                "Segoe Fluent Icons",
+-            ];
++            let (db_id, _, postscript_name) = &candidates[ix];
+ 
+-            if font.as_swash().charmap().map('m') == 0
++            if let Some(existing_ix) = self
++                .loaded_fonts
++                .iter()
++                .position(|loaded| loaded.font.id() == *db_id && loaded.features == features)
++            {
++                return Ok(FontId(existing_ix));
++            }
++
++            let loaded_font = self
++                .font_system
++                .get_font(*db_id)
++                .context("Could not load font")?;
++
++            if loaded_font.as_swash().charmap().map('m') == 0
+                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
+             {
+-                self.font_system.db_mut().remove_face(font.id());
++                self.font_system.db_mut().remove_face(loaded_font.id());
+                 continue;
+-            };
++            }
+ 
+             let font_id = FontId(self.loaded_fonts.len());
+-            loaded_font_ids.push(font_id);
+             self.loaded_fonts.push(LoadedFont {
+-                font,
+-                features: features.try_into()?,
+-                is_known_emoji_font: check_is_known_emoji_font(&postscript_name),
++                font: loaded_font,
++                features,
++                is_known_emoji_font: check_is_known_emoji_font(postscript_name),
+             });
++            return Ok(font_id);
+         }
+-
+-        Ok(loaded_font_ids)
+     }
+ 
+     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+@@ -278,6 +324,8 @@
+             params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
+             params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
+         );
++        // mdview: borrow the cached SwashImage instead of cloning its bitmap
++        // buffer just to read its placement rectangle.
+         let image = self
+             .swash_cache
+             .get_image(
+@@ -291,7 +339,7 @@
+                 )
+                 .0,
+             )
+-            .clone()
++            .as_ref()
+             .with_context(|| format!("no image for {params:?} in font {font:?}"))?;
+         Ok(Bounds {
+             origin: point(image.placement.left.into(), (-image.placement.top).into()),
+@@ -314,20 +362,25 @@
+                 params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
+                 params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
+             );
++            // mdview: move the rasterized bitmap out of swash_cache instead of
++            // cloning and retaining it forever; GPUI caches glyphs in the GPU atlas.
++            let cache_key = CacheKey::new(
++                font.id(),
++                params.glyph_id.0 as u16,
++                (params.font_size * params.scale_factor).into(),
++                (subpixel_shift.x, subpixel_shift.y.trunc()),
++                cosmic_text::CacheKeyFlags::empty(),
++            )
++            .0;
+             let mut image = self
+                 .swash_cache
+-                .get_image(
+-                    &mut self.font_system,
+-                    CacheKey::new(
+-                        font.id(),
+-                        params.glyph_id.0 as u16,
+-                        (params.font_size * params.scale_factor).into(),
+-                        (subpixel_shift.x, subpixel_shift.y.trunc()),
+-                        cosmic_text::CacheKeyFlags::empty(),
+-                    )
+-                    .0,
+-                )
+-                .clone()
++                .image_cache
++                .remove(&cache_key)
++                .flatten()
++                .or_else(|| {
++                    self.swash_cache
++                        .get_image_uncached(&mut self.font_system, cache_key)
++                })
+                 .with_context(|| format!("no image for {params:?} in font {font:?}"))?;
+ 
+             if params.is_emoji {
+@@ -412,13 +465,18 @@
+         let layout = layout_lines.first().unwrap();
+ 
+         let mut runs: Vec<ShapedRun> = Vec::new();
++        let mut probed_fallback = false;
+         for glyph in &layout.glyphs {
+             let mut font_id = FontId(glyph.metadata);
+             let mut loaded_font = self.loaded_font(font_id);
+             if loaded_font.font.id() != glyph.font_id {
++                probed_fallback = true;
+                 font_id = self.font_id_for_cosmic_id(glyph.font_id);
+                 loaded_font = self.loaded_font(font_id);
+             }
++            if glyph.glyph_id == 0 {
++                probed_fallback = true;
++            }
+             let is_emoji = loaded_font.is_known_emoji_font;
+ 
+             // HACK: Prevent crash caused by variation selectors.
+@@ -446,14 +504,66 @@
+             }
+         }
+ 
+-        LineLayout {
++        let result = LineLayout {
+             font_size,
+             width: layout.w.into(),
+             ascent: layout.max_ascent.into(),
+             descent: layout.max_descent.into(),
+             runs,
+             len: text.len(),
++        };
++
++        // mdview: if cosmic-text's linear fallback scan mmapped many unrelated
++        // system fonts that were not selected, unshare them and drop its
++        // internal font cache so they don't stay resident forever.
++        if probed_fallback {
++            self.evict_unused_probed_fonts();
++        }
++
++        result
++    }
++
++    // mdview: drop cosmic-text's probed fallback fonts that were never added
++    // to `loaded_fonts`, releasing both their parsed heap tables and mmaps.
++    fn evict_unused_probed_fonts(&mut self) {
++        const MAX_UNUSED_MAPPED_FACES: usize = 8;
++        let used_paths: Vec<std::path::PathBuf> = self
++            .loaded_fonts
++            .iter()
++            .filter_map(|lf| self.font_system.db().face(lf.font.id()))
++            .filter_map(|face| match &face.source {
++                cosmic_text::fontdb::Source::SharedFile(path, _)
++                | cosmic_text::fontdb::Source::File(path) => Some(path.clone()),
++                _ => None,
++            })
++            .collect();
++
++        let unused_ids: Vec<cosmic_text::fontdb::ID> = self
++            .font_system
++            .db()
++            .faces()
++            .filter(|face| {
++                matches!(
++                    &face.source,
++                    cosmic_text::fontdb::Source::SharedFile(path, _) if !used_paths.contains(path)
++                )
++            })
++            .map(|face| face.id)
++            .collect();
++
++        if unused_ids.len() <= MAX_UNUSED_MAPPED_FACES {
++            return;
++        }
++
++        let placeholder = FontSystem::new_with_locale_and_db(
++            String::new(),
++            cosmic_text::fontdb::Database::new(),
++        );
++        let (locale, mut db) = std::mem::replace(&mut self.font_system, placeholder).into_locale_and_db();
++        for id in unused_ids {
++            db.make_face_data_unshared(id);
+         }
++        self.font_system = FontSystem::new_with_locale_and_db(locale, db);
+     }
+ }
+ 
 diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platform/linux/wayland/client.rs gpui-0.2.2-mdview/src/platform/linux/wayland/client.rs
 --- gpui-0.2.2/src/platform/linux/wayland/client.rs
 +++ gpui-0.2.2-mdview/src/platform/linux/wayland/client.rs

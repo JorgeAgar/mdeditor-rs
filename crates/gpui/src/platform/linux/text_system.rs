@@ -25,11 +25,20 @@ pub(crate) struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 struct FontKey {
     family: SharedString,
     features: FontFeatures,
+    // mdview: key per requested face so `font_id` loads only the matched face
+    // instead of every weight/style in the family.
+    weight_bits: u32,
+    style: FontStyle,
 }
 
 impl FontKey {
-    fn new(family: SharedString, features: FontFeatures) -> Self {
-        Self { family, features }
+    fn new(font: &Font) -> Self {
+        Self {
+            family: font.family.clone(),
+            features: font.features.clone(),
+            weight_bits: font.weight.0.to_bits(),
+            style: font.style,
+        }
     }
 }
 
@@ -39,9 +48,9 @@ struct CosmicTextSystemState {
     scratch: ShapeBuffer,
     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
     loaded_fonts: Vec<LoadedFont>,
-    /// Caches the `FontId`s associated with a specific family to avoid iterating the font database
-    /// for every font face in a family.
-    font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+    // mdview: cache individual matched faces instead of eagerly loading every
+    // face in a family.
+    font_id_cache: HashMap<FontKey, FontId>,
 }
 
 struct LoadedFont {
@@ -55,12 +64,42 @@ impl CosmicTextSystem {
         // todo(linux) make font loading non-blocking
         let mut font_system = FontSystem::new();
 
+        // mdview: cosmic-text 0.14's Unix common_fallback spells "Noto Sans Symbols 2"
+        // without the space ("Noto Sans Symbols2"). Without this alias, missing symbols
+        // like `✓` miss common_fallback and linearly mmap/cache dozens of unrelated fonts.
+        let db = font_system.db_mut();
+        let has_spaceless = db.faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name == "Noto Sans Symbols2")
+        });
+        if !has_spaceless {
+            let to_alias: Vec<_> = db
+                .faces()
+                .filter(|face| {
+                    face.families
+                        .iter()
+                        .any(|(name, _)| name == "Noto Sans Symbols 2")
+                })
+                .cloned()
+                .collect();
+            for mut face in to_alias {
+                db.remove_face(face.id);
+                face.id = cosmic_text::fontdb::ID::dummy();
+                face.families.push((
+                    "Noto Sans Symbols2".to_string(),
+                    cosmic_text::fontdb::Language::English_UnitedStates,
+                ));
+                db.push_face_info(face);
+            }
+        }
+
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
             swash_cache: SwashCache::new(),
             scratch: ShapeBuffer::default(),
             loaded_fonts: Vec::new(),
-            font_ids_by_family_cache: HashMap::default(),
+            font_id_cache: HashMap::default(),
         }))
     }
 }
@@ -91,32 +130,17 @@ impl PlatformTextSystem for CosmicTextSystem {
     }
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
-        // todo(linux): Do we need to use CosmicText's Font APIs? Can we consolidate this to use font_kit?
+        // mdview: match against fontdb metadata first and load only the winning face,
+        // avoiding mmapping and parsing unused weights/styles in large font families.
         let mut state = self.0.write();
-        let key = FontKey::new(font.family.clone(), font.features.clone());
-        let candidates = if let Some(font_ids) = state.font_ids_by_family_cache.get(&key) {
-            font_ids.as_slice()
-        } else {
-            let font_ids = state.load_family(&font.family, &font.features)?;
-            state.font_ids_by_family_cache.insert(key.clone(), font_ids);
-            state.font_ids_by_family_cache[&key].as_ref()
-        };
+        let key = FontKey::new(font);
+        if let Some(&font_id) = state.font_id_cache.get(&key) {
+            return Ok(font_id);
+        }
 
-        // todo(linux) ideally we would make fontdb's `find_best_match` pub instead of using font-kit here
-        let candidate_properties = candidates
-            .iter()
-            .map(|font_id| {
-                let database_id = state.loaded_font(*font_id).font.id();
-                let face_info = state.font_system.db().face(database_id).expect("");
-                face_info_into_properties(face_info)
-            })
-            .collect::<SmallVec<[_; 4]>>();
-
-        let ix =
-            font_kit::matching::find_best_match(&candidate_properties, &font_into_properties(font))
-                .context("requested font family contains no font matching the other parameters")?;
-
-        Ok(candidates[ix])
+        let font_id = state.load_best_face(font)?;
+        state.font_id_cache.insert(key, font_id);
+        Ok(font_id)
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
@@ -203,56 +227,78 @@ impl CosmicTextSystemState {
                 }
             }
         }
+        // mdview: newly added fonts may beat previously cached matches.
+        self.font_id_cache.clear();
         Ok(())
     }
 
+    // mdview: select the best face from fontdb metadata and only mmap/parse
+    // that single face (skipping bad faces that lack 'm' just like load_family).
     #[profiling::function]
-    fn load_family(
-        &mut self,
-        name: &str,
-        features: &FontFeatures,
-    ) -> Result<SmallVec<[FontId; 4]>> {
-        // TODO: Determine the proper system UI font.
-        let name = crate::text_system::font_name_with_fallbacks(name, "IBM Plex Sans");
+    fn load_best_face(&mut self, font: &Font) -> Result<FontId> {
+        let name = crate::text_system::font_name_with_fallbacks(&font.family, "IBM Plex Sans");
+        let target_properties = font_into_properties(font);
+        let features: CosmicFontFeatures = (&font.features).try_into()?;
 
-        let families = self
-            .font_system
-            .db()
-            .faces()
-            .filter(|face| face.families.iter().any(|family| *name == family.0))
-            .map(|face| (face.id, face.post_script_name.clone()))
-            .collect::<SmallVec<[_; 4]>>();
+        // HACK: To let the storybook run and render Windows caption icons. We should actually do better font fallback.
+        let allowed_bad_font_names = [
+            "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
+            "Segoe Fluent Icons",
+        ];
 
-        let mut loaded_font_ids = SmallVec::new();
-        for (font_id, postscript_name) in families {
-            let font = self
+        loop {
+            let candidates = self
                 .font_system
-                .get_font(font_id)
+                .db()
+                .faces()
+                .filter(|face| face.families.iter().any(|family| *name == family.0))
+                .map(|face| {
+                    (
+                        face.id,
+                        face_info_into_properties(face),
+                        face.post_script_name.clone(),
+                    )
+                })
+                .collect::<SmallVec<[_; 4]>>();
+
+            let candidate_properties = candidates
+                .iter()
+                .map(|(_, props, _)| *props)
+                .collect::<SmallVec<[_; 4]>>();
+
+            let ix = font_kit::matching::find_best_match(&candidate_properties, &target_properties)
+                .context("requested font family contains no font matching the other parameters")?;
+
+            let (db_id, _, postscript_name) = &candidates[ix];
+
+            if let Some(existing_ix) = self
+                .loaded_fonts
+                .iter()
+                .position(|loaded| loaded.font.id() == *db_id && loaded.features == features)
+            {
+                return Ok(FontId(existing_ix));
+            }
+
+            let loaded_font = self
+                .font_system
+                .get_font(*db_id)
                 .context("Could not load font")?;
 
-            // HACK: To let the storybook run and render Windows caption icons. We should actually do better font fallback.
-            let allowed_bad_font_names = [
-                "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
-                "Segoe Fluent Icons",
-            ];
-
-            if font.as_swash().charmap().map('m') == 0
+            if loaded_font.as_swash().charmap().map('m') == 0
                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
             {
-                self.font_system.db_mut().remove_face(font.id());
+                self.font_system.db_mut().remove_face(loaded_font.id());
                 continue;
-            };
+            }
 
             let font_id = FontId(self.loaded_fonts.len());
-            loaded_font_ids.push(font_id);
             self.loaded_fonts.push(LoadedFont {
-                font,
-                features: features.try_into()?,
-                is_known_emoji_font: check_is_known_emoji_font(&postscript_name),
+                font: loaded_font,
+                features,
+                is_known_emoji_font: check_is_known_emoji_font(postscript_name),
             });
+            return Ok(font_id);
         }
-
-        Ok(loaded_font_ids)
     }
 
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
@@ -278,6 +324,8 @@ impl CosmicTextSystemState {
             params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
             params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
         );
+        // mdview: borrow the cached SwashImage instead of cloning its bitmap
+        // buffer just to read its placement rectangle.
         let image = self
             .swash_cache
             .get_image(
@@ -291,7 +339,7 @@ impl CosmicTextSystemState {
                 )
                 .0,
             )
-            .clone()
+            .as_ref()
             .with_context(|| format!("no image for {params:?} in font {font:?}"))?;
         Ok(Bounds {
             origin: point(image.placement.left.into(), (-image.placement.top).into()),
@@ -314,20 +362,25 @@ impl CosmicTextSystemState {
                 params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
                 params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
             );
+            // mdview: move the rasterized bitmap out of swash_cache instead of
+            // cloning and retaining it forever; GPUI caches glyphs in the GPU atlas.
+            let cache_key = CacheKey::new(
+                font.id(),
+                params.glyph_id.0 as u16,
+                (params.font_size * params.scale_factor).into(),
+                (subpixel_shift.x, subpixel_shift.y.trunc()),
+                cosmic_text::CacheKeyFlags::empty(),
+            )
+            .0;
             let mut image = self
                 .swash_cache
-                .get_image(
-                    &mut self.font_system,
-                    CacheKey::new(
-                        font.id(),
-                        params.glyph_id.0 as u16,
-                        (params.font_size * params.scale_factor).into(),
-                        (subpixel_shift.x, subpixel_shift.y.trunc()),
-                        cosmic_text::CacheKeyFlags::empty(),
-                    )
-                    .0,
-                )
-                .clone()
+                .image_cache
+                .remove(&cache_key)
+                .flatten()
+                .or_else(|| {
+                    self.swash_cache
+                        .get_image_uncached(&mut self.font_system, cache_key)
+                })
                 .with_context(|| format!("no image for {params:?} in font {font:?}"))?;
 
             if params.is_emoji {
@@ -412,12 +465,17 @@ impl CosmicTextSystemState {
         let layout = layout_lines.first().unwrap();
 
         let mut runs: Vec<ShapedRun> = Vec::new();
+        let mut probed_fallback = false;
         for glyph in &layout.glyphs {
             let mut font_id = FontId(glyph.metadata);
             let mut loaded_font = self.loaded_font(font_id);
             if loaded_font.font.id() != glyph.font_id {
+                probed_fallback = true;
                 font_id = self.font_id_for_cosmic_id(glyph.font_id);
                 loaded_font = self.loaded_font(font_id);
+            }
+            if glyph.glyph_id == 0 {
+                probed_fallback = true;
             }
             let is_emoji = loaded_font.is_known_emoji_font;
 
@@ -446,14 +504,66 @@ impl CosmicTextSystemState {
             }
         }
 
-        LineLayout {
+        let result = LineLayout {
             font_size,
             width: layout.w.into(),
             ascent: layout.max_ascent.into(),
             descent: layout.max_descent.into(),
             runs,
             len: text.len(),
+        };
+
+        // mdview: if cosmic-text's linear fallback scan mmapped many unrelated
+        // system fonts that were not selected, unshare them and drop its
+        // internal font cache so they don't stay resident forever.
+        if probed_fallback {
+            self.evict_unused_probed_fonts();
         }
+
+        result
+    }
+
+    // mdview: drop cosmic-text's probed fallback fonts that were never added
+    // to `loaded_fonts`, releasing both their parsed heap tables and mmaps.
+    fn evict_unused_probed_fonts(&mut self) {
+        const MAX_UNUSED_MAPPED_FACES: usize = 8;
+        let used_paths: Vec<std::path::PathBuf> = self
+            .loaded_fonts
+            .iter()
+            .filter_map(|lf| self.font_system.db().face(lf.font.id()))
+            .filter_map(|face| match &face.source {
+                cosmic_text::fontdb::Source::SharedFile(path, _)
+                | cosmic_text::fontdb::Source::File(path) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+
+        let unused_ids: Vec<cosmic_text::fontdb::ID> = self
+            .font_system
+            .db()
+            .faces()
+            .filter(|face| {
+                matches!(
+                    &face.source,
+                    cosmic_text::fontdb::Source::SharedFile(path, _) if !used_paths.contains(path)
+                )
+            })
+            .map(|face| face.id)
+            .collect();
+
+        if unused_ids.len() <= MAX_UNUSED_MAPPED_FACES {
+            return;
+        }
+
+        let placeholder = FontSystem::new_with_locale_and_db(
+            String::new(),
+            cosmic_text::fontdb::Database::new(),
+        );
+        let (locale, mut db) = std::mem::replace(&mut self.font_system, placeholder).into_locale_and_db();
+        for id in unused_ids {
+            db.make_face_data_unshared(id);
+        }
+        self.font_system = FontSystem::new_with_locale_and_db(locale, db);
     }
 }
 
