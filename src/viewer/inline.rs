@@ -211,4 +211,17 @@ mod tests {
             && s.background_color == Some(Theme::dark().selection)
             && s.underline.is_some()));
     }
+
+    #[test]
+    fn strike_and_delimiters_have_distinct_styles() {
+        let raw = "~~removed~~";
+        let shown = DisplayText::new(raw, &markdown::edit_spans(raw), Some(4..4), 0);
+        for theme in [Theme::dark(), Theme::light()] {
+            let runs = shown.highlights(theme, 0..0);
+            assert_eq!(runs[0].0, 0..2);
+            assert_eq!(runs[0].1.color, Some(theme.muted));
+            assert!(runs[1].1.strikethrough.is_some());
+            assert_eq!(runs[2].1.color, Some(theme.muted));
+        }
+    }
 }
