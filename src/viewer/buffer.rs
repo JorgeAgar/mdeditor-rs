@@ -208,11 +208,32 @@ impl Buffer {
             if let Some(prev) = self.undo.back_mut()
                 && prev.after > mark
                 && prev.after != self.saved_revision
-                && prev.start + prev.new.len() == change.start
+                && change.start <= prev.start + prev.new.len()
+                && change.start + change.old.len() >= prev.start
             {
-                prev.old.push_str(&change.old);
-                prev.new.push_str(&change.new);
+                let p_start = prev.start;
+                let p_end = p_start + prev.new.len();
+                let c_start = change.start;
+                let c_end = c_start + change.old.len();
+                let left = p_start.saturating_sub(c_start);
+                let right = c_end.saturating_sub(p_end);
+                let inner_start = c_start.saturating_sub(p_start);
+                let inner_end = c_end.min(p_end) - p_start;
+                debug_assert_eq!(
+                    &prev.new[inner_start..inner_end],
+                    &change.old[left..change.old.len() - right]
+                );
+                self.history_bytes -=
+                    prev.old.len() + prev.new.len() + change.old.len() + change.new.len();
+                let mut old = String::with_capacity(left + prev.old.len() + right);
+                old.push_str(&change.old[..left]);
+                old.push_str(&prev.old);
+                old.push_str(&change.old[change.old.len() - right..]);
+                prev.old = old;
+                prev.new.replace_range(inner_start..inner_end, &change.new);
+                prev.start = p_start.min(c_start);
                 prev.after = change.after;
+                self.history_bytes += prev.old.len() + prev.new.len();
             } else {
                 self.undo.push_back(change);
             }

@@ -369,7 +369,9 @@ impl Viewer {
                     if let Some(ed) = this.editor()
                         && let Some(at) = ed.hit(e.position)
                     {
+                        ed.vim.leave_visual(&ed.buffer);
                         ed.select_at(at, e);
+                        ed.vim.reset_insert(&ed.buffer);
                         cx.notify();
                     }
                 }),
@@ -589,6 +591,13 @@ impl Viewer {
                 "backspace" | "delete" => delete_key(b, ed.live.as_ref(), key, false),
                 _ => return,
             }
+        }
+        let moved = matches!(
+            key,
+            "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+        );
+        if moved {
+            ed.vim.reset_insert(&ed.buffer);
         }
         self.reveal_caret();
         cx.stop_propagation();

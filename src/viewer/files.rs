@@ -39,6 +39,9 @@ impl Tab {
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
+        if ed.source {
+            ed.vim.escape(&mut ed.buffer);
+        }
         ed.source = false;
         ed.buffer.virtual_line = None;
         if ed.live.take().is_some() && self.rows.is_empty() {

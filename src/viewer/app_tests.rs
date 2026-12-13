@@ -6196,3 +6196,70 @@ fn multi_block_live_selection_highlights_quotes_and_drags_across_tables() {
         assert!(ed.buffer.text[ed.buffer.selection()].contains("Quoted"));
     });
 }
+
+#[test]
+fn vim_escape_exits_live_preview_source_toggle_resets_state_and_insert_arrows_keep_dot_clean() {
+    let dir = TempDir::new("vim-core");
+    let path = dir.join("doc.md");
+    std::fs::write(
+        &path,
+        "First paragraph\n\nSecond paragraph\n\nThird paragraph",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    v.update(cx, |v, _| {
+        v.prefs = Preferences::read(Some(dir.join("prefs.json")));
+    });
+    settings_click(cx, "settings-button");
+    settings_click(cx, "vim");
+    settings_click(cx, "save-settings");
+
+    // #21: Escape in clean Normal mode exits Live Preview.
+    let p0 = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p0, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(
+        with_tab(&v, cx, |t| t.live().is_none()),
+        "Escape in clean Vim Normal mode must exit Live Preview"
+    );
+
+    // #22: Toggling Source -> Preview while in Visual mode resets Vim state so clicking
+    // another paragraph and pressing `d` does not silently delete everything in between.
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("g g v");
+    assert_eq!(
+        cx.update(|_, cx| v.read(cx).vim_state().unwrap().label()),
+        "VISUAL"
+    );
+    cx.dispatch_action(ToggleEdit);
+    assert_eq!(
+        cx.update(|_, cx| v.read(cx).vim_state().unwrap().label()),
+        "NORMAL"
+    );
+    let p2 = text_point(&v, cx, &[2], 2);
+    cx.simulate_click(p2, Default::default());
+    cx.simulate_keystrokes("d");
+    assert!(
+        with_tab(&v, cx, |t| {
+            t.editor
+                .as_ref()
+                .unwrap()
+                .buffer
+                .text
+                .contains("First paragraph")
+        }),
+        "toggling Source -> Preview must clear Visual mode before returning to Preview"
+    );
+
+    // #25: Moving with arrow keys during Vim Insert mode must not capture intervening lines into `.`.
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("escape g g i down down");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("escape G .");
+    let text = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone());
+    assert_eq!(
+        text, "First paragraph\n\n!Second paragraph\n\n!Third paragraph",
+        "`.` repeat must only insert `!`, not intervening lines"
+    );
+}
