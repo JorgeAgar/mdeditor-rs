@@ -4295,6 +4295,116 @@ fn obsidian_checkbox_click_is_an_undoable_markdown_edit() {
 }
 
 #[test]
+fn nested_and_quoted_task_checkboxes_toggle_the_clicked_item() {
+    let dir = TempDir::new("nested-task");
+    let path = dir.join("Tasks.md");
+    let initial = "- [ ] Parent\n  - [ ] Child\n\n- Plain\n  - [ ] Sub\n\n> [!NOTE]\n> - [ ] First\n> - [ ] Second\n";
+    std::fs::write(&path, initial).unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+
+    // Click nested `Child` checkbox: must toggle Child, not Parent.
+    let mut child = text_point(&v, cx, &[0, 0, 1, 0, 0], 0);
+    child.x -= px(16.);
+    cx.simulate_click(child, Default::default());
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "- [ ] Parent\n  - [x] Child\n\n- Plain\n  - [ ] Sub\n\n> [!NOTE]\n> - [ ] First\n> - [ ] Second\n"
+    );
+
+    // Click nested `Sub` under a plain bullet (item 1 of the same loose list).
+    let mut sub = text_point(&v, cx, &[0, 1, 1, 0, 0], 0);
+    sub.x -= px(16.);
+    cx.simulate_click(sub, Default::default());
+
+    // Click `Second` inside a callout blockquote (block 1).
+    let mut quoted = text_point(&v, cx, &[1, 0, 1, 0], 0);
+    quoted.x -= px(16.);
+    cx.simulate_click(quoted, Default::default());
+
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "- [ ] Parent\n  - [x] Child\n\n- Plain\n  - [x] Sub\n\n> [!NOTE]\n> - [ ] First\n> - [x] Second\n"
+    );
+}
+
+#[test]
+fn preview_links_work_in_tables_while_focused_and_on_linked_images() {
+    let dir = TempDir::new("preview-links");
+    let other = dir.join("other.md");
+    std::fs::write(&other, "# Other\n\nTarget doc.\n").unwrap();
+    image::RgbaImage::new(60, 40)
+        .save(dir.join("badge.png"))
+        .unwrap();
+
+    // 1. Links inside tables open directly on click without entering cell edit.
+    let main = dir.join("main.md");
+    std::fs::write(
+        &main,
+        "First paragraph.\n\n| [Go](other.md) | plain |\n| --- | --- |\n| a | b |\n\n[Second](other.md)\n\n[![badge](badge.png)](other.md)\n",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(main.clone())]);
+
+    let table_link = text_point(&v, cx, &[1, 0, 0], 1);
+    cx.simulate_click(table_link, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| t.title.to_string()),
+        "other.md",
+        "clicking a link inside a table must open it"
+    );
+    assert!(with_tab(&v, cx, |t| t.live().is_none()));
+
+    // 2. Switch back to main.md, focus paragraph 1 (live == true), then click link in paragraph 2.
+    cx.dispatch_action(PrevTab);
+    assert_eq!(with_tab(&v, cx, |t| t.title.to_string()), "main.md");
+    let p1 = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p1, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+
+    let p2_link = text_point(&v, cx, &[2], 2);
+    cx.simulate_click(p2_link, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| t.title.to_string()),
+        "other.md",
+        "clicking a link while another row is live-focused must open it"
+    );
+    assert!(with_tab(&v, cx, |t| t.live().is_none()));
+
+    // 3. Clicking a linked image opens its target without also activating live_click,
+    //    both while unfocused and while another row is live-focused.
+    cx.dispatch_action(PrevTab);
+    cx.simulate_keystrokes("escape");
+    assert!(with_tab(&v, cx, |t| t.live().is_none()));
+    let content_left = text_point(&v, cx, &[0], 0).x;
+    let img_bounds = with_tab(&v, cx, |t| t.list.bounds_for_item(4).unwrap());
+    let img_click = point(content_left + px(10.), img_bounds.center().y);
+    cx.simulate_click(img_click, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| t.title.to_string()),
+        "other.md",
+        "clicking a linked image must open its destination"
+    );
+    assert!(
+        with_tab(&v, cx, |t| t.live().is_none()),
+        "clicking a linked image must not trigger live_click in the destination tab"
+    );
+
+    // Also verify clicking the linked image while paragraph 1 is focused.
+    cx.dispatch_action(PrevTab);
+    cx.simulate_click(p1, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_click(img_click, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| t.title.to_string()),
+        "other.md",
+        "clicking a linked image while another row is live-focused must open it"
+    );
+    assert!(with_tab(&v, cx, |t| t.live().is_none()));
+}
+
+#[test]
 fn obsidian_formatting_and_pairs_preserve_the_caret() {
     let (v, cx) = open(vec![]);
     cx.dispatch_action(NewFile);

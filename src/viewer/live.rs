@@ -98,40 +98,118 @@ impl Tab {
         self.editor.as_ref()?.live.as_ref()
     }
 
+    pub(super) fn is_link_at(&self, p: Point<Pixels>) -> bool {
+        self.hits.borrow().iter().any(|h| {
+            !h.links.is_empty()
+                && h.layout.bounds().contains(&p)
+                && h.layout
+                    .index_for_position(p)
+                    .is_ok_and(|ix| h.links.iter().any(|r| r.contains(&ix)))
+        })
+    }
+
     fn toggle_task(&mut self, ix: usize, p: Point<Pixels>) -> bool {
         if self.code_body(ix).is_some() {
             return false;
         }
         let active = self.live().filter(|l| l.ix == ix);
-        let left = if let Some(live) = active {
-            live.layout
+        if let Some(live) = active {
+            let left = live
+                .layout
                 .borrow()
                 .as_ref()
-                .map(|layout| layout.bounds().left())
-        } else {
-            self.hits
-                .borrow()
-                .iter()
-                .map(|hit| hit.layout.bounds())
-                .find(|r| r.top() <= p.y && p.y < r.bottom())
-                .map(|r| r.left())
-        };
-        // The 14px checkbox sits one 8px gap before the text.
-        if !left.is_some_and(|x| (px(8.)..=px(22.)).contains(&(x - p.x))) {
-            return false;
+                .map(|layout| layout.bounds().left());
+            // The 14px checkbox sits one 8px gap before the text.
+            if !left.is_some_and(|x| (px(8.)..=px(22.)).contains(&(x - p.x))) {
+                return false;
+            }
+            let start = live.range.start;
+            let b = &mut self.editor.as_mut().unwrap().buffer;
+            let raw = &b.text[b.line(b.row(start))];
+            let quote = commands::quote_prefix(raw);
+            let Some(prefix) = commands::prefix(&raw[quote.len()..]) else {
+                return false;
+            };
+            let Some(done) = prefix.task else {
+                return false;
+            };
+            let at = start + quote.len() + prefix.len - 3;
+            b.edit(at..at + 1, if done { " " } else { "x" });
+            self.preview();
+            return true;
         }
-        let start = active.map_or_else(|| self.row_bytes(ix).start, |l| l.range.start);
+        let hit_key = {
+            let hits = self.hits.borrow();
+            hits.iter()
+                .find(|hit| {
+                    let r = hit.layout.bounds();
+                    r.top() <= p.y
+                        && p.y < r.bottom()
+                        && (px(8.)..=px(22.)).contains(&(r.left() - p.x))
+                })
+                .map(|hit| hit.key.clone())
+        };
+        let Some(hit_key) = hit_key else {
+            return false;
+        };
+        let mut tasks = Vec::new();
+        collect_row_tasks(&self.doc, &self.rows[ix], &mut tasks);
+        // Match the deepest task ListItem whose first block contains `hit_key`
+        // (its checkbox sits beside block 0 of that item).
+        let Some(ordinal) = tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| {
+                hit_key.0.starts_with(path.as_slice()) && hit_key.0.get(path.len()) == Some(&0)
+            })
+            .max_by_key(|(_, path)| path.len())
+            .map(|(i, _)| i)
+        else {
+            return false;
+        };
+        let range = self.row_bytes(ix);
         let b = &mut self.editor.as_mut().unwrap().buffer;
-        let Some(prefix) = commands::prefix(&b.text[b.line(b.row(start))]) else {
-            return false;
-        };
-        let Some(done) = prefix.task else {
-            return false;
-        };
-        let at = start + prefix.len - 3;
-        b.edit(at..at + 1, if done { " " } else { "x" });
-        self.preview();
-        true
+        let first_line = b.row(range.start);
+        let last_line = b.row(range.end.saturating_sub(1).max(range.start));
+        let mut seen = 0;
+        let mut fence: Option<(u8, usize)> = None;
+        for row in first_line..=last_line {
+            let line = b.line(row);
+            let raw = &b.text[line.clone()];
+            let quote = commands::quote_prefix(raw);
+            let body = &raw[quote.len()..];
+            let trimmed = body.trim_start();
+            if let Some((ch, len)) = fence {
+                let n = trimmed.bytes().take_while(|&c| c == ch).count();
+                if n >= len && trimmed[n..].trim().is_empty() {
+                    fence = None;
+                }
+                continue;
+            }
+            if let Some(&ch) = trimmed
+                .as_bytes()
+                .first()
+                .filter(|c| matches!(c, b'`' | b'~'))
+            {
+                let n = trimmed.bytes().take_while(|&c| c == ch).count();
+                if n >= 3 && (ch == b'~' || !trimmed[n..].contains('`')) {
+                    fence = Some((ch, n));
+                    continue;
+                }
+            }
+            if let Some(prefix) = commands::prefix(body)
+                && let Some(done) = prefix.task
+            {
+                if seen == ordinal {
+                    let at = line.start + quote.len() + prefix.len - 3;
+                    b.edit(at..at + 1, if done { " " } else { "x" });
+                    self.preview();
+                    return true;
+                }
+                seen += 1;
+            }
+        }
+        false
     }
 
     pub(super) fn is_table_at(&self, p: Point<Pixels>) -> bool {
@@ -934,4 +1012,60 @@ fn source_offset(raw: &str, visible: &str, at: usize) -> usize {
         return start + at.clamp(word.start, word.end) - word.start;
     }
     selection::floor_boundary(raw, at.min(raw.len()))
+}
+
+fn collect_row_tasks(doc: &Document, row: &crate::rows::Row, out: &mut Vec<Vec<u32>>) {
+    let mut path: Vec<u32> = render::row_path(row)
+        .into_iter()
+        .map(|i| i as u32)
+        .collect();
+    match *row {
+        crate::rows::Row::Block(block) => collect_block_tasks(&doc.blocks[block], &mut path, out),
+        crate::rows::Row::ListItem { block, item, .. } => {
+            if let Block::List { items, .. } = &doc.blocks[block] {
+                collect_item_tasks(&items[item], &mut path, out);
+            }
+        }
+        crate::rows::Row::QuoteBlock { block, child, .. } => {
+            if let Block::Quote { blocks, .. } = &doc.blocks[block] {
+                collect_block_tasks(&blocks[child], &mut path, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_block_tasks(block: &Block, path: &mut Vec<u32>, out: &mut Vec<Vec<u32>>) {
+    match block {
+        Block::List { items, .. } => {
+            for (i, item) in items.iter().enumerate() {
+                path.push(i as u32);
+                collect_item_tasks(item, path, out);
+                path.pop();
+            }
+        }
+        Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
+            for (j, child) in blocks.iter().enumerate() {
+                path.push(j as u32);
+                collect_block_tasks(child, path, out);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_item_tasks(
+    item: &crate::markdown::ListItem,
+    path: &mut Vec<u32>,
+    out: &mut Vec<Vec<u32>>,
+) {
+    if item.checked.is_some() {
+        out.push(path.clone());
+    }
+    for (j, child) in item.blocks.iter().enumerate() {
+        path.push(j as u32);
+        collect_block_tasks(child, path, out);
+        path.pop();
+    }
 }
