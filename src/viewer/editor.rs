@@ -10,6 +10,44 @@ use std::ops::Range;
 const HEIGHT: f32 = 24.;
 const PAD: f32 = 16.;
 
+fn gutter_label(row: usize, caret: usize, theme: Theme, body: TextRun) -> (String, TextRun) {
+    let label = vim::number(row, caret).to_string();
+    let style = TextRun {
+        len: label.len(),
+        color: if row == caret {
+            theme.accent
+        } else {
+            theme.muted
+        },
+        ..body
+    };
+    (label, style)
+}
+
+#[test]
+fn vim_gutter_styles_the_number_independently_of_the_source_line() {
+    for theme in [Theme::dark(), Theme::light()] {
+        let heading = TextRun {
+            len: 15,
+            font: gpui::font("monospace"),
+            color: theme.link,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        for (row, expected, color) in [
+            (99, "100", theme.accent),
+            (100, "1", theme.muted),
+            (0, "99", theme.muted),
+        ] {
+            let (label, style) = gutter_label(row, 99, theme, heading.clone());
+            assert_eq!(label, expected);
+            assert_eq!(style.len, expected.len());
+            assert_eq!(style.color, color);
+        }
+    }
+}
+
 pub(super) struct Editor {
     pub buffer: Buffer,
     pub vim: vim::State,
@@ -184,21 +222,10 @@ impl Editor {
             }
             let y = bounds.top() + px(PAD) + height * row as f32 - self.scroll.y;
             if vim {
-                let number = vim::number(row, caret).to_string();
-                let number = window.text_system().shape_line(
-                    number.clone().into(),
-                    px(14.),
-                    &[TextRun {
-                        len: number.len(),
-                        color: if row == caret {
-                            theme.accent
-                        } else {
-                            theme.muted
-                        },
-                        ..run
-                    }],
-                    None,
-                );
+                let (label, style) = gutter_label(row, caret, theme, run);
+                let number = window
+                    .text_system()
+                    .shape_line(label.into(), px(14.), &[style], None);
                 let _ = number.paint(point(left - px(16.) - number.width, y), height, window, cx);
             }
             self.visible.push((range.start, point(left, y), line));
