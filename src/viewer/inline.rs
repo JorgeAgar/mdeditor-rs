@@ -100,6 +100,7 @@ impl DisplayText {
             let mut start = 0;
             for line in raw.split('\n') {
                 let end = start + line.len();
+                let bar_end = if line.ends_with('\r') { end - 1 } else { end };
                 let quote = commands::quote_prefix(line);
                 if !quote.is_empty() {
                     if let Some(focus) = &focus {
@@ -109,7 +110,7 @@ impl DisplayText {
                         changes.push((start, style, true));
                         changes.push((start + quote.len(), style, false));
                         for (i, _) in quote.match_indices('>') {
-                            bars.push((start + i, end));
+                            bars.push((start + i, bar_end));
                             if active {
                                 break;
                             }
@@ -183,9 +184,12 @@ impl DisplayText {
             out.bars.push((out.display(start), out.display(end)));
         }
         changes.sort_unstable();
-        let hashes = raw.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && raw[hashes..].starts_with(' ') {
-            out.styles.push((0..hashes, MARKER));
+        let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+        let bom = raw.len() - body.len();
+        let hashes = body.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && body[hashes..].starts_with(' ') {
+            out.styles
+                .push((out.display(bom)..out.display(bom + hashes), MARKER));
         }
         let mut counts = [0usize; 7];
         let mut style = 0;

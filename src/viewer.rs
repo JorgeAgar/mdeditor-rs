@@ -1189,7 +1189,24 @@ impl Viewer {
         Some(selection::copy_text(&tab.doc, sel)).filter(|t| !t.is_empty())
     }
 
+    pub fn request_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.may_close(CloseRequest::Quit, cx)
+    }
+
     fn copy(&self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.active()
+            && let Some(ed) = tab.editor.as_ref().filter(|e| e.source || e.live.is_some())
+        {
+            if let Some(grid) = ed.live.as_ref().and_then(|l| l.grid) {
+                cx.write_to_clipboard(ClipboardItem::new_string(grid.copied(&ed.buffer)));
+                return;
+            }
+            let sel = ed.buffer.selection();
+            if !sel.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(ed.buffer.text[sel].to_owned()));
+            }
+            return;
+        }
         if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -1208,6 +1225,16 @@ impl Viewer {
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.active_mut() {
+            if let Some(ed) = tab.editor.as_mut().filter(|e| e.source || e.live.is_some()) {
+                let end = ed.buffer.text.len();
+                ed.buffer.goto(0, false);
+                ed.buffer.goto(end, true);
+                if ed.live.is_some() {
+                    tab.update_live();
+                }
+                cx.notify();
+                return;
+            }
             tab.selection = selection::select_all(&tab.doc);
             self.share_primary(cx);
             cx.notify();

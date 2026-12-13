@@ -6324,3 +6324,86 @@ fn vim_table_gutter_offset_zoomed_paging_and_ctrl_r_settings_guard() {
         "200% zoom Ctrl+F must advance fewer lines than 100% (100%={row_100}, 200%={row_200})"
     );
 }
+
+#[test]
+fn utf8_bom_on_line_zero_keeps_tables_tasks_headings_and_code_editable() {
+    let dir = TempDir::new("bom-line0");
+
+    // Table on line 0 with UTF-8 BOM.
+    let table = dir.join("table.md");
+    std::fs::write(&table, "\u{feff}| A | B |\n| --- | --- |\n| 1 | 2 |").unwrap();
+    let (v, cx) = open(vec![load(table)]);
+    let col_b = text_point(&v, cx, &[0, 0, 1], 0);
+    cx.simulate_click(col_b, Default::default());
+    cx.simulate_input("X");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "\u{feff}| A | XB |\n| --- | --- |\n| 1 | 2 |"
+    );
+
+    // Task checkbox on line 0 with UTF-8 BOM.
+    let task = dir.join("task.md");
+    std::fs::write(&task, "\u{feff}- [ ] first\n").unwrap();
+    let (v, cx) = open(vec![load(task.clone())]);
+    let mut p = text_point(&v, cx, &[0, 0, 0], 0);
+    p.x -= px(16.);
+    cx.simulate_click(p, Default::default());
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(task).unwrap(),
+        "\u{feff}- [x] first\n"
+    );
+
+    // Fenced code on line 0 with UTF-8 BOM.
+    let code = dir.join("code.md");
+    std::fs::write(&code, "\u{feff}```rust\nlet x = 1;\n```").unwrap();
+    let (v, cx) = open(vec![load(code)]);
+    let p = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().code.is_some()));
+
+    // Heading on line 0 with UTF-8 BOM keeps heading style in Live Preview.
+    let heading = dir.join("heading.md");
+    std::fs::write(&heading, "\u{feff}# Title").unwrap();
+    let (v, cx) = open(vec![load(heading)]);
+    let p = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p, Default::default());
+    assert_eq!(with_tab(&v, cx, |t| t.live_row().unwrap().heading), Some(1));
+}
+
+#[test]
+fn copy_and_select_all_actions_work_in_source_and_crlf_quote_bar_stays_on_its_line() {
+    let dir = TempDir::new("source-edit-menu");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "Alpha beta\nGamma").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // #18: Edit -> Select All and Edit -> Copy actions work in Source mode.
+    cx.dispatch_action(ToggleEdit);
+    assert!(with_tab(&v, cx, |t| t.editing()));
+    cx.dispatch_action(SelectAll);
+    cx.dispatch_action(CopySelection);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("Alpha beta\nGamma")
+    );
+
+    // #18: request_quit returns false and arms confirm_close when a tab is dirty.
+    cx.simulate_input("changed");
+    let may_quit = v.update(cx, |v, cx| v.request_quit(cx));
+    assert!(!may_quit);
+    assert!(with_tab(&v, cx, |t| {
+        t.confirm_close == Some(CloseRequest::Quit)
+    }));
+
+    // #30: CRLF blockquote accent bar end index stays on line 0 (does not bleed into line 1).
+    let raw = "> > inner\r\n> outer";
+    let display = super::inline::DisplayText::new(raw, &[], Some(13..13), 0);
+    assert!(display.bars.len() >= 2);
+    let inner_bar = display.bars[1];
+    assert!(
+        !display.text[inner_bar.0..inner_bar.1].contains('\n'),
+        "CRLF inner blockquote bar must stop before the next line: bar={inner_bar:?}, text={:?}",
+        display.text
+    );
+}

@@ -85,7 +85,6 @@ fn main() {
     app.run(move |cx: &mut App| {
         let (loaded, preferences) = preload.join().unwrap_or_default();
         preferences.install(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
         #[cfg(not(target_os = "macos"))]
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -127,6 +126,22 @@ fn serve_paths(
         .map(|e| e.downgrade())
         .unwrap_or_else(|_| WeakEntity::new_invalid());
     let tracked = Rc::new(RefCell::new((window, viewer)));
+    let quit_tracked = tracked.clone();
+    cx.on_action(move |_: &Quit, cx| {
+        let (window, _) = *quit_tracked.borrow();
+        let may_quit = window
+            .update(cx, |viewer, window, cx| {
+                let ok = viewer.request_quit(cx);
+                if !ok {
+                    window.activate_window();
+                }
+                ok
+            })
+            .unwrap_or(true);
+        if may_quit {
+            cx.quit();
+        }
+    });
     let open_tracked = tracked.clone();
     cx.on_action(move |_: &Open, cx| {
         // Read via `WeakEntity` rather than `WindowHandle` so dispatching

@@ -45,7 +45,9 @@ impl Tab {
             return None;
         };
         let opening = self.source_line(b, ix - part);
-        let marker = b.text[b.line(opening)].trim_start();
+        let marker = b.text[b.line(opening)]
+            .trim_start_matches('\u{feff}')
+            .trim_start();
         if !marker.starts_with("```") && !marker.starts_with("~~~") {
             return None;
         }

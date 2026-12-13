@@ -16,7 +16,11 @@ impl Tab {
             Row::QuoteBlock { child, .. } => Some(child),
             Row::CodeChunk { first: false, .. } => {
                 let line = b.row(start);
-                let text = b.text.get(start..).unwrap_or_default();
+                let text = b
+                    .text
+                    .get(start..)
+                    .unwrap_or_default()
+                    .trim_start_matches('\u{feff}');
                 let fence = usize::from(text.starts_with("```") || text.starts_with("~~~"));
                 return line + fence + part * CODE_CHUNK_LINES;
             }

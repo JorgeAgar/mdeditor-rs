@@ -58,7 +58,7 @@ impl Grid {
         Self::new(cell, head)
     }
 
-    fn copied(self, b: &Buffer) -> String {
+    pub(in crate::viewer) fn copied(self, b: &Buffer) -> String {
         let mut widths = vec![3; self.cols().count()];
         let mut data = Vec::new();
         for row in self.rows() {

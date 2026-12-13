@@ -611,9 +611,10 @@ impl Tab {
         live.rendered.replace(Some(display.clone()));
         let mut text = display.text.clone();
         text.push(' ');
-        let hashes = raw.bytes().take_while(|&c| c == b'#').count();
+        let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+        let hashes = body.bytes().take_while(|&c| c == b'#').count();
         let heading =
-            ((1..=6).contains(&hashes) && raw[hashes..].starts_with(' ') && !raw.contains('\n'))
+            ((1..=6).contains(&hashes) && body[hashes..].starts_with(' ') && !raw.contains('\n'))
                 .then_some(hashes as u8);
         Some(LiveRow {
             ix: live.ix,
@@ -647,7 +648,7 @@ pub(super) struct LiveRow {
     pub cell: Option<table::Cell>,
     pub trailing: bool,
     code: Option<code::Code>,
-    heading: Option<u8>,
+    pub(super) heading: Option<u8>,
     rule: bool,
     display: Rc<DisplayText>,
     compact: bool,
