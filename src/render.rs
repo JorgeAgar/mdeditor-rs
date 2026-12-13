@@ -84,6 +84,8 @@ pub struct TextHit {
     pub text: SharedString,
     /// Laid out and positioned (prepainted) this frame.
     pub layout: TextLayout,
+    /// Clickable link/footnote byte ranges within `text`.
+    pub links: Vec<Range<usize>>,
 }
 
 /// The texts the current frame drew, in no particular order. The viewer
@@ -1178,6 +1180,7 @@ fn selectable(
         base,
         text,
         layout: styled.layout().clone(),
+        links: Vec::new(),
     };
     (styled, hit)
 }
@@ -1349,6 +1352,7 @@ fn image(i: &Image, rcx: &RenderCx, ids: &mut IdGen) -> AnyElement {
         let viewer = rcx.viewer.clone();
         let base = rcx.base_dir.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
             open_link(&viewer, &base, &url, window, cx)
         }
     });
@@ -1359,12 +1363,16 @@ fn image(i: &Image, rcx: &RenderCx, ids: &mut IdGen) -> AnyElement {
             .id(ids.next())
             .text_color(t.link)
             .cursor_pointer()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(format!("[image: {alt}]"));
         return match follow {
             Some(follow) => el.on_click(follow),
             None => {
                 let url = i.url.clone();
-                el.on_click(move |_, _, cx| cx.open_url(&url))
+                el.on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&url);
+                })
             }
         }
         .into_any_element();
@@ -1383,7 +1391,11 @@ fn image(i: &Image, rcx: &RenderCx, ids: &mut IdGen) -> AnyElement {
                 .child(format!("[image: {alt}]"))
                 .into_any_element()
         })
-        .when_some(follow, |el, follow| el.cursor_pointer().on_click(follow))
+        .when_some(follow, |el, follow| {
+            el.cursor_pointer()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(follow)
+        })
         .into_any_element()
 }
 
@@ -1445,11 +1457,12 @@ fn rich_text(
         runs.push(plain(rt.text.len() - pos));
     }
 
-    let (styled, hit) = selectable(SharedString::from(rt.text.clone()), runs, 0, rcx, c);
+    let (styled, mut hit) = selectable(SharedString::from(rt.text.clone()), runs, 0, rcx, c);
     if rt.links.is_empty() {
         return Selectable::new(styled.into_any_element(), hit, rcx).into_any_element();
     }
     let (ranges, link_ids) = rt.link_ranges();
+    hit.links = ranges.clone();
     let links = rt.links.clone();
     let viewer = rcx.viewer.clone();
     let base = rcx.base_dir.clone();

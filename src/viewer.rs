@@ -841,6 +841,9 @@ impl Viewer {
             None => self.tabs.active_mut(),
         };
         let Some(tab) = tab else { return };
+        if tab.live().is_some() {
+            tab.preview();
+        }
         if let Some(place) = find(&tab.doc.blocks)
             && let Some(row_ix) = tab.rows.row_for_place(place)
         {
@@ -1899,7 +1902,16 @@ impl Render for Viewer {
                                     .active()
                                     .is_some_and(|t| !t.editing() && t.is_table_at(e.position))
                             {
-                                this.live_click(e, cx);
+                                let on_link = !e.modifiers.shift
+                                    && e.click_count <= 1
+                                    && this.tabs.active().is_some_and(|t| t.is_link_at(e.position));
+                                if on_link {
+                                    if let Some(tab) = this.tabs.active_mut() {
+                                        tab.selection = None;
+                                    }
+                                } else {
+                                    this.live_click(e, cx);
+                                }
                             } else if this.editor().is_none() {
                                 this.start_selection(e, cx);
                             }
