@@ -373,6 +373,7 @@ impl Tab {
         ed.buffer.goto(at, false);
         ed.buffer.last_change = None;
         ed.last_preview = None;
+        ed.resume_preview = None;
         ed.live = Some(Live {
             ix: low,
             grid: None,
@@ -812,7 +813,7 @@ impl Viewer {
                 return;
             };
             range
-        } else if ed.same_preview(top) {
+        } else if ed.same_resume(top) || ed.same_preview(top) {
             ed.buffer.head..ed.buffer.head
         } else {
             let at = tab.row_bytes(top.item_ix).start;

@@ -1120,7 +1120,11 @@ impl Viewer {
             }
         };
         let dragging = drag.is_some();
-        let origin = TAB_BAR_HEIGHT;
+        let origin = if tab.warning.is_some() && !tab.editing() {
+            f32::from(tab.list.viewport_bounds().top()).max(TAB_BAR_HEIGHT)
+        } else {
+            TAB_BAR_HEIGHT
+        };
         let idle = theme.muted.opacity(0.45);
         let active = theme.muted.opacity(0.8);
         Some(
@@ -1594,6 +1598,7 @@ impl Render for Viewer {
                 // A hidden tab cannot receive the release of a handle drag.
                 tab.cancel_grid_drag();
                 tab.motion.stop();
+                tab.confirm_close = None;
             } else if tab.editing() && tab.advance_motion(Instant::now()) {
                 window.request_animation_frame();
             }
@@ -1774,10 +1779,14 @@ impl Render for Viewer {
             None => self.render_empty(&theme).into_any_element(),
         };
 
+        let confirm = self
+            .tabs
+            .active()
+            .is_some_and(|t| t.confirm_close.is_some());
         div()
             .id("viewer")
             .on_action(cx.listener(|this, _: &Settings, _, cx| this.open_settings(cx)))
-            .key_context(if self.panel.is_some() {
+            .key_context(if self.panel.is_some() || confirm {
                 "Settings"
             } else if editing || live {
                 "Editor"
@@ -1861,7 +1870,13 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
-                // Escape closes the context menu, or else clears the selection.
+                // Escape closes the unsaved-changes prompt, context menu, or clears selection.
+                if let Some(tab) = this.tabs.active_mut()
+                    && tab.confirm_close.take().is_some()
+                {
+                    cx.notify();
+                    return;
+                }
                 if this.menu.take().is_none()
                     && let Some(tab) = this.tabs.active_mut()
                 {

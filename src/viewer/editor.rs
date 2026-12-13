@@ -54,6 +54,7 @@ pub(super) struct Editor {
     pub source: bool,
     pub live: Option<live::Live>,
     pub(super) last_preview: Option<ListOffset>,
+    pub(super) resume_preview: Option<ListOffset>,
     pub(super) pending: Option<(usize, f32)>,
     zoom: f32,
     entry_y: Option<Pixels>,
@@ -71,6 +72,7 @@ impl Editor {
             source: true,
             live: None,
             last_preview: None,
+            resume_preview: None,
             pending: None,
             zoom: 1.,
             entry_y: None,
@@ -100,14 +102,29 @@ impl Editor {
         })
     }
 
+    pub(super) fn same_resume(&self, top: ListOffset) -> bool {
+        self.resume_preview.is_some_and(|last| {
+            last.item_ix == top.item_ix && last.offset_in_item == top.offset_in_item
+        })
+    }
+
     pub(super) fn enter(&mut self, top: ListOffset, line: f32) {
         self.source = true;
         self.last_preview = Some(top);
+        self.resume_preview = None;
         self.entry_y = None;
         self.reveal = false;
         self.scroll = point(px(0.), px(line * self.line_height()));
         let ix = (line as usize).min(self.buffer.lines.len() - 1);
         self.buffer.goto(self.buffer.lines[ix], false);
+    }
+
+    pub(super) fn enter_from_live(&mut self) {
+        self.source = true;
+        self.last_preview = None;
+        self.resume_preview = None;
+        self.entry_y = None;
+        self.reveal = true;
     }
 
     pub(super) fn anchor(&mut self) -> Option<f32> {
@@ -433,7 +450,9 @@ impl Viewer {
         if ed.live.is_some() && key == "escape" {
             let tab = self.tabs.active_mut().unwrap();
             tab.preview();
-            tab.editor.as_mut().unwrap().last_preview = Some(tab.list.logical_scroll_top());
+            let ed = tab.editor.as_mut().unwrap();
+            ed.last_preview = None;
+            ed.resume_preview = Some(tab.list.logical_scroll_top());
             cx.notify();
             cx.stop_propagation();
             return;
@@ -637,7 +656,13 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel.is_some() || self.vim_normal() {
+        if self.panel.is_some()
+            || self
+                .tabs
+                .active()
+                .is_some_and(|t| t.confirm_close.is_some())
+            || self.vim_normal()
+        {
             return;
         }
         self.begin_typing(cx);
@@ -677,7 +702,13 @@ impl EntityInputHandler for Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel.is_some() || self.vim_normal() {
+        if self.panel.is_some()
+            || self
+                .tabs
+                .active()
+                .is_some_and(|t| t.confirm_close.is_some())
+            || self.vim_normal()
+        {
             return;
         }
         self.begin_typing(cx);

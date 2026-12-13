@@ -5829,3 +5829,127 @@ fn discard_one_tab_does_not_prompt_for_another_dirty_tab() {
         assert_eq!(t.editor.as_ref().unwrap().buffer.text, "keep");
     });
 }
+
+#[test]
+fn unsaved_modal_dismisses_with_escape_in_preview_and_blocks_shortcuts() {
+    let dir = TempDir::new("modal-escape");
+    let a = dir.join("a.md");
+    let b = dir.join("b.md");
+    std::fs::write(&a, "Alpha\n").unwrap();
+    std::fs::write(&b, "Beta\n").unwrap();
+    let (v, cx) = open(vec![load(a), load(b)]);
+    cx.dispatch_action(PrevTab);
+    assert_eq!(with_tab(&v, cx, |t| t.title.to_string()), "a.md");
+
+    // Edit in Live Preview, then exit to unfocused Preview (`key_context == "Viewer"`).
+    let p = text_point(&v, cx, &[0], 1);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("escape");
+    assert!(with_tab(&v, cx, |t| t.dirty() && t.live().is_none()));
+
+    // Trigger close modal, verify global shortcuts (Ctrl+Tab, Ctrl+N) are blocked behind it.
+    cx.dispatch_action(CloseTab);
+    assert!(with_tab(&v, cx, |t| t.confirm_close.is_some()));
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(with_tab(&v, cx, |t| t.title.to_string()), "a.md");
+    cx.simulate_keystrokes("ctrl-n");
+    assert_eq!(titles(&v, cx).len(), 2);
+
+    // Pressing Escape in unfocused Preview must dismiss the modal.
+    cx.simulate_keystrokes("escape");
+    assert!(with_tab(&v, cx, |t| t.confirm_close.is_none()));
+}
+
+#[test]
+fn preview_click_and_escape_does_not_jump_source_back_to_stale_scroll() {
+    let dir = TempDir::new("preview-source-escape");
+    let path = dir.join("long.md");
+    let body = (0..120)
+        .map(|i| format!("Paragraph {i} with enough text to fill a row.\n"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, &body).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // Visit Source at line 0, then return to Preview.
+    cx.dispatch_action(ToggleEdit);
+    assert!(with_tab(&v, cx, |t| t.editing()));
+    cx.dispatch_action(ToggleEdit);
+    assert!(with_tab(&v, cx, |t| !t.editing()));
+
+    // Scroll Preview down far from top, click a visible paragraph, press Escape.
+    v.update(cx, |v, cx| {
+        v.tabs
+            .active_mut()
+            .unwrap()
+            .list
+            .scroll_to(gpui::ListOffset {
+                item_ix: 60,
+                offset_in_item: px(0.),
+            });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let p = text_point(&v, cx, &[62], 2);
+    cx.simulate_click(p, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(with_tab(&v, cx, |t| t.live().is_none()));
+
+    // Toggling to Source must land around paragraph 60 (~line 120), not jump back to line 0.
+    cx.dispatch_action(ToggleEdit);
+    let head_row = with_tab(&v, cx, |t| {
+        let ed = t.editor.as_ref().unwrap();
+        ed.buffer.row(ed.buffer.head)
+    });
+    assert!(
+        head_row >= 100,
+        "expected Source to open near scrolled Preview passage, landed at line {head_row}"
+    );
+}
+
+#[test]
+fn scrollbar_track_click_above_thumb_pages_up_with_warning_banner() {
+    let dir = TempDir::new("scrollbar-notice");
+    let path = dir.join("long.md");
+    let body = (0..120)
+        .map(|i| format!("Section {i}\n"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, &body).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // Scroll partway down and display a warning banner above the document viewport.
+    v.update(cx, |v, cx| {
+        let tab = v.tabs.active_mut().unwrap();
+        tab.warning = Some("Save failed: File changed on disk".into());
+        tab.list.scroll_to(gpui::ListOffset {
+            item_ix: 50,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Second frame lays out the scrollbar using the updated viewport bounds.
+    v.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    let click = with_tab(&v, cx, |t| {
+        let viewport = t.list.viewport_bounds();
+        assert!(f32::from(viewport.top()) > TAB_BAR_HEIGHT);
+        let (top, content, _) = t.extent();
+        let track = f32::from(viewport.size.height);
+        let thumb = scroll::thumb(top, content, track, track).unwrap();
+        // Click 10 px above the thumb's visual top (inside the banner-height band).
+        let click_y = viewport.top() + px((thumb.top - 10.).max(2.));
+        let click_x = viewport.right() - px(4.);
+        point(click_x, click_y)
+    });
+    cx.simulate_mouse_down(click, MouseButton::Left, Default::default());
+    let dir = with_tab(&v, cx, |t| t.motion.direction());
+    assert_eq!(
+        dir, -1.,
+        "clicking track above thumb with warning banner should page up"
+    );
+}

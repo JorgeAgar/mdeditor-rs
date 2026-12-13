@@ -67,9 +67,7 @@ impl Viewer {
             tab.show_preview();
         } else if tab.live().is_some() {
             tab.preview();
-            let ed = tab.editor.as_mut().unwrap();
-            ed.source = true;
-            ed.reveal = true;
+            tab.editor.as_mut().unwrap().enter_from_live();
         } else if tab.ensure_editor() {
             tab.show_source();
         }
