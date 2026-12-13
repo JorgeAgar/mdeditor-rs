@@ -5268,6 +5268,15 @@ fn grid_keyboard_format_cut_and_paste_grows_table_in_one_edit() {
         source(cx),
         "Intro\n\n| A | B | C |  |\n| :--- | --- | ---: | --- |\n| x | 2 | z |  |\n| α | 4 | x | 2 |\n|  |  | α | 4 |\n\nAfter"
     );
+    // The pasted rectangle stays selected, including the newly added edges.
+    let selection = with_tab(&v, cx, |tab| tab.grid_paint().unwrap());
+    assert_eq!(selection.rows, 3..=4);
+    assert_eq!(selection.cols, 2..=3);
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("| x   | 2   |\n| --- | --- |\n| α   | 4   |")
+    );
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(source(cx), original);
     cx.simulate_keystrokes("ctrl-y");
@@ -5310,4 +5319,55 @@ fn grid_shift_click_selects_and_paste_accepts_spreadsheet_cells() {
     assert!(with_tab(&v, cx, |tab| tab.grid_paint().is_none()));
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(source(cx), original);
+}
+
+#[test]
+fn grid_drag_tracks_each_move_and_select_all_stays_in_the_table() {
+    let dir = TempDir::new("grid-drag");
+    let path = dir.join("Grid.md");
+    let original =
+        "Before\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n\nAfter";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let start = text_point(&v, cx, &[1, 1, 1], 0);
+    let left = text_point(&v, cx, &[1, 1, 0], 0);
+    let end = text_point(&v, cx, &[1, 2, 2], 0);
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(left, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("| 2   | 3   |\n| --- | --- |\n| 5   | 6   |")
+    );
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("| A   | B   | C   |\n| --- | --- | --- |\n| 1   | 2   | 3   |\n| 4   | 5   | 6   |")
+    );
+    assert!(!with_tab(&v, cx, |tab| tab.dirty()));
+}
+
+#[test]
+fn grid_handle_click_selects_and_escape_cancels_a_pending_move() {
+    let dir = TempDir::new("grid-cancel");
+    let path = dir.join("Grid.md");
+    std::fs::write(&path, "| A | B |\n| --- | --- |\n| a | b |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.run_until_parked();
+    let handle = cx.debug_bounds("grid-column-0-0").unwrap().center();
+    let end = cx.debug_bounds("grid-column-0-1").unwrap().center() + point(px(8.), px(0.));
+    cx.simulate_click(handle, Default::default());
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("| A   |\n| --- |\n| a   |"));
+    cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |tab| tab.grid_paint().unwrap().marker),
+        Some((true, 2))
+    );
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    assert!(with_tab(&v, cx, |tab| !tab.dirty() && tab.grid_paint().is_none()));
 }
