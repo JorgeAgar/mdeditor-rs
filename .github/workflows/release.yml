@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   linux:
@@ -72,15 +72,11 @@ jobs:
   windows:
     uses: ./.github/workflows/windows.yml
 
-  macos:
-    uses: ./.github/workflows/macos.yml
-    with:
-      sign: true
-    secrets: inherit
-
   publish:
-    name: Publish all verified artifacts
-    needs: [linux, windows, macos]
+    name: Publish Linux and Windows downloads
+    needs: [linux, windows]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -93,9 +89,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           cd dist
-          sha256sum * > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" ./* \
+          linux="mdeditor-${GITHUB_REF_NAME}-linux-x86_64.tar.gz"
+          windows="mdeditor-${GITHUB_REF_NAME}-windows-x86_64-setup.exe"
+          test -s "$linux"
+          test -s "$windows"
+          sha256sum "$linux" "$windows" > SHA256SUMS
+          notes="../docs/release-notes/$GITHUB_REF_NAME.md"
+          args=(--generate-notes)
+          if [[ -f "$notes" ]]; then
+            args=(--notes-file "$notes")
+          fi
+          gh release create "$GITHUB_REF_NAME" "$windows" "$linux" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "mdeditor $GITHUB_REF_NAME" --generate-notes \
-            --notes "See docs/releases.md for installation and runtime requirements. SHA-256 checksums are attached."
+            --title "mdeditor $GITHUB_REF_NAME" "${args[@]}"

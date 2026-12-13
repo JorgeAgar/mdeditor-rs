@@ -1,20 +1,18 @@
 # Releases
 
-This prototype currently builds from source. The packaging instructions below apply when a tagged editor release is published.
-
-Releases include Linux x86_64 tarballs, Windows x64 installers and an Apple
-Silicon (arm64) macOS DMG.
+[GitHub Releases](https://github.com/JorgeAgar/mdeditor-rs/releases) provides
+a Linux x86_64 tarball, a Windows x64 installer and a SHA-256 checksum file.
 The binary uses the existing release profile: full LTO, one codegen unit,
 and stripped symbols. Packaging adds no startup work.
 
-## Install
+## Install on Linux
 
 Download the tarball from the repository's GitHub Releases page, extract it,
 and install the binary:
 
 ```sh
-tar -xzf mdeditor-v0.2.1-linux-x86_64.tar.gz
-install -Dm755 mdeditor-v0.2.1-linux-x86_64/mdeditor ~/.local/bin/mdeditor
+tar -xzf mdeditor-v0.1.0-linux-x86_64.tar.gz
+install -Dm755 mdeditor-v0.1.0-linux-x86_64/mdeditor ~/.local/bin/mdeditor
 mdeditor README.md
 ```
 
@@ -37,24 +35,27 @@ contributing guide. The tarball does not bundle system libraries or drivers.
 
 ## Publish
 
-Before tagging, test the intended commit, update the package version in
-Cargo.toml and Cargo.lock, and merge the changes to main. A release is an
-explicit maintainer action; ordinary pushes do not publish anything.
+Before tagging, update both workspace package versions, refresh Cargo.lock
+and the [dependency snapshot](../tests/guards/runtime-deps.txt), run
+`scripts/check.sh --profile ci` and merge the changes to main. A release is an
+explicit maintainer action. Ordinary pushes do not publish anything.
 
 ```sh
 git switch main
 git pull --ff-only
-git tag -a v0.2.1 -m 'mdeditor v0.2.1'
-git push origin v0.2.1
+git tag -a v0.1.0 -m 'mdeditor v0.1.0'
+git push origin v0.1.0
 ```
 
-Use the next version for subsequent releases. Never move a published tag.
+Never move a published tag. For each subsequent release, use the next
+version and optionally add notes named after the tag, following
+[the v0.1.0 example](release-notes/v0.1.0.md). Otherwise GitHub generates notes
+from the changes since the previous release.
 The release workflow rejects tags that do not match the app package version.
 It runs formatting, guards, clippy and the full headless workspace test suite
 using the CI profile, then builds the Linux release binary, packages it,
 checks the extracted binary's help output and shared libraries, and uploads the verified tarball. A final job collects all enabled platform
-artifacts and publishes one GitHub Release with checksums and generated notes. Real window
-tests remain local only. There is no draft stage. A failed test or build does
+artifacts and publishes one GitHub Release with checksums and notes. There is no draft stage. A failed test or build does
 not publish a release; fix the cause before rerunning the workflow.
 
 ```mermaid
@@ -62,10 +63,10 @@ flowchart LR
     tested["Test and merge commit"] --> tag["Push version tag"]
     tag --> version["Verify package version"]
     version --> tests["Full headless tests and checks"]
-    tests --> build["Build native Linux / Windows / macOS binaries"]
+    tests --> build["Build native Linux binary"]
     build --> package["Package and smoke test tarball"]
-    mac["Build Apple Silicon app + DMG (notarized when secrets are set)"] --> collect
-    package --> collect["Collect verified platform artifacts + checksums"]
+    tag --> windows["Build and test Windows installer"] --> collect
+    package --> collect["Collect Linux and Windows builds + checksums"]
     collect --> publish["Publish GitHub Release once"]
 ```
 
@@ -87,48 +88,13 @@ tested in native CI. This does not replace interactive GPU testing.
 Local packaging (PowerShell, after building):
 
 ```powershell
-& "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /DAppVersion=0.2.1 "/DSourceDir=$PWD/target/release" packaging/windows/mdview.iss
+& "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /DAppVersion=0.1.0 "/DSourceDir=$PWD/target/release" packaging/windows/mdview.iss
 ```
 
 ## macOS
 
-Open the arm64 DMG and drag mdeditor into Applications. The app runs natively
-on Apple Silicon; Intel Macs are not supported. The build targets
-macOS 13 or newer; verify minimum-OS GPU behavior on real hardware before
-calling that minimum tested. Finder Open with, file drops and CLI launches
-open Markdown tabs. The application stays running after its last window is
-closed; the Dock recreates a window and Command+Q quits.
-
-The CLI remains available inside the bundle:
-
-```sh
-/Applications/mdeditor.app/Contents/MacOS/mdeditor README.md
-```
-
-Tagged macOS releases are Developer ID signed and notarized when these
-repository Actions secrets are configured:
-`MACOS_CERTIFICATE_BASE64` (Developer ID Application P12),
-`MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`,
-`APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` (an app-specific password).
-Credentials are imported into a temporary keychain that is removed afterward.
-If the certificate secret is set but any other credential is missing, the
-macOS job fails and nothing is published. If no signing secrets are
-configured, the release ships an ad-hoc-signed, unnotarized DMG and the
-workflow emits a warning. CI on `main`, and on pull requests that touch
-platform code or packaging, builds an ad-hoc-signed DMG for packaging tests.
-
-Unnotarized DMGs are blocked by Gatekeeper on first launch. After copying
-mdeditor to Applications, either right-click it and choose Open (on macOS 15,
-allow it under System Settings → Privacy & Security), or remove the
-quarantine attribute:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/mdeditor.app
-```
-
-`packaging/macos/package.sh VERSION` packages the optimized arm64 target build,
-creates the app icon and bundle, verifies the arm64 architecture, builds and mounts
-the DMG, verifies its signature, and runs the packaged binary's help. A signed
-release also notarizes/staples the DMG and checks Gatekeeper assessment. For
-local signing, set `MACOS_SIGN_IDENTITY` and store a `mdeditor-notary` profile
-using `xcrun notarytool store-credentials` first.
+The release workflow publishes Windows and Linux builds only. macOS builds
+and tests run locally. For local packaging, run
+`packaging/macos/package.sh VERSION` after building the arm64 target.
+For signing, set `MACOS_SIGN_IDENTITY` and store a `mdeditor-notary` profile
+with `xcrun notarytool store-credentials`.

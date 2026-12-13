@@ -50,7 +50,10 @@ the selection boundaries or the same text occurs in multiple places.
 
 ## Usage
 
-Build this prototype locally with Rust and the [platform libraries](docs/contributing.md).
+Download the [Windows x64 installer or Linux x86_64 tarball](https://github.com/JorgeAgar/mdeditor-rs/releases/latest).
+See the [installation guide](docs/releases.md) for system requirements and checksums.
+
+To build locally, install Rust and the [platform libraries](docs/contributing.md).
 
 ```sh
 cargo build --release
@@ -200,7 +203,7 @@ rendering stay shared. Windows uses DirectX and a per-user named pipe; Linux
 uses Vulkan and a Unix socket. macOS uses Metal, Unix IPC and native
 Finder/Dock events. Releases collect verified artifacts before publishing once.
 
-Native CI attempts actual Windows/macOS GPU presentation and records startup
+Windows CI checks GPU presentation and records startup
 timings and light/dark screenshots; see [validation evidence](docs/testing.md#native-validation-evidence).
 
 On Windows, the initial window fits smaller desktops so its native title bar

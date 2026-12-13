@@ -165,8 +165,8 @@ job, and runs two Linux jobs in parallel:
 
 - **test:** `scripts/check.sh --profile ci --no-clippy` (fmt, guards, every
   headless test). Linux real-window tests run locally via
-  `scripts/check.sh --e2e`. Native Windows/macOS jobs also attempt actual GPU
-  presentation and capture desktop evidence; no software Vulkan is installed.
+  `scripts/check.sh --e2e`. The Windows job checks GPU presentation
+  and captures desktop evidence.
 - **clippy:** `cargo clippy --workspace --all-targets -D warnings`.
 
 To reproduce a CI failure locally: `scripts/check.sh --profile ci`.
@@ -176,19 +176,19 @@ alike. Bump it in its own commit. Build caches are saved only from `main`:
 pull requests restore `main`'s cache but don't save their own, so they can't
 push it out of GitHub's 10 GB per-repository cache limit.
 
-The Windows and macOS jobs (below) run on every push to `main` and on
-manual runs. On pull requests they run only if the PR changes one of:
+The Windows job runs on every push to `main` and on
+manual runs. On pull requests it runs only if the PR changes one of:
 `src/platform/`, `crates/gpui/`, `patches/`, `packaging/`,
 `scripts/validation/`, `assets/icon.*`, `build.rs`, `rust-toolchain.toml`,
 `Cargo.lock`, any `Cargo.toml`, `tests/windows_cli.rs`, `.gitattributes`, or
-the `ci`, `windows` and `macos` workflows. Shared code under `src/` has
-`#[cfg]` branches for Windows and macOS too; if a PR changes one, start the CI
+the `ci` and `windows` workflows. If a PR touches Windows-specific branches
+in shared code under `src/`, start the CI
 workflow by hand on the PR's branch (Actions → CI → Run workflow) to run the
-native jobs before merging.
+Windows job before merging.
 
 Mutation testing is deliberately not in CI (it's slow); see above.
 
-The portable core also runs on native Windows and macOS CI runners. Unix
+The portable core also runs on the native Windows CI runner. Unix
 socket integration tests remain Unix-specific; OS-specific byte paths, symlinks,
 and FIFO tests are gated individually so shared viewer tests remain portable.
 Git attributes preserve LF source/snapshot inputs on Windows; the deliberate
@@ -207,8 +207,7 @@ that arrive before the server begins accepting. Headless viewer fixtures use
 normalized paths like production startup. Modification-time tests respect
 Windows' 100 ns SystemTime precision while retaining 1 ns checks on Unix.
 
-macOS runs the full workspace tests, clippy and optimized builds on Apple
-Silicon, then assembles and mounts an arm64 DMG. Shared headless
+macOS checks run locally on Apple Silicon. Shared headless
 lifecycle tests cover reusing a window, recreating a closed window with files,
 and reopening an empty window. URL event tests cover escaped and Unicode
 Finder paths and reject non-file URLs. Native desktop testing remains required
@@ -239,7 +238,7 @@ regression test still distinguishes existing source paths from missing ones.
 `scripts/validation/native_gui.py BINARY` requires a Windows or macOS desktop.
 It launches the optimized app five times through the existing first-frame
 trace, checks real instance handoff, and captures light/dark desktop evidence.
-CI uploads logs, timings and screenshots as `native-gui-*` artifacts even when
+The Windows job uploads logs, timings and screenshots as `native-gui-windows` even when
 the GUI check fails. A runner without usable graphics or screen access fails
 validation; that is not treated as a successful or skipped desktop test.
 Screenshots need visual inspection before claiming rendering quality.

@@ -60,12 +60,12 @@ jobs:
       - name: cargo clippy -D warnings
         run: cargo clippy --locked --workspace --all-targets --profile ci -- -D warnings
 
-  # The Windows and macOS jobs take 6-20 minutes, mostly an optimized fat-LTO
-  # build that the cache barely shortens. On pull requests they run only when
+  # The Windows job takes 6-20 minutes, mostly an optimized fat-LTO
+  # build that the cache barely shortens. On pull requests it runs only when
   # the PR touches code or files that are platform-specific or change what
-  # gets built; pushes to main and manual runs always run them.
+  # gets built. Pushes to main and manual runs always run it.
   native-changes:
-    name: decide native jobs
+    name: decide Windows job
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.filter.outputs.run }}
@@ -85,20 +85,15 @@ jobs:
           # HEAD is the PR's merge commit; its first parent is the base branch.
           changed=$(git diff --name-only HEAD^1 HEAD)
           echo "Changed files:"; echo "$changed"
-          pattern='^(src/platform/|crates/gpui/|patches/|packaging/|scripts/validation/|assets/icon\.|build\.rs$|rust-toolchain\.toml$|Cargo\.(lock|toml)$|crates/[^/]+/Cargo\.toml$|tests/windows_cli\.rs$|\.gitattributes$|\.github/workflows/(ci|windows|macos)\.yml$)'
+          pattern='^(src/platform/|crates/gpui/|patches/|packaging/|scripts/validation/|assets/icon\.|build\.rs$|rust-toolchain\.toml$|Cargo\.(lock|toml)$|crates/[^/]+/Cargo\.toml$|tests/windows_cli\.rs$|\.gitattributes$|\.github/workflows/(ci|windows)\.yml$)'
           if grep -qE "$pattern" <<<"$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No platform, packaging or dependency changes: skipping the Windows and macOS jobs."
+            echo "::notice::No platform, packaging or dependency changes: skipping the Windows job."
           fi
 
   native-windows:
     needs: native-changes
     if: needs.native-changes.outputs.run == 'true'
     uses: ./.github/workflows/windows.yml
-
-  native-macos:
-    needs: native-changes
-    if: needs.native-changes.outputs.run == 'true'
-    uses: ./.github/workflows/macos.yml

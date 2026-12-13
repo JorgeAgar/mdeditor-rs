@@ -3437,7 +3437,7 @@ dependencies = [
 
 [[package]]
 name = "mdview"
-version = "0.2.1"
+version = "0.1.0"
 dependencies = [
  "embed-resource",
  "futures",
@@ -3463,7 +3463,7 @@ dependencies = [
 
 [[package]]
 name = "mdview-core"
-version = "0.2.1"
+version = "0.1.0"
 dependencies = [
  "insta",
  "proptest",
