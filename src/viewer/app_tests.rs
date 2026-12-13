@@ -2115,16 +2115,16 @@ fn scrolled_px(v: &Entity<Viewer>, cx: &mut VisualTestContext) -> f32 {
 #[test]
 fn wheel_steps_glide_to_their_distance() {
     let (v, cx) = tall_doc();
-    // One notch down: 3 lines of 20 px, not all at once.
+    // A normal three-line notch moves 96 px over several frames.
     wheel_lines(cx, -3.);
     assert!(motion_active(&v, cx));
     settle(&v, cx);
-    assert!((scrolled_px(&v, cx) - 60.).abs() < 0.01);
+    assert!((scrolled_px(&v, cx) - 96.).abs() < 0.01);
     // Two quick notches add up.
     wheel_lines(cx, -3.);
     wheel_lines(cx, -3.);
     settle(&v, cx);
-    assert!((scrolled_px(&v, cx) - 180.).abs() < 0.01);
+    assert!((scrolled_px(&v, cx) - 288.).abs() < 0.01);
     // Back up past the top stops there.
     wheel_lines(cx, 30.);
     settle(&v, cx);
@@ -2559,7 +2559,7 @@ fn a_sideways_swipe_keeps_a_wheel_glide() {
     assert!(motion_active(&v, cx), "the glide goes on");
     settle(&v, cx);
     assert!(
-        (scrolled_px(&v, cx) - 60.).abs() < 0.01,
+        (scrolled_px(&v, cx) - 96.).abs() < 0.01,
         "{}",
         scrolled_px(&v, cx)
     );
@@ -2592,9 +2592,9 @@ fn wheel_now(v: &Entity<Viewer>, cx: &mut VisualTestContext, lines: f32) {
 #[test]
 fn a_step_back_from_an_edge_is_not_absorbed() {
     let (v, cx) = tall_doc();
-    with_tab(&v, cx, |tab| tab.scroll_measured(15.));
+    with_tab(&v, cx, |tab| tab.scroll_measured(24.));
     redraw(&v, cx);
-    // One line (20 px) up aims 5 px past the top; one frame later the glide
+    // One line (32 px) up aims 8 px past the top; one frame later the glide
     // is still on its way...
     wheel_now(&v, cx, 1.);
     let going = with_tab(&v, cx, |tab| {
@@ -2602,13 +2602,13 @@ fn a_step_back_from_an_edge_is_not_absorbed() {
     });
     assert!(going);
     let mid = scrolled_px(&v, cx);
-    assert!(mid > 0. && mid < 15., "{mid}");
+    assert!(mid > 0. && mid < 24., "{mid}");
     // ...and one line down ends a line below the top, as on main (the up
-    // step clamps at the top), not back at 15 px.
+    // step clamps at the top), not back at 24 px.
     wheel_now(&v, cx, -1.);
     settle(&v, cx);
     assert!(
-        (scrolled_px(&v, cx) - 20.).abs() < 0.01,
+        (scrolled_px(&v, cx) - 32.).abs() < 0.01,
         "{}",
         scrolled_px(&v, cx)
     );
@@ -2877,7 +2877,7 @@ fn a_step_back_is_not_absorbed_by_a_carried_rest() {
         redraw(&v, cx);
     }
     assert!((scrolled_px(&v, cx) - 1200.).abs() < 0.01);
-    // 100 lines up: the glide is over by the next frame, which only moves
+    // 2000 px up: the glide is over by the next frame, which only moves
     // a measured step and carries the rest.
     let t0 = Instant::now();
     let going = with_tab(&v, cx, |tab| {
@@ -2891,7 +2891,7 @@ fn a_step_back_is_not_absorbed_by_a_carried_rest() {
     wheel_now(&v, cx, -3.);
     settle(&v, cx);
     assert!(
-        (scrolled_px(&v, cx) - 60.).abs() < 0.01,
+        (scrolled_px(&v, cx) - 96.).abs() < 0.01,
         "{}",
         scrolled_px(&v, cx)
     );
@@ -3060,12 +3060,12 @@ fn a_wheel_glide_after_bottom_moves_through_every_row() {
     cx.dispatch_action(Bottom);
     redraw(&v, cx);
     let bottom = scroll_top(&v, cx);
-    // 150 lines up: 3000 px, over several frames.
+    // 150 lines up: 4800 px, over several frames.
     wheel_lines(cx, 150.);
     settle(&v, cx);
     let up = scroll_top(&v, cx);
     let d = measured_distance(&v, cx, bottom, up);
-    assert!((d + 3000.).abs() < 0.5, "{d}");
+    assert!((d + 4800.).abs() < 0.5, "{d}");
 }
 
 /// The PageUp/PageDown distance in this window.
@@ -4134,7 +4134,7 @@ fn switching_inside_code_tracks_the_line_not_just_the_chunk() {
     let (v, cx) = open(vec![load(path)]);
     cx.dispatch_action(ToggleEdit);
     // Move 90 source lines at the shared wheel speed, then finish the glide.
-    wheel_lines(cx, -90. * 24. / scroll::LINE_HEIGHT);
+    wheel_lines(cx, -90. * 24. / scroll::WHEEL_LINE_PX);
     settle(&v, cx);
     cx.dispatch_action(ToggleEdit);
     cx.run_until_parked();
@@ -4183,7 +4183,7 @@ fn editor_wheel_glides_and_stops_at_edges_and_on_input() {
     assert!(motion_active(&v, cx));
     touchpad_x(cx, -30.);
     settle(&v, cx);
-    assert!((with_tab(&v, cx, |t| t.motion_room().up) - 60.).abs() < 0.01);
+    assert!((with_tab(&v, cx, |t| t.motion_room().up) - 96.).abs() < 0.01);
     wheel_lines(cx, 9.);
     settle(&v, cx);
     assert_eq!(with_tab(&v, cx, |t| t.motion_room().up), 0.);

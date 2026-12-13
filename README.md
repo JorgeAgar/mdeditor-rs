@@ -105,8 +105,10 @@ on a dirty tab so you can save, discard or cancel. There is no autosave.
 
 ## Preview
 
-In both Source and Preview, the mouse wheel glides smoothly and a touchpad
-swipe slows to a stop after you lift your fingers. Click to stop scrolling.
+In both Source and Preview, the mouse wheel moves the page on the first
+frame and glides the rest of the way over 90 ms. A typical three-line notch
+moves 96 pixels. Touchpad swipes slow to a stop after you lift your fingers.
+Click to stop scrolling.
 Typing or moving the caret also stops the glide. In Preview, you can drag
 the scrollbar or click its track to move a page.
 

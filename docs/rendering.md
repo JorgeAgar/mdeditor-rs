@@ -186,9 +186,13 @@ Each `Tab` builds a `rows::Rows` projection from `Document::blocks` and owns a
   `List::without_scroll_wheel`. Edit handles horizontal movement directly.
   `Tab::motion_room` uses the measured preview rows or the source viewport
   and fixed line height to limit each step.
-  - A wheel step (`ScrollDelta::Lines`, 20 px per line) glides there with a
-    150 ms cubic ease-out. Steps add up toward one destination, both ways, so
-    a step down and one up return exactly to the start (as on main). What's
+  - Vertical wheel events (`ScrollDelta::Lines`) move 32 px per reported
+    line. A three-line notch moves 96 px. `Motion::wheel` queues a quarter
+    of the remaining distance for the first frame and eases out the rest
+    over 90 ms with a cubic curve. This gives immediate feedback even when
+    another notch arrives just before each frame. The measured-row limit
+    applies to both parts. Steps add up toward one destination, so a step
+    down and one up return exactly to the start away from edges. What's
     left of a glide is first limited to the room to the edges
     (`Tab::limit_motion`), so an unreachable destination past an edge can't
     absorb a step back. That includes the rest a capped frame carried over,
@@ -221,7 +225,8 @@ Each `Tab` builds a `rows::Rows` projection from `Document::blocks` and owns a
   instead, like `Top` and `End` (`Tab::scroll_to_top`, `Tab::scroll_to_end`):
   the estimate falls short when the last rows are taller than the average,
   and would leave them offscreen. A drag ends if its tab stops being
-  the active one, even if it comes back. A click on the track glides one page toward it.
+  the active one, even if it comes back. A track click uses `Motion::page` to glide
+  one page over 150 ms.
 - When a file is reloaded, `Tab::replace` remaps the top visible row
   (`Rows::remap_row`) before calling `ListState::reset`, so the reader stays
   on the block they were reading:

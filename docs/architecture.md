@@ -92,7 +92,7 @@ flowchart TD
     viewer --> markdown
     viewer --> rows
     editor --> scroll
-    viewer --> scroll
+    viewer -->|Wheel, track clicks and touchpad input| scroll
     viewer --> selection
     render --> selection
     selection --> markdown

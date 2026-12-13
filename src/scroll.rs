@@ -9,10 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Pixels per wheel line (GPUI's own list uses the same).
-pub const LINE_HEIGHT: f32 = 20.;
-/// How long a wheel step glides, in seconds.
-const GLIDE_SECS: f32 = 0.15;
+/// A typical three-line mouse notch travels four 24 px source rows.
+pub const WHEEL_LINE_PX: f32 = 32.;
+/// Keep horizontal source scrolling at GPUI's usual scale.
+pub const HORIZONTAL_LINE_PX: f32 = 20.;
 /// Time constant of a fling's exponential slowdown, in seconds.
 const FLING_TAU: f32 = 0.35;
 /// Slowest release (px/s) that starts a fling.
@@ -30,7 +30,7 @@ const VELOCITY_WINDOW: Duration = Duration::from_millis(100);
 #[derive(Debug, Default)]
 pub struct Motion {
     anim: Option<Anim>,
-    /// Pixels a capped `tick` held back for the next one.
+    /// Pixels due on the next frame, including any held back by a cap.
     carry: f32,
     /// Recent touchpad deltas, for the release speed.
     samples: VecDeque<(Instant, f32)>,
@@ -38,8 +38,9 @@ pub struct Motion {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Anim {
-    /// Ease-out to `distance` over `GLIDE_SECS`.
+    /// Ease-out to `distance` over `seconds`.
     Glide {
+        seconds: f32,
         distance: f32,
         start: Instant,
         done: f32,
@@ -58,15 +59,29 @@ impl Motion {
     /// returns exactly to where the first started (like GPUI's own handler,
     /// and Firefox). A fling is dropped.
     pub fn wheel(&mut self, dy: f32, now: Instant) {
+        self.glide(dy, now, 0.09, 0.25);
+    }
+
+    /// Track clicks move a whole page, so keep their longer, gradual glide.
+    pub fn page(&mut self, dy: f32, now: Instant) {
+        self.glide(dy, now, 0.15, 0.);
+    }
+
+    fn glide(&mut self, dy: f32, now: Instant, seconds: f32, immediate: f32) {
         let left = match self.anim {
             Some(Anim::Glide { distance, done, .. }) => distance - done + self.carry,
             None => self.carry,
             Some(Anim::Fling { .. }) => 0.,
         };
-        self.carry = 0.;
+        // A frame can arrive at the event timestamp, especially during fast
+        // spins. Queue part of the net distance for that frame, still subject
+        // to the measured-row cap. Opposite steps before a frame cancel.
+        let total = left + dy;
+        self.carry = total * immediate;
         self.samples.clear();
         self.anim = Some(Anim::Glide {
-            distance: left + dy,
+            seconds,
+            distance: total - self.carry,
             start: now,
             done: 0.,
         });
@@ -184,11 +199,12 @@ impl Motion {
         let mut step = std::mem::take(&mut self.carry);
         match &mut self.anim {
             Some(Anim::Glide {
+                seconds,
                 distance,
                 start,
                 done,
             }) => {
-                let t = (now.saturating_duration_since(*start).as_secs_f32() / GLIDE_SECS).min(1.);
+                let t = (now.saturating_duration_since(*start).as_secs_f32() / *seconds).min(1.);
                 let target = *distance * (1. - (1. - t).powi(3));
                 step += target - *done;
                 *done = target;
@@ -407,6 +423,48 @@ mod tests {
     }
 
     #[test]
+    fn wheel_responds_on_the_first_frame_and_finishes_quickly() {
+        let now = Instant::now();
+        for dy in [96., -96., 8.] {
+            let mut motion = Motion::default();
+            motion.wheel(dy, now);
+            let first = motion.tick(now, f32::INFINITY);
+            assert_eq!(first, dy / 4.);
+            let next = motion.tick(now + Duration::from_millis(16), f32::INFINITY);
+            assert!((first + next) / dy > 0.5);
+            let rest = motion.tick(now + Duration::from_millis(90), f32::INFINITY);
+            assert_eq!(first + next + rest, dy);
+            assert!(!motion.is_active());
+        }
+    }
+
+    #[test]
+    fn wheel_spins_keep_moving_even_when_each_frame_gets_a_new_event() {
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        let mut moved = 0.;
+        for frame in 0..8 {
+            let time = ms(now, frame * 16);
+            motion.wheel(96., time);
+            let step = motion.tick(time, 50.);
+            assert!((24.0..=50.0).contains(&step));
+            moved += step;
+        }
+        assert!((moved + run(&mut motion, now, 112) - 768.).abs() < 0.001);
+    }
+
+    #[test]
+    fn track_click_still_glides_a_page_over_150_ms() {
+        let mut motion = Motion::default();
+        let now = Instant::now();
+        motion.page(800., now);
+        assert_eq!(motion.tick(now, f32::INFINITY), 0.);
+        assert_eq!(motion.tick(ms(now, 75), f32::INFINITY), 700.);
+        assert_eq!(motion.tick(ms(now, 150), f32::INFINITY), 100.);
+        assert!(!motion.is_active());
+    }
+
+    #[test]
     fn wheel_glides_the_whole_distance_easing_out() {
         let t0 = Instant::now();
         let mut m = Motion::default();
@@ -577,7 +635,7 @@ mod tests {
         let t0 = Instant::now();
         let mut m = Motion::default();
         m.wheel(-20., t0);
-        let a = m.tick(ms(t0, 16), f32::INFINITY);
+        let a = m.tick(ms(t0, 8), f32::INFINITY);
         // Started 10 px from the top: the rest shrinks to the room left,
         // so a step back down ends 10 px below where it started.
         assert!(a > -10.);
@@ -676,7 +734,7 @@ mod tests {
     fn a_limited_glide_never_turns_back() {
         let t0 = Instant::now();
         for dir in [1., -1.] {
-            // Mid-glide and capped: 1307 px carried, 593 px of glide left.
+            // Mid-glide and capped: both the carry and the glide exceed 5 px.
             let mut m = Motion::default();
             m.wheel(2000. * dir, t0);
             assert_eq!(m.tick(ms(t0, 50), 100.), 100. * dir);
@@ -734,6 +792,7 @@ mod tests {
         // A glide that started down but has 30 px left to go up.
         let m = Motion {
             anim: Some(Anim::Glide {
+                seconds: 0.09,
                 distance: 100.,
                 start: t0,
                 done: 30.,
@@ -745,6 +804,7 @@ mod tests {
         // Nothing left of it at all.
         let m = Motion {
             anim: Some(Anim::Glide {
+                seconds: 0.09,
                 distance: 100.,
                 start: t0,
                 done: 100.,

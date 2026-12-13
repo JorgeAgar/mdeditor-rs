@@ -863,7 +863,7 @@ impl Viewer {
             return;
         };
         if let Some(ed) = tab.editor.as_deref_mut().filter(|ed| ed.source) {
-            let dx = event.delta.pixel_delta(px(scroll::LINE_HEIGHT)).x;
+            let dx = event.delta.pixel_delta(px(scroll::HORIZONTAL_LINE_PX)).x;
             if dx != px(0.) {
                 ed.scroll_horizontal(dx);
                 cx.notify();
@@ -876,7 +876,7 @@ impl Viewer {
                     return;
                 }
                 tab.limit_motion();
-                tab.motion.wheel(-lines.y * scroll::LINE_HEIGHT, now);
+                tab.motion.wheel(-lines.y * scroll::WHEEL_LINE_PX, now);
             }
             // macOS sends the momentum after the fingers lift itself.
             ScrollDelta::Pixels(_)
@@ -907,7 +907,7 @@ impl Viewer {
         if let Some(tab) = self.tabs.active_mut() {
             tab.scroll_rest = 0.;
             tab.limit_motion();
-            tab.motion.wheel(if up { -p } else { p }, Instant::now());
+            tab.motion.page(if up { -p } else { p }, Instant::now());
             cx.notify();
         }
     }
