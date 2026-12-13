@@ -461,13 +461,25 @@ fn code_box(
     rcx: &RenderCx,
     c: &mut Cx,
 ) -> gpui::Div {
-    let t = &rcx.theme;
     let runs = code_runs(code, highlights, rcx);
     let (text, hit) = selectable(SharedString::from(code.to_owned()), runs, base, rcx, c);
     let inner = div()
         .whitespace_nowrap()
         .child(Selectable::new(text.into_any_element(), hit, rcx))
         .into_any_element();
+    code_frame(lang, first, last, scroll, rcx, c.ids.next(), inner)
+}
+
+pub(crate) fn code_frame(
+    lang: &str,
+    first: bool,
+    last: bool,
+    scroll: Option<&CodeScroll>,
+    rcx: &RenderCx,
+    id: ElementId,
+    inner: AnyElement,
+) -> gpui::Div {
+    let t = &rcx.theme;
     let inner = match scroll {
         Some(s) => SharedWidth::new(inner, s.max_width.clone()).into_any_element(),
         None => inner,
@@ -480,7 +492,7 @@ fn code_box(
         .when(last, |d| d.rounded_b_md())
         .child(
             div()
-                .id(c.ids.next())
+                .id(id)
                 .w_full()
                 .overflow_x_scroll()
                 // Without this, GPUI turns a vertical wheel over a block that
@@ -749,7 +761,7 @@ fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyE
 
 /// The runs that color a code block's text with the highlights computed at
 /// parse time.
-fn code_runs(code: &str, highlights: &[Highlight], rcx: &RenderCx) -> Vec<TextRun> {
+pub(crate) fn code_runs(code: &str, highlights: &[Highlight], rcx: &RenderCx) -> Vec<TextRun> {
     let t = &rcx.theme;
     let run = |len, color, italic| TextRun {
         len,
@@ -826,7 +838,7 @@ fn selected_runs(
 
 /// `runs` split where `range` starts and ends, with the runs inside it on
 /// the `bg` background.
-fn highlight_runs(runs: Vec<TextRun>, range: Range<usize>, bg: Hsla) -> Vec<TextRun> {
+pub(crate) fn highlight_runs(runs: Vec<TextRun>, range: Range<usize>, bg: Hsla) -> Vec<TextRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
     let mut pos = 0;
     for run in runs {

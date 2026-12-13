@@ -23,6 +23,12 @@ on an empty item ends it. **Shift+Enter** inserts a plain newline.
 **Tab** and **Shift+Tab** indent and outdent list items. Click a task
 checkbox to toggle it. The change is undoable and saved with the note.
 
+In Preview, click inside a fenced code block to edit it with syntax
+highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
+one, and Markdown characters stay literal. Arrow keys skip the fences.
+Press **Down** on the final line to continue writing below the block.
+Use **Source** to edit the fences or language label.
+
 **Ctrl+A** selects the whole note. Shift+Arrow extends a selection across
 paragraphs. When replacing rendered text, use **Source** if formatting hides
 the selection boundaries or the same text occurs in multiple places.

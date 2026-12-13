@@ -30,6 +30,7 @@ impl Tab {
             return;
         };
         ed.source = false;
+        ed.buffer.virtual_line = None;
         if ed.live.take().is_some() && self.rows.is_empty() {
             self.list.reset(0);
         }

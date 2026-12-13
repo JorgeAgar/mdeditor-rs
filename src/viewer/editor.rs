@@ -298,6 +298,7 @@ impl Viewer {
             return;
         }
         let b = &mut ed.buffer;
+        let code = ed.live.as_ref().and_then(|l| l.code.as_ref());
         let sel = b.selection();
         if m.control || m.platform {
             match key {
@@ -338,12 +339,19 @@ impl Viewer {
                 _ => return,
             }
         } else {
+            let navigate = |b: &mut Buffer, at: usize, vertical| {
+                let target = ed
+                    .live
+                    .as_ref()
+                    .map_or(at, |l| l.skip_fence(b, at, vertical));
+                b.goto(target, m.shift);
+            };
             let page = (f32::from(window.viewport_size().height) / HEIGHT) as isize - 2;
             match key {
                 "left" if !m.shift && !sel.is_empty() => b.goto(sel.start, false),
                 "right" if !m.shift && !sel.is_empty() => b.goto(sel.end, false),
-                "left" => b.goto(b.previous(), m.shift),
-                "right" => b.goto(b.next(), m.shift),
+                "left" => navigate(b, b.previous(), false),
+                "right" => navigate(b, b.next(), false),
                 "up" | "down" => {
                     let direction = if key == "up" { -1 } else { 1 };
                     let at = ed
@@ -351,35 +359,54 @@ impl Viewer {
                         .as_ref()
                         .and_then(|l| l.vertical(b, direction))
                         .unwrap_or_else(|| b.vertical(direction));
-                    b.goto(at, m.shift);
+                    navigate(b, at, true);
                 }
                 "pageup" => b.goto(b.vertical(-page), m.shift),
                 "pagedown" => b.goto(b.vertical(page), m.shift),
                 "home" => {
                     let line = b.line(b.row(b.head));
                     let first = commands::prefix(&b.text[line.clone()])
+                        .filter(|_| code.is_none())
                         .map_or(line.start, |p| line.start + p.len);
                     b.goto(if b.head == first { line.start } else { first }, m.shift);
                 }
                 "end" => b.goto(b.line(b.row(b.head)).end, m.shift),
                 "escape" => b.goto(b.head, false),
+                "enter" if code.is_some() => b.code_newline(m.shift),
                 "enter" => b.newline(m.shift),
                 "tab" => {
-                    if !b.indent_item(m.shift) && !m.shift {
+                    if (code.is_some() || !b.indent_item(m.shift)) && !m.shift {
                         b.edit(sel, "    ");
                     }
                 }
                 "backspace" | "delete" => {
-                    let range = if !sel.is_empty() {
+                    let sel_empty = sel.is_empty();
+                    let range = if !sel_empty {
                         sel
-                    } else if key == "backspace" && b.paired_backspace() {
+                    } else if key == "backspace" && code.is_none() && b.paired_backspace() {
                         b.head - 1..b.head + 1
                     } else if key == "backspace" {
                         b.previous()..b.head
                     } else {
                         b.head..b.next()
                     };
-                    b.edit(range, "");
+                    let protected = sel_empty
+                        && ed.live.as_ref().is_some_and(|l| {
+                            l.code.as_ref().is_some_and(|c| {
+                                (c.first && range.start < l.range.start)
+                                    || (c.last && range.end > l.range.end)
+                            })
+                        });
+                    if sel_empty
+                        && matches!(
+                            b.virtual_line,
+                            Some(super::buffer::VirtualLine::AfterFence(_))
+                        )
+                    {
+                        b.goto(b.previous(), false);
+                    } else if !protected {
+                        b.edit(range, "");
+                    }
                 }
                 _ => return,
             }
@@ -440,7 +467,10 @@ impl EntityInputHandler for Viewer {
                 .map(|r| Buffer::bytes(&b.text, r.start)..Buffer::bytes(&b.text, r.end))
                 .or_else(|| b.marked.take())
                 .unwrap_or_else(|| b.selection());
-            if direct {
+            if direct
+                && b.virtual_line.is_none()
+                && !ed.live.as_ref().is_some_and(|l| l.code.is_some())
+            {
                 b.type_text(text);
             } else {
                 b.edit(range, text);

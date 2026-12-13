@@ -13,6 +13,11 @@ flowchart LR
     L -->|"Click or type in Preview"| A["LiveRow: editable StyledText and caret"]
     B["Focused Markdown source"] -->|"markdown::edit_spans"| S["Inline source ranges"]
     S -->|"DisplayText hides inactive markers"| A
+    B -->|"Fenced code body"| C["DisplayText::code and syntax tokens"]
+    C --> A
+    A -->|"Code"| K["Shared code frame"]
+    E -->|"Code"| K
+    K --> GPU
     A --> GPU
     E -->|"HTTP(S) images, async + cached"| H["http.rs → GPUI image loader"]
     E -->|"layout + paint"| GPU["GPU frame"]
@@ -22,7 +27,10 @@ Preview parses **once per load** and draws only visible rows. The editor
 keeps soft breaks as line breaks. Other users of `markdown::parse` keep
 the usual space for a soft break.
 
-When a block has focus, `viewer/live.rs` replaces one row with wrapped Markdown.
+For prose, `viewer/live.rs` replaces one row with wrapped Markdown.
+A single soft break stays in the paragraph. When the caret moves to a blank
+separator, the list draws the preceding block and the editable space below
+it together. This preserves heading styles when pressing Enter.
 It uses the same list, scroll physics, buffer, history and input handler as
 the existing views. Empty documents get one temporary row. The active range
 excludes trailing blank separators unless the caret moves into one.
@@ -35,6 +43,11 @@ refreshes the parsed document. Ordinary typing refreshes the inline formatting o
 overlapping hidden ranges. Cumulative removed byte counts translate source
 positions into layout positions. Mouse hits follow the reverse mapping.
 The same mapping positions IME input, the caret and selection backgrounds.
+Fenced code uses the same `render::code_frame`, monospaced runs, language
+label and horizontal scrolling as static code. The active chunk refreshes
+its syntax colors on edits. Its only hidden bytes are part of CRLF line
+endings. No list markers or emphasis are interpreted inside the body.
+
 Ordinary list markers and task checkboxes keep their position while the
 item is edited. Moving into the prefix exposes its underlying Markdown.
 

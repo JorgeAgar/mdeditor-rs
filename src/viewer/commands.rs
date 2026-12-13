@@ -32,12 +32,25 @@ pub(super) fn prefix(line: &str) -> Option<Prefix<'_>> {
 }
 
 impl Buffer {
-    pub fn newline(&mut self, plain: bool) {
-        let nl = if self.text.contains("\r\n") {
+    pub fn line_ending(&self) -> &'static str {
+        if self.text.contains("\r\n") {
             "\r\n"
         } else {
             "\n"
+        }
+    }
+    pub fn code_newline(&mut self, plain: bool) {
+        let sel = self.selection();
+        let left = &self.text[self.lines[self.row(sel.start)]..sel.start];
+        let indent = if plain {
+            ""
+        } else {
+            &left[..left.len() - left.trim_start_matches([' ', '\t']).len()]
         };
+        self.edit(sel, &format!("{}{indent}", self.line_ending()));
+    }
+    pub fn newline(&mut self, plain: bool) {
+        let nl = self.line_ending();
         let sel = self.selection();
         let line = self.line(self.row(sel.start));
         let raw = &self.text[line.clone()];

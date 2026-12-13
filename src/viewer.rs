@@ -1,6 +1,7 @@
 //! The single window: a tab bar plus the rendered document of the active tab.
 
 mod buffer;
+mod code;
 mod commands;
 mod editor;
 mod files;
@@ -1540,7 +1541,17 @@ impl Render for Viewer {
                     .child(
                         list(tab.list.clone(), move |ix, window, cx| {
                             if let Some(row) = inline.as_ref().filter(|row| row.ix == ix) {
-                                return row.render(theme);
+                                let active = row.render(&rcx);
+                                if row.trailing {
+                                    return div()
+                                        .w_full()
+                                        .child(render::render_row(
+                                            &doc, &rows[ix], ix, &rcx, window, cx,
+                                        ))
+                                        .child(active)
+                                        .into_any_element();
+                                }
+                                return active;
                             }
                             render::render_row(&doc, &rows[ix], ix, &rcx, window, cx)
                         })

@@ -15,6 +15,18 @@ pub(super) struct DisplayText {
 
 const MARKER: u8 = 1 << 5;
 impl DisplayText {
+    pub fn code(raw: &str) -> Self {
+        let mut out = Self::default();
+        for (i, _) in raw.match_indices("\r\n") {
+            // The displayed line break starts at CR. Map the following
+            // caret position past LF so a click can never split the pair.
+            out.hidden.push(i + 1..i + 2);
+            out.removed.push(out.hidden.len());
+        }
+        out.text = raw.replace("\r\n", "\n");
+        out
+    }
+
     pub fn new(raw: &str, spans: &[EditSpan], focus: Option<Range<usize>>, prefix: usize) -> Self {
         let mut out = Self::default();
         let mut changes = Vec::new();

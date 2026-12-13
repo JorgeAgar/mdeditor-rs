@@ -4601,3 +4601,208 @@ fn obsidian_soft_breaks_survive_moving_away_and_reopening() {
     };
     assert_eq!(text.text, "hello!\nworld");
 }
+
+#[test]
+fn fence_edit_keeps_code_visible_and_enter_indents() {
+    let dir = TempDir::new("code-enter");
+    let path = dir.join("Note.md");
+    std::fs::write(
+        &path,
+        "# Before\n\n```rust\n    let n = 1;\n- literal\n```\n\nAfter",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let p = text_point(&v, cx, &[1], 7);
+    cx.simulate_click(p, Default::default());
+    let shown =
+        |cx: &mut VisualTestContext| with_tab(&v, cx, |t| t.live_row().unwrap().text.to_string());
+    assert_eq!(shown(cx).trim_end(), "    let n = 1;\n- literal");
+    cx.simulate_keystrokes("end enter");
+    cx.simulate_input("next");
+    cx.simulate_keystrokes("down end enter");
+    cx.simulate_input("**raw**");
+    assert_eq!(
+        shown(cx).trim_end(),
+        "    let n = 1;\n    next\n- literal\n**raw**"
+    );
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "# Before\n\n```rust\n    let n = 1;\n    next\n- literal\n**raw**\n```\n\nAfter"
+    );
+}
+
+#[test]
+fn fence_empty_click_and_first_edit_are_lossless() {
+    let dir = TempDir::new("empty-fence");
+    let path = dir.join("Note.md");
+    let original = "~~~js\r\n~~~\r\n\r\nAfter";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let p = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap().center());
+    cx.simulate_click(p, Default::default());
+    assert!(!with_tab(&v, cx, |t| t.dirty()));
+    cx.simulate_input("a");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "~~~js\r\na\r\n~~~\r\n\r\nAfter"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    cx.dispatch_action(Save);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
+fn fence_enter_after_heading_keeps_previous_block_rendered() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("# Header");
+    cx.simulate_keystrokes("enter");
+    assert!(active_text(&v, cx).contains("Header"));
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().range.clone()), 9..9);
+    cx.simulate_input("body");
+    cx.simulate_keystrokes("enter enter");
+    cx.simulate_input("next");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "# Header\nbody\n\nnext"
+    );
+}
+
+#[test]
+fn fence_typed_opener_creates_a_body_and_one_closer() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    for ch in ["`", "`", "`", "rs"] {
+        cx.simulate_input(ch);
+    }
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("let x = 1;");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "```rs\nlet x = 1;\n```"
+    );
+    assert_eq!(
+        with_tab(&v, cx, |t| t.live_row().unwrap().text.to_string()),
+        "let x = 1; "
+    );
+}
+
+#[test]
+fn fence_arrows_leave_and_reenter_without_touching_delimiters() {
+    let dir = TempDir::new("nav");
+    let path = dir.join("Note.md");
+    let original = "Before\n```rust\n# literal\n```\nAfter";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[1], 3);
+    cx.simulate_click(p, Default::default());
+    let pos =
+        |cx: &mut VisualTestContext| with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
+    cx.simulate_keystrokes("home backspace left");
+    assert_eq!(pos(cx), 6);
+    cx.simulate_keystrokes("right");
+    assert_eq!(pos(cx), original.find('#').unwrap());
+    cx.simulate_keystrokes("end delete down");
+    assert_eq!(pos(cx), original.len());
+    cx.simulate_keystrokes("home left");
+    assert_eq!(pos(cx), original.find("\n```\n").unwrap());
+    assert!(!with_tab(&v, cx, |t| t.dirty()));
+}
+
+#[test]
+fn fence_enter_crosses_a_chunk_boundary_and_undo_restores_it() {
+    let dir = TempDir::new("chunk-edit");
+    let path = dir.join("Note.md");
+    let original = format!("~~~rust\r\n{}  last\r\nnext\r\n~~~", "a\r\n".repeat(63));
+    std::fs::write(&path, &original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    with_tab(&v, cx, |t| {
+        assert!(t.ensure_editor());
+        t.activate(original.find("last").unwrap() + 4, true);
+        assert_eq!(
+            t.live().unwrap().range.end,
+            original.find("last").unwrap() + 4
+        );
+    });
+    redraw(&v, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.live_row().unwrap().text.to_string()),
+        "  \nnext "
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        original
+    );
+}
+
+#[test]
+fn fence_crlf_unicode_click_and_plain_enter_keep_offsets() {
+    let dir = TempDir::new("crlf-edit");
+    let path = dir.join("Note.md");
+    let original = "```rust\r\nα\r\n  βγ\r\n```";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], "α\n  β".len());
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("shift-enter");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        original.replace('γ', "\r\nγ")
+    );
+}
+
+#[test]
+fn fence_down_at_eof_can_start_prose_without_dirtying_on_motion() {
+    let dir = TempDir::new("end-fence");
+    let path = dir.join("Note.md");
+    let original = "```js\nfoo\n```";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 1);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("down");
+    assert!(!with_tab(&v, cx, |t| t.dirty()));
+    cx.simulate_input("After");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        format!("{original}\nAfter")
+    );
+    // GPUI dispatches each character as a separate text edit.
+    for _ in "After".chars() {
+        cx.simulate_keystrokes("ctrl-z");
+    }
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        original
+    );
+
+    assert!(!with_tab(&v, cx, |t| t.dirty()));
+}
+
+#[test]
+fn fence_crlf_line_end_is_before_both_bytes() {
+    let text = inline::DisplayText::code("α\r\nb\r\nc");
+    for (shown, source) in [(2, 2), (3, 4), (4, 5), (5, 7)] {
+        assert_eq!(text.source(shown), source);
+        assert_eq!(text.display(source), shown);
+    }
+}
+
+#[test]
+fn fence_soft_break_in_prose_keeps_one_editable_paragraph() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.live_row().unwrap().text.to_string()),
+        "hello\n "
+    );
+    cx.simulate_input("world");
+    cx.simulate_keystrokes("enter enter");
+    assert!(active_text(&v, cx).contains("world"));
+}

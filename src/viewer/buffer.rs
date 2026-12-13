@@ -8,6 +8,14 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+// These positions are visible in Preview but lack a physical source line.
+// Materialize the line with the first edit so motion never dirties the file.
+#[derive(Clone, Copy)]
+pub(super) enum VirtualLine {
+    EmptyBody(usize),
+    AfterFence(usize),
+}
+
 #[derive(Default)]
 pub(super) struct Buffer {
     pub text: String,
@@ -16,7 +24,8 @@ pub(super) struct Buffer {
     pub anchor: usize,
     pub marked: Option<Range<usize>>,
     pub stale: bool,
-    pub last_change: Option<Range<usize>>,
+    pub last_change: Option<(Range<usize>, bool)>,
+    pub virtual_line: Option<VirtualLine>,
     saved: String,
     undo: VecDeque<Change>,
     redo: Vec<Change>,
@@ -114,7 +123,8 @@ impl Buffer {
     }
 
     fn apply(&mut self, range: Range<usize>, insert: &str, revision: u64) {
-        self.last_change = Some(range.clone());
+        let lines_changed = self.text[range.clone()].contains('\n') || insert.contains('\n');
+        self.last_change = Some((range.clone(), lines_changed));
         let first = self.row(range.start) + 1;
         let last = self.row(range.end) + 1;
         if insert.len() != range.len() {
@@ -139,6 +149,23 @@ impl Buffer {
         if &self.text[range.clone()] == insert {
             self.goto(range.start + insert.len(), false);
             return;
+        }
+        if range.is_empty()
+            && let Some(line) = self.virtual_line.take()
+        {
+            let nl = self.line_ending();
+            match line {
+                VirtualLine::EmptyBody(at) if at == range.start => {
+                    self.edit(range, &format!("{insert}{nl}"));
+                    self.goto(at + insert.len(), false);
+                    return;
+                }
+                VirtualLine::AfterFence(at) if at == range.start => {
+                    self.edit(range, &format!("{nl}{insert}"));
+                    return;
+                }
+                _ => {}
+            }
         }
         self.serial += 1;
         for c in self.redo.drain(..) {

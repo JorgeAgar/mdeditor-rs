@@ -1,6 +1,6 @@
 //! Edit one virtual preview row using the source editor's buffer and input handler.
 use super::*;
-use buffer::Buffer;
+use buffer::{Buffer, VirtualLine};
 use gpui::{ElementInputHandler, HighlightStyle, StyledText, fill, size};
 use inline::DisplayText;
 use std::{cell::RefCell, ops::Range, rc::Rc};
@@ -8,6 +8,8 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 pub(super) struct Live {
     ix: usize,
     pub range: Range<usize>,
+    pub code: Option<code::Code>,
+    trailing: bool,
     // Document offsets still refer to the last parse until we leave this row.
     original_end: usize,
     suffix: usize,
@@ -18,6 +20,34 @@ pub(super) struct Live {
 }
 
 impl Live {
+    // A fence occupies a source line but has no caret positions in Preview.
+    pub fn skip_fence(&self, b: &Buffer, at: usize, vertical: bool) -> usize {
+        let Some(code) = &self.code else { return at };
+        let row = b.row(b.head);
+        if at < self.range.start && code.first {
+            if row < 2 {
+                return self.range.start;
+            }
+            return if vertical {
+                b.vertical(-2)
+            } else {
+                b.line(row - 2).end
+            };
+        }
+        if at > self.range.end && code.last {
+            let next = row + if code.missing_line { 1 } else { 2 };
+            if next >= b.lines.len() {
+                return b.text.len();
+            }
+            return if vertical {
+                b.vertical((next - row) as isize)
+            } else {
+                b.lines[next]
+            };
+        }
+        at
+    }
+
     pub fn translate(&self, offset: usize) -> usize {
         if offset >= self.original_end {
             offset - self.original_end + self.range.end
@@ -66,6 +96,9 @@ impl Tab {
     }
 
     fn toggle_task(&mut self, ix: usize, p: Point<Pixels>) -> bool {
+        if self.code_body(ix).is_some() {
+            return false;
+        }
         let active = self.live().filter(|l| l.ix == ix);
         let left = if let Some(live) = active {
             live.layout
@@ -119,8 +152,12 @@ impl Tab {
                 let h = hits.iter().find(|h| {
                     h.key == pos.key && (h.base..=h.base + h.text.len()).contains(&pos.offset)
                 })?;
-                let row = self.row_bytes(self.row_at(h.layout.bounds().top()));
+                let ix = self.row_at(h.layout.bounds().top());
+                let row = self.row_bytes(ix);
                 let raw = &b.text[row.clone()];
+                if self.code_body(ix).is_some() {
+                    return Some(row.start + DisplayText::code(raw).source(pos.offset - h.base));
+                }
                 let mut matches = raw.match_indices(h.text.as_ref());
                 let (at, _) = matches.next()?;
                 matches
@@ -135,9 +172,16 @@ impl Tab {
         let hit = hits.iter().find(|h| {
             h.key == start.key && h.base <= start.offset && end.offset <= h.base + h.text.len()
         })?;
-        let range = self.row_bytes(self.row_at(hit.layout.bounds().top()));
+        let ix = self.row_at(hit.layout.bounds().top());
+        let range = self.row_bytes(ix);
         let raw = &self.editor.as_ref()?.buffer.text[range.clone()];
         let local = start.offset - hit.base..end.offset - hit.base;
+        if self.code_body(ix).is_some() {
+            let display = DisplayText::code(raw);
+            return Some(
+                range.start + display.source(local.start)..range.start + display.source(local.end),
+            );
+        }
         let selected = hit.text.get(local.clone())?;
         let offset = if let Some(pos) = raw.find(hit.text.as_ref()) {
             pos + local.start
@@ -158,6 +202,12 @@ impl Tab {
         if self.rows.is_empty() {
             return 0..b.text.len();
         }
+        if let Some(l) = self.live().filter(|l| l.ix == ix && !l.trailing) {
+            return l.range.clone();
+        }
+        if let Some((range, _)) = self.code_body(ix) {
+            return range;
+        }
         let span = self.span(b, ix);
         b.lines[span.start]..b.line(span.end - 1).end
     }
@@ -167,11 +217,38 @@ impl Tab {
         let b = &self.editor.as_ref().unwrap().buffer;
         let line = b.row(at);
         let low = self.row_for_line(b, line);
-        let mut range = self.row_bytes(low);
-        // Blank separators have no rendered row. Include the caret line.
-        range.start = range.start.min(b.lines[line]);
-        range.end = range.end.max(b.line(line).end);
+        let body = self.code_body(low);
+        let span = self.span(b, low);
+        let after_fence = at == b.text.len()
+            && line < span.end
+            && body.as_ref().is_some_and(|(range, _)| at > range.end);
+        let trailing = after_fence
+            || (!self.rows.is_empty()
+                && line >= span.end
+                && body.as_ref().is_none_or(|(range, _)| at > range.end));
+        let mut code = None;
+        let mut at = at;
+        let range = if after_fence {
+            at..at
+        } else if trailing {
+            b.lines[span.end]..b.line(line).end
+        } else if let Some((body, mut c)) = body {
+            at = at.clamp(body.start, body.end);
+            c.refresh(&b.text[body.clone()]);
+            code = Some(c);
+            body
+        } else {
+            let row = self.row_bytes(low);
+            row.start.min(b.lines[line])..row.end.max(b.line(line).end)
+        };
         let ed = self.editor.as_mut().unwrap();
+        ed.buffer.virtual_line = if after_fence {
+            Some(VirtualLine::AfterFence(at))
+        } else if code.as_ref().is_some_and(|c| c.missing_line) {
+            Some(VirtualLine::EmptyBody(at))
+        } else {
+            None
+        };
         ed.buffer.goto(at, false);
         ed.buffer.last_change = None;
         ed.last_preview = None;
@@ -179,7 +256,13 @@ impl Tab {
             ix: low,
             original_end: range.end,
             suffix: ed.buffer.text.len() - range.end,
-            spans: markdown::edit_spans(&ed.buffer.text[range.clone()]),
+            spans: if code.is_some() {
+                vec![]
+            } else {
+                markdown::edit_spans(&ed.buffer.text[range.clone()])
+            },
+            code,
+            trailing,
             rendered: Default::default(),
             range,
             layout: Default::default(),
@@ -201,33 +284,61 @@ impl Tab {
         let Some(live) = ed.live.as_mut() else { return };
         let b = &mut ed.buffer;
         let mut outside = false;
-        if let Some(old) = b.last_change.take() {
+        if let Some((old, lines_changed)) = b.last_change.take() {
             outside = old.start < live.range.start || old.end > live.range.end;
             if !outside {
                 live.range.end = b.text.len() - live.suffix;
                 let raw = &b.text[live.range.clone()];
-                live.spans = markdown::edit_spans(raw);
-                if raw.contains('\n') && commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
-                {
-                    outside = true;
-                }
-                // The first text on a new line can create a new preview row.
-                // Re-evaluate the structure once, then keep typing locally.
-                if old.start > live.range.start
-                    && old.start == b.lines[b.row(old.start)]
-                    && b.head > old.start
-                    && !b.text[old.start..b.head].trim().is_empty()
-                {
-                    outside = true;
+                if let Some(code) = &mut live.code {
+                    outside = code.missing_line || (lines_changed && (!code.first || !code.last));
+                    if !outside {
+                        code.refresh(raw)
+                    }
+                } else {
+                    live.spans = markdown::edit_spans(raw);
+                    // Keep a single soft break in the same paragraph. Moving it
+                    // into a separate row would add then remove block padding
+                    // between pressing Enter and typing the next character.
+                    let soft_break = lines_changed
+                        && old.is_empty()
+                        && b.text
+                            .get(old.start..b.head)
+                            .is_some_and(|s| matches!(s, "\n" | "\r\n"))
+                        && b.head == live.range.end
+                        && !raw[..old.start - live.range.start].ends_with('\n')
+                        && self
+                            .rows
+                            .block_and_offset(live.ix)
+                            .is_none_or(|(block, _)| {
+                                matches!(self.doc.blocks[block], Block::Paragraph(_))
+                            })
+                        && !raw.trim_start().starts_with(['#', '~', '`', '>']);
+                    outside = live.trailing || (lines_changed && !soft_break) || raw.is_empty();
+                    if raw.contains('\n')
+                        && commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
+                    {
+                        outside = true;
+                    }
+                    // The first text on a new line can create a new preview row.
+                    // Re-evaluate the structure once, then keep typing locally.
+                    if old.start > live.range.start
+                        && old.start == b.lines[b.row(old.start)]
+                        && b.head > old.start
+                        && !b.text[old.start..b.head].trim().is_empty()
+                    {
+                        outside = true;
+                    }
                 }
             }
         }
         // Keep the selection in source bytes when the caret crosses a row.
-        let anchor = b.anchor;
+        let anchor = (b.anchor != b.head).then_some(b.anchor);
         if outside || b.head < live.range.start || b.head > live.range.end {
             let at = b.head;
             self.activate(at, true);
-            self.editor.as_mut().unwrap().buffer.anchor = anchor;
+            if let Some(anchor) = anchor {
+                self.editor.as_mut().unwrap().buffer.anchor = anchor;
+            }
         } else {
             live.reveal.set(true);
             if live.layout.borrow().is_none() {
@@ -259,6 +370,18 @@ impl Tab {
             if matches!(self.rows[ix], crate::rows::Row::ListItem { .. }) {
                 path.push(0);
             }
+            if self.code_body(ix).is_some() {
+                let base = match self.rows[ix] {
+                    crate::rows::Row::CodeChunk { start, .. } => start,
+                    _ => 0,
+                };
+                return Pos {
+                    key: selection::Key(path.into_iter().map(|i| i as u32).collect()),
+                    offset: base
+                        + DisplayText::code(raw)
+                            .display(at.saturating_sub(row.start).min(raw.len())),
+                };
+            }
             let prefix = commands::prefix(raw).map_or_else(
                 || raw.len() - raw.trim_start_matches('#').trim_start().len(),
                 |p| p.len,
@@ -288,14 +411,14 @@ impl Tab {
         let local = sel.start.saturating_sub(start).min(raw.len())
             ..sel.end.saturating_sub(start).min(raw.len());
         let marker = commands::prefix(raw)
+            .filter(|_| live.code.is_none())
             .filter(|p| !raw.contains('\n') && p.marker != ">" && local.start >= p.len);
         let prefix = marker.as_ref().map_or(0, |p| p.len);
-        let display = Rc::new(DisplayText::new(
-            raw,
-            &live.spans,
-            Some(local.clone()),
-            prefix,
-        ));
+        let display = Rc::new(if live.code.is_some() {
+            DisplayText::code(raw)
+        } else {
+            DisplayText::new(raw, &live.spans, Some(local.clone()), prefix)
+        });
         live.rendered.replace(Some(display.clone()));
         let mut text = display.text.clone();
         text.push(' ');
@@ -306,6 +429,8 @@ impl Tab {
         Some(LiveRow {
             ix: live.ix,
             heading,
+            code: live.code.clone(),
+            trailing: live.trailing,
             marker: marker.map(|p| (p.marker.to_owned(), p.task, p.indent.len())),
             compact: matches!(
                 self.rows
@@ -326,6 +451,8 @@ impl Tab {
 
 pub(super) struct LiveRow {
     pub ix: usize,
+    pub trailing: bool,
+    code: Option<code::Code>,
     heading: Option<u8>,
     display: Rc<DisplayText>,
     compact: bool,
@@ -343,8 +470,19 @@ impl LiveRow {
         self.display.highlights(theme, self.selection.clone())
     }
 
-    pub fn render(&self, theme: Theme) -> AnyElement {
-        let text = StyledText::new(self.text.clone()).with_highlights(self.highlights(theme));
+    pub fn render(&self, rcx: &RenderCx) -> AnyElement {
+        let theme = rcx.theme;
+        let text = StyledText::new(self.text.clone());
+        let text = if let Some(code) = &self.code {
+            let runs = render::code_runs(&self.text, &code.tokens, rcx);
+            text.with_runs(if self.selection.is_empty() {
+                runs
+            } else {
+                render::highlight_runs(runs, self.selection.clone(), theme.selection)
+            })
+        } else {
+            text.with_highlights(self.highlights(theme))
+        };
         let layout = text.layout().clone();
         let slot = self.layout.clone();
         let reveal = self.reveal.clone();
@@ -376,6 +514,34 @@ impl LiveRow {
         )
         .absolute()
         .size_full();
+        if let Some(code) = &self.code {
+            let inner = div()
+                .relative()
+                .cursor_text()
+                .whitespace_nowrap()
+                .child(text)
+                .child(overlay)
+                .into_any_element();
+            let scroll = rcx.code_scroll.borrow();
+            let frame = render::code_frame(
+                &code.lang,
+                code.first,
+                code.last,
+                scroll.get(&code.block),
+                rcx,
+                ("live-code", self.ix).into(),
+                inner,
+            );
+            return render::row_frame(
+                self.ix,
+                if code.last {
+                    render::RowPad::Block
+                } else {
+                    render::RowPad::None
+                },
+                frame.into_any_element(),
+            );
+        }
         let mut body = div()
             .relative()
             .w_full()
@@ -421,7 +587,7 @@ impl LiveRow {
                 .child(body.flex_1());
         }
         render::row_frame(
-            self.ix,
+            self.ix + usize::from(self.trailing),
             if self.compact {
                 render::RowPad::Sm
             } else {
@@ -496,7 +662,14 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if tab.live().is_some_and(|l| l.ix == ix) {
+        if tab.live().is_some_and(|l| {
+            l.ix == ix
+                && (!l.trailing
+                    || l.layout
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|layout| e.position.y >= layout.bounds().top()))
+        }) {
             let ed = tab.editor.as_mut().unwrap();
             if let Some(at) = ed.live.as_ref().unwrap().hit(&ed.buffer, e.position) {
                 ed.select_at(at, e);
@@ -507,7 +680,13 @@ impl Viewer {
             }
             let range = tab.row_bytes(ix.min(tab.rows.len().saturating_sub(1)));
             let raw = &tab.editor.as_ref().unwrap().buffer.text[range.clone()];
-            let offset = hit.map_or(0, |h| source_offset(raw, &h.text, h.pos.offset - h.base));
+            let offset = hit.map_or(0, |h| {
+                if tab.code_body(ix).is_some() {
+                    DisplayText::code(raw).source(h.pos.offset - h.base)
+                } else {
+                    source_offset(raw, &h.text, h.pos.offset - h.base)
+                }
+            });
             let anchor = tab.editor.as_ref().unwrap().buffer.anchor;
             tab.activate(range.start + offset, false);
             if e.modifiers.shift {
@@ -533,8 +712,14 @@ impl Viewer {
         } else {
             let range = tab.row_bytes(ix);
             let raw = &b.text[range.clone()];
-            text_at(&tab.hits.borrow(), tab.list.viewport_bounds(), e.position)
-                .map(|h| range.start + source_offset(raw, &h.text, h.pos.offset - h.base))
+            text_at(&tab.hits.borrow(), tab.list.viewport_bounds(), e.position).map(|h| {
+                range.start
+                    + if tab.code_body(ix).is_some() {
+                        DisplayText::code(raw).source(h.pos.offset - h.base)
+                    } else {
+                        source_offset(raw, &h.text, h.pos.offset - h.base)
+                    }
+            })
         };
         if let Some(at) = at {
             tab.editor.as_mut().unwrap().buffer.goto(at, true);
