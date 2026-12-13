@@ -708,6 +708,7 @@ fn draws_every_document_in_both_themes() {
         for (theme, select) in [(Theme::light(), false), (Theme::dark(), true)] {
             let hits = render::Hits::default();
             let rcx = RenderCx {
+                grid: None,
                 theme,
                 ui_font: fonts().ui,
                 mono_font: fonts().mono,
@@ -1370,6 +1371,7 @@ fn draws_split_large_code_quotes_and_header_only_table_in_both_themes() {
     );
     for theme in [Theme::light(), Theme::dark()] {
         let rcx = RenderCx {
+            grid: None,
             theme,
             ui_font: fonts().ui,
             mono_font: fonts().mono,
@@ -3538,6 +3540,7 @@ fn animated_images_advance_past_their_first_frame() {
             rows: Arc::new(Rows::from_document(&doc)),
             doc,
             rcx: RenderCx {
+                grid: None,
                 theme: Theme::light(),
                 ui_font: fonts().ui,
                 mono_font: fonts().mono,
@@ -5171,4 +5174,140 @@ fn preview_table_short_headers_have_room_for_bold_text_and_caret() {
     let second = text_point(&v, cx, &[0, 0, 1], 0);
     // 48px for the label, 16px padding, a divider and the trailing caret.
     assert!(second.x - first.x >= px(70.));
+}
+
+#[test]
+fn grid_drag_copies_and_clears_only_the_rectangle() {
+    let dir = TempDir::new("grid-select");
+    let path = dir.join("Grid.md");
+    let original = "| Name | Qty | Cost |\n| --- | --- | --- |\n| apple | 12 | 10 |\n| pear | 34 | 20 |\n| plum | 56 | 30 |";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let from = text_point(&v, cx, &[0, 2, 1], 1);
+    let to = text_point(&v, cx, &[0, 1, 0], 2);
+    drag(cx, from, to);
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("| apple | 12  |\n| ----- | --- |\n| pear  | 34  |")
+    );
+    let source = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    assert_eq!(source(cx), original);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(
+        source(cx),
+        "| Name | Qty | Cost |\n| --- | --- | --- |\n|  |  | 10 |\n|  |  | 20 |\n| plum | 56 | 30 |"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(source(cx), original);
+}
+
+#[test]
+fn grid_drag_handles_move_columns_with_alignment_and_rows_without_separator() {
+    let dir = TempDir::new("grid-move");
+    let path = dir.join("Grid.md");
+    let original =
+        "| A | B | C |\r\n| :--- | --- | ---: |\r\n| x\\|y | 2 | z |\r\n| α | 4 | β |\r\n\r\nAfter";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let source = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    cx.run_until_parked();
+    let from = cx.debug_bounds("grid-column-0-0").unwrap().center();
+    let to = cx.debug_bounds("grid-column-0-2").unwrap().center();
+    drag(cx, from, to + point(px(8.), px(0.)));
+    let moved =
+        "| B | C | A |\r\n| --- | ---: | :--- |\r\n| 2 | z | x\\|y |\r\n| 4 | β | α |\r\n\r\nAfter";
+    assert_eq!(source(cx), moved);
+    let from = cx.debug_bounds("grid-row-1").unwrap().center();
+    let to = cx.debug_bounds("grid-row-2").unwrap().center();
+    drag(cx, from, to + point(px(0.), px(6.)));
+    assert_eq!(
+        source(cx),
+        "| B | C | A |\r\n| --- | ---: | :--- |\r\n| 4 | β | α |\r\n| 2 | z | x\\|y |\r\n\r\nAfter"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(source(cx), moved);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(source(cx), original);
+}
+
+#[test]
+fn grid_keyboard_format_cut_and_paste_grows_table_in_one_edit() {
+    let dir = TempDir::new("grid-paste");
+    let path = dir.join("Grid.md");
+    let original =
+        "Intro\n\n| A | B | C |\n| :--- | --- | ---: |\n| x | 2 | z |\n| α | 4 | β |\n\nAfter";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let source = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    let first = text_point(&v, cx, &[1, 1, 0], 0);
+    cx.simulate_click(first, Default::default());
+    cx.simulate_keystrokes("end shift-right shift-down ctrl-b");
+    assert!(source(cx).contains("| **x** | **2** | z |\n| **α** | **4** | β |"));
+    cx.simulate_keystrokes("ctrl-b");
+    assert_eq!(source(cx), original);
+    cx.simulate_keystrokes("ctrl-x");
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("| x   | 2   |\n| --- | --- |\n| α   | 4   |")
+    );
+    assert!(source(cx).contains("|  |  | z |\n|  |  | β |"));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(source(cx), original);
+    cx.simulate_keystrokes("escape");
+    let last = text_point(&v, cx, &[1, 2, 2], 0);
+    cx.simulate_click(last, Default::default());
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(
+        source(cx),
+        "Intro\n\n| A | B | C |  |\n| :--- | --- | ---: | --- |\n| x | 2 | z |  |\n| α | 4 | x | 2 |\n|  |  | α | 4 |\n\nAfter"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(source(cx), original);
+    cx.simulate_keystrokes("ctrl-y");
+    cx.dispatch_action(Save);
+    assert_eq!(source(cx), std::fs::read_to_string(path).unwrap());
+}
+
+#[test]
+fn grid_shift_click_selects_and_paste_accepts_spreadsheet_cells() {
+    let dir = TempDir::new("grid-shift");
+    let path = dir.join("Grid.md");
+    let original = "| A | B | C |\n| --- | --- | --- |\n| x | 2 | z |\n| α | 4 | β |";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let source = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    let first = text_point(&v, cx, &[0, 1, 1], 0);
+    let last = text_point(&v, cx, &[0, 2, 2], 0);
+    cx.simulate_click(last, Default::default());
+    cx.simulate_click(
+        first,
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("| 2   | z   |\n| --- | --- |\n| 4   | β   |")
+    );
+    cx.write_to_clipboard(ClipboardItem::new_string("a|b\t1\r\n\t**two**\r\n".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(
+        source(cx),
+        "| A | B | C |\n| --- | --- | --- |\n| x | a\\|b | 1 |\n| α |  | **two** |"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(with_tab(&v, cx, |tab| tab.grid_paint().is_none()));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(source(cx), original);
 }

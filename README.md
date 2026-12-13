@@ -53,7 +53,20 @@ right to add a column or below the last row to add a row. Right-click a
 cell to insert or delete rows and columns or change column alignment.
 Use Source to edit the pipes directly.
 
-**Ctrl+A** selects the active cell’s text or, outside a table, the whole note. Shift+Arrow extends a selection across
+Hover over a row or the header to reveal the dotted handles. Click the
+handle on the left to select a row or the one above a column to select it.
+Drag a handle to move the row or column to the highlighted boundary.
+Column alignment moves with the column.
+
+Drag across cells or **Shift+click** another cell to select a rectangle.
+**Shift+Arrow** extends the rectangle from a cell boundary. Copy and cut
+put a Markdown table on the clipboard. Paste a Markdown table or tab-separated
+cells to fill a range, adding rows or columns as needed. **Delete** clears
+the selected cells. **Ctrl+B** and **Ctrl+I** format their contents.
+**Esc** returns to the cell. Each change takes one undo step.
+
+**Ctrl+A** selects the active cell’s text, the whole table when a rectangle
+is selected, or the whole note outside a table. Shift+Arrow extends a selection across
 paragraphs. When replacing rendered text, use **Source** if formatting hides
 the selection boundaries or the same text occurs in multiple places.
 

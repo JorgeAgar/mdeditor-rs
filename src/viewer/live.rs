@@ -6,7 +6,8 @@ use inline::DisplayText;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 pub(super) struct Live {
-    ix: usize,
+    pub ix: usize,
+    pub grid: Option<table::grid::Grid>,
     pub range: Range<usize>,
     pub cell: Option<table::Cell>,
     pub code: Option<code::Code>,
@@ -144,7 +145,7 @@ impl Tab {
                 .is_some_and(|bounds| bounds.contains(&p))
     }
 
-    fn row_at(&self, y: Pixels) -> usize {
+    pub(super) fn row_at(&self, y: Pixels) -> usize {
         let top = self.list.logical_scroll_top().item_ix;
         (top..self.rows.len())
             .find(|&ix| self.list.bounds_for_item(ix).is_none_or(|r| r.bottom() > y))
@@ -296,6 +297,7 @@ impl Tab {
         ed.last_preview = None;
         ed.live = Some(Live {
             ix: low,
+            grid: None,
             cell,
             rule: !trailing
                 && self
@@ -469,6 +471,9 @@ impl Tab {
 
     pub(super) fn live_row(&self) -> Option<LiveRow> {
         let live = self.live()?;
+        if live.grid.is_some() {
+            return None;
+        }
         let b = &self.editor.as_ref()?.buffer;
         live.layout.take();
         let start = live.range.start;
@@ -774,10 +779,16 @@ impl Viewer {
                 e.position.x,
                 render::table_width(&tab.doc.blocks[tab.rows[ix].block()]),
             );
+            let mut target = cell;
+            target.col = col;
+            if e.modifiers.shift && tab.extend_grid(target) {
+                cx.notify();
+                return;
+            }
             let ed = tab.editor.as_ref().unwrap();
             if let Some(l) = tab
                 .live()
-                .filter(|l| l.ix == ix && l.cell.is_some_and(|c| c.col == col))
+                .filter(|l| l.grid.is_none() && l.ix == ix && l.cell.is_some_and(|c| c.col == col))
             {
                 if let Some(at) = l.hit(&ed.buffer, e.position) {
                     tab.editor.as_mut().unwrap().select_at(at, e);
@@ -841,6 +852,10 @@ impl Viewer {
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
+        if tab.drag_grid(e.position) {
+            cx.notify();
+            return;
+        }
         let Some(live) = tab.live() else { return };
         let ix = tab.row_at(e.position.y);
         let b = &tab.editor.as_ref().unwrap().buffer;

@@ -17,6 +17,9 @@ flowchart LR
     Q --> A
     B -->|"markdown::table_cells"| T["Active table cell"]
     T --> A
+    T -->|Drag or Shift selection| G["Grid: anchor, head and optional drag"]
+    G -->|GridPaint on visible rows| E
+    G -->|Move, paste, format or clear| B
     A -->|"Replace just one cell"| E
     B -->|"Fenced code body"| C["DisplayText::code and syntax tokens"]
     C -->|Possible fence or edit to active closing line| P
@@ -47,7 +50,22 @@ the source ranges between unescaped pipes, excluding padding. The header
 and body share a column count. Navigation skips the alignment line.
 `DisplayText::cell` maps line breaks and escaped pipes to display positions.
 Tab and Enter select the destination contents. Shift+Enter stores `<br>`.
-The **+** controls append a row or column. The cell menu changes rows, columns and alignment in one undo step.
+The **+** controls append a row or column. The cell menu changes rows,
+columns and alignment in one undo step.
+
+A drag across cells or Shift+click starts a rectangle. Shift+Arrow extends
+it at cell boundaries. The live cell holds the two corners, so the selection
+stays local to the tab. While the grid has focus, visible rows draw their
+part of the selection instead of a text caret. The handles above the header
+and left of each row select a column or row. Dragging shows the insertion
+boundary. Release commits the move and selects the moved cells. Esc cancels
+a drag. The separator stays below the header during row moves and follows
+the corresponding columns during column moves.
+
+Copy serializes a rectangle as Markdown with its first row as the header.
+Paste accepts Markdown tables or tab-separated values, growing the table
+from the top left of the selection. Cut, Delete, bold, italic, paste and
+reorder each use one buffer edit. Undo restores the original source bytes.
 
 For prose, `viewer/live.rs` replaces one row with wrapped Markdown.
 A single soft break stays in the paragraph. When the caret moves to a blank

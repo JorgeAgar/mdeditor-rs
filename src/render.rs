@@ -55,6 +55,7 @@ pub type CodeScrollMap = Rc<RefCell<HashMap<usize, CodeScroll>>>;
 /// Everything a block needs to render itself. Cheap to clone.
 #[derive(Clone)]
 pub struct RenderCx {
+    pub(crate) grid: Option<GridPaint>,
     pub theme: Theme,
     pub ui_font: SharedString,
     pub mono_font: SharedString,
@@ -202,7 +203,7 @@ pub fn render_row(
                 .border_color(t.border)
                 .max_w(px(table_width(&doc.blocks[*block])))
                 .when(*last, |d| d.border_b_1());
-            let el = table_controls(el, ix, *last, rcx);
+            let el = table_controls(el, ix, 0, header.len(), *last, rcx);
             row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
         }
         Row::TableBody { block, row, last } => {
@@ -216,7 +217,7 @@ pub fn render_row(
                 .border_color(t.border)
                 .max_w(px(table_width(&doc.blocks[*block])))
                 .when(*last, |d| d.border_b_1());
-            let el = table_controls(el, ix, *last, rcx);
+            let el = table_controls(el, ix, row + 1, aligns.len(), *last, rcx);
             row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
         }
         Row::ListItem { block, item, last } => {
@@ -591,7 +592,65 @@ pub(crate) fn table_width(block: &Block) -> f32 {
     (chars as f32 * 9. + 29.) * header.len() as f32
 }
 
-fn table_controls(row: gpui::Div, ix: usize, last: bool, rcx: &RenderCx) -> AnyElement {
+/// Only the visible rows paint a selection, even for a whole column.
+#[derive(Clone)]
+pub(crate) struct GridPaint {
+    pub first: usize,
+    pub rows: std::ops::RangeInclusive<usize>,
+    pub cols: std::ops::RangeInclusive<usize>,
+    pub marker: Option<(bool, usize)>,
+}
+
+fn grid_handle(ix: usize, column: Option<usize>, count: usize, rcx: &RenderCx) -> gpui::Div {
+    let viewer = rcx.viewer.clone();
+    let theme = rcx.theme;
+    div()
+        .absolute()
+        .flex()
+        .justify_center()
+        .items_center()
+        .when_some(column, |d, col| {
+            d.left(relative(col as f32 / count as f32))
+                .w(relative(1. / count as f32))
+                .top(px(-16.))
+                .h(px(16.))
+        })
+        .when(column.is_none(), |d| {
+            d.left(px(-17.)).w(px(16.)).top_0().h_full()
+        })
+        .rounded_sm()
+        .opacity(0.)
+        .group_hover("table-row", |s| s.opacity(1.))
+        .hover(|s| s.opacity(1.).bg(theme.hover))
+        .cursor(CursorStyle::OpenHand)
+        .child(div().flex().flex_col().gap(px(2.)).children(
+            (0..if column.is_some() { 2 } else { 3 }).map(|_| {
+                div().flex().gap(px(2.)).children(
+                    (0..if column.is_some() { 3 } else { 2 })
+                        .map(|_| div().size(px(2.)).rounded_full().bg(theme.muted)),
+                )
+            }),
+        ))
+        .debug_selector(move || match column {
+            Some(col) => format!("grid-column-{ix}-{col}"),
+            None => format!("grid-row-{ix}"),
+        })
+        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            viewer
+                .update(cx, |v, cx| v.grid_handle(ix, column, cx))
+                .ok();
+        })
+}
+
+fn table_controls(
+    row: gpui::Div,
+    ix: usize,
+    row_index: usize,
+    count: usize,
+    last: bool,
+    rcx: &RenderCx,
+) -> AnyElement {
     let button = |column: bool| {
         let viewer = rcx.viewer.clone();
         div()
@@ -625,6 +684,60 @@ fn table_controls(row: gpui::Div, ix: usize, last: bool, rcx: &RenderCx) -> AnyE
     };
     row.relative()
         .group("table-row")
+        .child(grid_handle(ix, None, count, rcx))
+        .when(row_index == 0, |d| {
+            d.children((0..count).map(|col| grid_handle(ix, Some(col), count, rcx)))
+        })
+        .when_some(
+            rcx.grid.as_ref().filter(|g| g.first == ix - row_index),
+            |d, g| {
+                let t = rcx.theme;
+                d.when(g.rows.contains(&ix), |d| {
+                    let left = *g.cols.start();
+                    let width = g.cols.end() + 1 - left;
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .h_full()
+                            .left(relative(left as f32 / count as f32))
+                            .w(relative(width as f32 / count as f32))
+                            .bg(t.selection)
+                            .border_color(t.accent)
+                            .border_l_2()
+                            .border_r_2()
+                            .when(ix == *g.rows.start(), |d| d.border_t_2().rounded_t_sm())
+                            .when(ix == *g.rows.end(), |d| d.border_b_2().rounded_b_sm()),
+                    )
+                })
+                .when_some(g.marker, |d, (column, index)| {
+                    if column {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .h_full()
+                                .left(relative(index as f32 / count as f32))
+                                .w(px(3.))
+                                .bg(t.accent),
+                        )
+                    } else if index == row_index || last && index == row_index + 1 {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .w_full()
+                                .h(px(3.))
+                                .bg(t.accent)
+                                .when(index == row_index, |d| d.top_0())
+                                .when(index != row_index, |d| d.bottom_0()),
+                        )
+                    } else {
+                        d
+                    }
+                })
+            },
+        )
         .child(button(true))
         .when(last, |d| d.child(button(false)))
         .into_any_element()

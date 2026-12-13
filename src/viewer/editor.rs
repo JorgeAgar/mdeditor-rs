@@ -297,6 +297,13 @@ impl Viewer {
         {
             self.begin_typing(cx);
         }
+        if let Some(tab) = self.tabs.active_mut()
+            && tab.grid_key(key, m.shift, m.control || m.platform, cx)
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let Some(ed) = self.editor() else { return };
         if ed.live.is_some() && e.keystroke.key == "escape" {
             let tab = self.tabs.active_mut().unwrap();
@@ -347,11 +354,7 @@ impl Viewer {
                 }
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|v| v.text()) {
-                        if cell.is_some() {
-                            b.edit(sel, &table::encode(&text))
-                        } else {
-                            b.edit(sel, &text);
-                        }
+                        b.edit(sel, &text);
                     }
                 }
                 "z" => b.history(m.shift),
@@ -489,6 +492,9 @@ impl EntityInputHandler for Viewer {
     ) {
         self.begin_typing(cx);
         if let Some(ed) = self.editor() {
+            if ed.live.as_ref().is_some_and(|l| l.grid.is_some()) {
+                return;
+            }
             let b = &mut ed.buffer;
             let direct = r.is_none() && b.marked.is_none();
             let range = r
@@ -520,6 +526,14 @@ impl EntityInputHandler for Viewer {
         cx: &mut Context<Self>,
     ) {
         self.begin_typing(cx);
+        if self
+            .tabs
+            .active()
+            .and_then(Tab::live)
+            .is_some_and(|l| l.grid.is_some())
+        {
+            return;
+        }
         let r = r.or_else(|| {
             let b = &self.editor()?.buffer;
             let sel = b.marked.clone().unwrap_or_else(|| b.selection());

@@ -1,4 +1,5 @@
 //! Source positions for editing one cell of a virtualized top-level table.
+pub(super) mod grid;
 use super::{buffer::Buffer, *};
 use std::ops::Range;
 
@@ -9,6 +10,14 @@ pub(super) struct Cell {
     cols: usize,
     pub row: usize,
     pub col: usize,
+}
+
+pub(super) fn horizontal(bounds: Bounds<Pixels>, max_width: f32) -> (f32, f32) {
+    let width = (f32::from(bounds.size.width).min(render::CONTENT_MAX_WIDTH) - 64.).max(1.);
+    (
+        f32::from(bounds.center().x) - width / 2.,
+        width.min(max_width),
+    )
 }
 
 impl Tab {
@@ -49,10 +58,8 @@ impl Cell {
     }
 
     pub fn column(self, bounds: Bounds<Pixels>, x: Pixels, max_width: f32) -> usize {
-        let width = (f32::from(bounds.size.width).min(render::CONTENT_MAX_WIDTH) - 64.).max(1.);
-        let left = f32::from(bounds.center().x) - width / 2.;
-        (((f32::from(x) - left) / width.min(max_width) * self.cols as f32) as usize)
-            .min(self.cols - 1)
+        let (left, width) = horizontal(bounds, max_width);
+        (((f32::from(x) - left) / width * self.cols as f32) as usize).min(self.cols - 1)
     }
 
     // One displayed character may occupy several Markdown bytes.

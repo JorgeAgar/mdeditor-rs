@@ -1517,7 +1517,8 @@ impl Render for Viewer {
         let active = self.tabs.active_index();
         for (ix, tab) in self.tabs.iter_mut().enumerate() {
             if ix != active {
-                // Background tabs don't keep gliding.
+                // A hidden tab cannot receive the release of a handle drag.
+                tab.cancel_grid_drag();
                 tab.motion.stop();
             } else if tab.editing() && tab.advance_motion(Instant::now()) {
                 window.request_animation_frame();
@@ -1581,6 +1582,7 @@ impl Render for Viewer {
                 // This frame's texts add themselves as they're positioned.
                 tab.hits.borrow_mut().clear();
                 let rcx = RenderCx {
+                    grid: tab.grid_paint(),
                     theme,
                     ui_font: self.fonts.ui.clone(),
                     mono_font: self.fonts.mono.clone(),
@@ -1639,6 +1641,7 @@ impl Render for Viewer {
                                 && click.down.click_count <= 1
                                 && !click.down.modifiers.shift
                                 && !this.has_selection()
+                                && this.tabs.active().and_then(Tab::live).is_none()
                             {
                                 this.live_click(&click.down, cx);
                             }
@@ -1758,7 +1761,12 @@ impl Render for Viewer {
                             if let Some(tab) = this.tabs.active_mut() {
                                 tab.motion.stop();
                             }
-                            if live {
+                            if live
+                                || this
+                                    .tabs
+                                    .active()
+                                    .is_some_and(|t| !t.editing() && t.is_table_at(e.position))
+                            {
                                 this.live_click(e, cx);
                             } else if this.editor().is_none() {
                                 this.start_selection(e, cx);
@@ -1782,6 +1790,8 @@ impl Render for Viewer {
                         }),
                     )
                     .on_mouse_move(cx.listener(Self::live_drag))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::grid_release))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::grid_release))
                     .child(content)
                     .children(scrollbar)
                     .when(self.thumb_drag.is_some(), |d| {
