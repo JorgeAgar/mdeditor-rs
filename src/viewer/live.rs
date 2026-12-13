@@ -317,27 +317,33 @@ impl Tab {
     }
 
     pub(super) fn activate(&mut self, at: usize, reveal: bool) {
-        self.activate_row(at, reveal, false);
+        self.activate_row(at, reveal, false, false);
     }
 
-    fn activate_row(&mut self, at: usize, reveal: bool, edited: bool) {
+    fn activate_row(&mut self, at: usize, reveal: bool, edited: bool, past_end: bool) {
+        let was_after = matches!(
+            self.editor.as_ref().and_then(|e| e.buffer.virtual_line),
+            Some(VirtualLine::AfterFence(_))
+        );
         self.preview();
         let b = &self.editor.as_ref().unwrap().buffer;
         let line = b.row(at);
         let low = self.row_for_line(b, line);
         let body = self.code_body(low);
+        let table = self.table(low);
         let span = self.span(b, low);
         let after_fence = !edited
             && at == b.text.len()
             && line < span.end
-            && body.as_ref().is_some_and(|(range, _)| at > range.end);
+            && (body.as_ref().is_some_and(|(range, _)| at > range.end)
+                || (table.is_some() && (past_end || was_after)));
         let trailing = after_fence
             || (!self.rows.is_empty()
                 && line >= span.end
                 && body.as_ref().is_none_or(|(range, _)| at > range.end));
         let mut code = None;
         let mut at = at;
-        let mut cell = self.table(low).filter(|_| !trailing);
+        let mut cell = table.filter(|_| !trailing);
         let range = if let Some(cell) = &mut cell {
             let range = cell.locate(b, at);
             at = at.clamp(range.start, range.end);
@@ -478,11 +484,14 @@ impl Tab {
         if let Some(start) = live.code.as_ref().and_then(|c| c.closing) {
             outside |= b.head < start;
         }
+        if live.cell.is_some() && b.virtual_line.is_some() {
+            outside = true;
+        }
         // Keep the selection in source bytes when the caret crosses a row.
         let anchor = (b.anchor != b.head).then_some(b.anchor);
         if outside || b.head < live.range.start || b.head > live.range.end {
             let at = b.head;
-            self.activate_row(at, true, edited);
+            self.activate_row(at, true, edited, false);
             if let Some(anchor) = anchor {
                 self.editor.as_mut().unwrap().buffer.anchor = anchor;
             }
@@ -843,11 +852,15 @@ impl Viewer {
             cx.notify();
             return;
         }
+        if tab.sync_stale() {
+            cx.notify();
+            return;
+        }
         tab.selection = None;
         self.selecting = None;
         if past_end {
             let end = tab.editor.as_ref().unwrap().buffer.text.len();
-            tab.activate(end, true);
+            tab.activate_row(end, true, false, true);
             cx.notify();
             return;
         }
@@ -873,7 +886,10 @@ impl Viewer {
                 if let Some(at) = l.hit(&ed.buffer, e.position) {
                     tab.editor.as_mut().unwrap().select_at(at, e);
                 }
-            } else if let Some(range) = cell.ranges(&ed.buffer).get(col) {
+            } else if let Some(range) =
+                cell.ensure_col(&mut tab.editor.as_mut().unwrap().buffer, col)
+            {
+                let ed = tab.editor.as_ref().unwrap();
                 let raw = &ed.buffer.text[range.clone()];
                 let offset = hit
                     .filter(|h| h.pos.key.0.last() == Some(&(col as u32)))

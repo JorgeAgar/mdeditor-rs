@@ -460,6 +460,10 @@ impl Viewer {
         if !tab.ensure_editor() {
             return;
         }
+        if tab.sync_stale() {
+            cx.notify();
+            return;
+        }
         let Some(mut cell) = tab.table(ix) else {
             return;
         };
