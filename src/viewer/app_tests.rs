@@ -667,6 +667,7 @@ fn draws_every_document_in_both_themes() {
                     .flatten()
                     .map(Rc::new),
                 hits: hits.clone(),
+                copied_code: None,
             };
             let rows = cx.new(|_| DocRows {
                 doc: doc.clone(),
@@ -3314,6 +3315,7 @@ fn animated_images_advance_past_their_first_frame() {
                 shown: Default::default(),
                 selection: None,
                 hits: Default::default(),
+                copied_code: None,
             },
         },
         cache: cx.new(|_| OneImage(image)),
@@ -5448,4 +5450,66 @@ fn ctrl_backspace_and_ctrl_delete_respect_code_fence_and_table_cells() {
     activate(cx, ab);
     cx.simulate_keystrokes("ctrl-delete ctrl-delete ctrl-delete");
     assert!(text(cx).contains("|  | c |"));
+}
+
+#[test]
+fn code_block_copy_button_copies_full_code_and_resets_feedback_after_one_second() {
+    let long_code: String = (0..120).map(|i| format!("line {i}\n")).collect();
+    let doc =
+        format!("```rust\nfn main() {{}}\n```\n\n```\nplain text\n```\n\n```txt\n{long_code}```\n");
+    let (v, cx) = open(vec![(PathBuf::from("/x/code.md"), parsed(&doc))]);
+
+    // First block (with language label): copies code, shows check, does not select or edit.
+    let btn0 = cx
+        .debug_bounds("code-copy-0")
+        .expect("first code block has copy button");
+    cx.simulate_click(btn0.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("fn main() {}"));
+    assert_eq!(
+        cx.update(|_, cx| v.read(cx).copied_code.as_ref().map(|(_, k)| k.clone())),
+        Some(selection::Key(vec![0]))
+    );
+    assert!(with_tab(&v, cx, |t| t.selection.is_none() && t.editor.is_none()));
+
+    // Clicking the second block (no language label) replaces the check target and resets the timer.
+    cx.background_executor
+        .advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    let btn1 = cx
+        .debug_bounds("code-copy-1")
+        .expect("unlabeled code block has copy button");
+    cx.simulate_click(btn1.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("plain text"));
+    assert_eq!(
+        cx.update(|_, cx| v.read(cx).copied_code.as_ref().map(|(_, k)| k.clone())),
+        Some(selection::Key(vec![1]))
+    );
+
+    // 600ms after second click (1200ms after first): check is STILL active because timer reset.
+    cx.background_executor
+        .advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| v.read(cx).copied_code.as_ref().map(|(_, k)| k.clone())),
+        Some(selection::Key(vec![1]))
+    );
+
+    // 450ms later (> 1s since second click): check clears automatically.
+    cx.background_executor
+        .advance_clock(Duration::from_millis(450));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| v.read(cx).copied_code.clone()), None);
+
+    // Third block (split into multiple Row::CodeChunk rows): copies the entire code block.
+    let btn2 = cx
+        .debug_bounds("code-copy-2")
+        .expect("split code block has copy button on first chunk");
+    cx.simulate_click(btn2.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some(long_code.trim_end_matches('\n'))
+    );
 }

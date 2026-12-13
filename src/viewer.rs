@@ -675,6 +675,9 @@ pub struct Viewer {
     selecting: Option<u64>,
     /// Where the context menu is open, in window coordinates.
     menu: Option<Point<Pixels>>,
+    /// Code block whose copy button is showing the "copied" check mark (`Tab::id`, block `Key`).
+    copied_code: Option<(u64, selection::Key)>,
+    copied_code_task: Option<gpui::Task<()>>,
 }
 
 impl Focusable for Viewer {
@@ -728,9 +731,35 @@ impl Viewer {
             thumb_drag: None,
             selecting: None,
             menu: None,
+            copied_code: None,
+            copied_code_task: None,
         };
         this.add_loaded(loaded);
         this
+    }
+
+    pub(crate) fn copy_code(
+        &mut self,
+        key: selection::Key,
+        code: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_id) = self.tabs.active().map(|t| t.id) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(code.into()));
+        self.copied_code = Some((tab_id, key.clone()));
+        self.copied_code_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            this.update(cx, |v, cx| {
+                if v.copied_code.as_ref() == Some(&(tab_id, key)) {
+                    v.copied_code = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     fn record_dir(&mut self, path: &Path) {
@@ -1606,6 +1635,11 @@ impl Render for Viewer {
                     shown: tab.shown.clone(),
                     selection: tab.selection.clone().map(std::rc::Rc::new),
                     hits: tab.hits.clone(),
+                    copied_code: self
+                        .copied_code
+                        .as_ref()
+                        .filter(|(id, _)| *id == tab.id)
+                        .map(|(_, k)| k.clone()),
                 };
                 let doc = tab.doc.clone();
                 let rows = tab.rows.clone();

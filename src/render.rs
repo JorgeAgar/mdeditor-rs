@@ -68,6 +68,8 @@ pub struct RenderCx {
     pub selection: Option<Rc<Selection>>,
     /// Where this frame draws each selectable text (see [`TextHit`]).
     pub hits: Hits,
+    /// Code block currently showing the "copied" check mark in this tab.
+    pub copied_code: Option<Key>,
 }
 
 /// A selectable text drawn this frame, so `viewer.rs` can find the text
@@ -248,6 +250,7 @@ pub fn render_row(
             let el = code_box(
                 lang,
                 &code[*start..*end],
+                code,
                 *start,
                 &sliced,
                 *first,
@@ -450,11 +453,138 @@ impl Element for SharedWidth {
     }
 }
 
+pub(crate) struct CodeCopy {
+    key: Key,
+    code: SharedString,
+    copied: bool,
+    icon: Option<Arc<gpui::RenderImage>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CodeIconKey {
+    copied: bool,
+    dark: bool,
+    scale: u32,
+}
+
+#[derive(Default)]
+struct CodeIconCache(Vec<(CodeIconKey, Arc<gpui::RenderImage>)>);
+
+impl gpui::Global for CodeIconCache {}
+
+// Rasterize the 14x14 copy / check icon at native resolution into a tiny
+// cached RenderImage rather than calling `window.paint_path` (same reason as
+// `mode_icon_image`: avoids full-window 4x MSAA path textures on HiDPI).
+fn code_copy_icon(
+    copied: bool,
+    theme: Theme,
+    scale_factor: f32,
+    cx: &mut App,
+) -> Option<Arc<gpui::RenderImage>> {
+    let key = CodeIconKey {
+        copied,
+        dark: theme.dark,
+        scale: (scale_factor * 100.).round() as u32,
+    };
+    if let Some((_, image)) = cx
+        .default_global::<CodeIconCache>()
+        .0
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Some(Arc::clone(image));
+    }
+    let color = if copied { theme.tip } else { theme.muted };
+    let image = rasterize_code_icon(copied, color, scale_factor)?;
+    let evicted = {
+        let cache = cx.default_global::<CodeIconCache>();
+        cache.0.push((key, Arc::clone(&image)));
+        const MAX_CACHED_ICONS: usize = 8;
+        if cache.0.len() > MAX_CACHED_ICONS {
+            Some(cache.0.remove(0).1)
+        } else {
+            None
+        }
+    };
+    if let Some(old) = evicted {
+        cx.drop_image(old, None);
+    }
+    Some(image)
+}
+
+fn rasterize_code_icon(
+    copied: bool,
+    color: Hsla,
+    scale_factor: f32,
+) -> Option<Arc<gpui::RenderImage>> {
+    use resvg::tiny_skia::{
+        Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+    };
+    let scale = scale_factor.max(1.);
+    let side = (14. * scale).ceil() as u32;
+    let mut pixmap = Pixmap::new(side, side)?;
+    let mut pb = PathBuilder::new();
+    if copied {
+        // Check mark.
+        pb.move_to(2.5, 7.5);
+        pb.line_to(5.5, 10.5);
+        pb.line_to(11.5, 3.8);
+    } else {
+        // Two overlapping sheets (copy icon).
+        pb.move_to(5.2, 5.2);
+        pb.line_to(11.8, 5.2);
+        pb.line_to(11.8, 11.8);
+        pb.line_to(5.2, 11.8);
+        pb.close();
+        pb.move_to(3.4, 8.8);
+        pb.line_to(2.2, 8.8);
+        pb.line_to(2.2, 2.2);
+        pb.line_to(8.8, 2.2);
+        pb.line_to(8.8, 3.4);
+    }
+    let path = pb.finish()?;
+    let c = gpui::Rgba::from(color);
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    paint.set_color(Color::from_rgba(c.r, c.g, c.b, c.a)?);
+    let stroke = Stroke {
+        width: if copied { 1.6 } else { 1.3 },
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        Transform::from_scale(scale, scale),
+        None,
+    );
+    // tiny-skia produces premultiplied RGBA; GPUI expects straight BGRA.
+    let mut data = pixmap.take();
+    for px in data.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for ch in &mut px[..3] {
+                *ch = ((*ch as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    let buffer = image::RgbaImage::from_raw(side, side, data)?;
+    Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+        buffer,
+    )])))
+}
+
 /// A code block, or the chunk of one that starts `base` bytes into its code.
 #[allow(clippy::too_many_arguments)]
 fn code_box(
     lang: &str,
     code: &str,
+    full_code: &str,
     base: usize,
     highlights: &[Highlight],
     first: bool,
@@ -469,19 +599,34 @@ fn code_box(
         .whitespace_nowrap()
         .child(Selectable::new(text.into_any_element(), hit, rcx))
         .into_any_element();
-    code_frame(lang, first, last, scroll, rcx, c.ids.next(), inner)
+    let copy = first.then(|| {
+        let key = Key(c.path.clone());
+        let copied = rcx.copied_code.as_ref() == Some(&key);
+        let icon = code_copy_icon(copied, rcx.theme, c.window.scale_factor(), c.app);
+        CodeCopy {
+            key,
+            code: SharedString::from(full_code.to_owned()),
+            copied,
+            icon,
+        }
+    });
+    code_frame(lang, first, last, scroll, copy, rcx, c.ids.next(), inner)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn code_frame(
     lang: &str,
     first: bool,
     last: bool,
     scroll: Option<&CodeScroll>,
+    copy: Option<CodeCopy>,
     rcx: &RenderCx,
     id: ElementId,
     inner: AnyElement,
 ) -> gpui::Div {
     let t = &rcx.theme;
+    let copied = copy.as_ref().is_some_and(|c| c.copied);
+    let has_copy = copy.is_some();
     let inner = match scroll {
         Some(s) => SharedWidth::new(inner, s.max_width.clone()).into_any_element(),
         None => inner,
@@ -490,6 +635,7 @@ pub(crate) fn code_frame(
         .w_full()
         .bg(t.code_bg)
         .relative()
+        .group("code-block")
         .when(first, |d| d.rounded_t_md())
         .when(last, |d| d.rounded_b_md())
         .child(
@@ -523,7 +669,50 @@ pub(crate) fn code_frame(
                     .right_2()
                     .text_xs()
                     .text_color(t.muted)
+                    .when(copied, |d| d.opacity(0.))
+                    .when(!copied && has_copy, |d| {
+                        d.group_hover("code-block", |s| s.opacity(0.))
+                    })
                     .child(SharedString::from(lang.to_owned())),
+            )
+        })
+        .when_some(copy, |d, copy| {
+            let viewer = rcx.viewer.clone();
+            let key = copy.key;
+            let code = copy.code;
+            let selector = key
+                .0
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join("-");
+            let hover_bg = t.hover;
+            d.child(
+                div()
+                    .absolute()
+                    .top_1()
+                    .right_2()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .when(copy.copied, |d| d.opacity(1.))
+                    .when(!copy.copied, |d| {
+                        d.opacity(0.).group_hover("code-block", |s| s.opacity(1.))
+                    })
+                    .hover(move |s| s.opacity(1.).bg(hover_bg))
+                    .debug_selector(move || format!("code-copy-{selector}"))
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        viewer
+                            .update(cx, |v, cx| v.copy_code(key.clone(), code.clone(), cx))
+                            .ok();
+                    })
+                    .child(div().size(px(14.)).when_some(copy.icon, |d, image| {
+                        d.child(img(gpui::ImageSource::Render(image)).size(px(14.)))
+                    })),
             )
         })
 }
@@ -839,7 +1028,7 @@ fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyE
             lang,
             code,
             highlights,
-        } => code_box(lang, code, 0, highlights, true, true, None, rcx, c).into_any_element(),
+        } => code_box(lang, code, code, 0, highlights, true, true, None, rcx, c).into_any_element(),
         Block::Quote { callout, blocks } => {
             let color = callout.map(|c| t.callout(c)).unwrap_or(t.accent);
             div()
@@ -1629,5 +1818,19 @@ mod selection_tests {
             shape(&got, bg),
             [(1, 0, false), (2, 0, true), (1, 0, false)]
         );
+    }
+
+    #[test]
+    fn code_copy_icons_rasterize_for_both_states_and_scales() {
+        for theme in [Theme::light(), Theme::dark()] {
+            for copied in [false, true] {
+                let color = if copied { theme.tip } else { theme.muted };
+                for scale in [1.0, 2.0] {
+                    let image = rasterize_code_icon(copied, color, scale).expect("icon rasterizes");
+                    let bytes = image.as_bytes(0).expect("icon has pixels");
+                    assert!(bytes.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+                }
+            }
+        }
     }
 }

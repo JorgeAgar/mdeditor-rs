@@ -167,9 +167,10 @@ On Linux the selection is also the primary selection, so a middle click
 pastes it elsewhere. Dragging across a link selects it instead of following
 it.
 
-Code blocks are syntax highlighted, and ```` ```mermaid ```` blocks are drawn
-as diagrams. Math is supported: inline `$…$` becomes Unicode text (`x²`,
-`α ≤ β`), while `$$…$$` and ```` ```math ```` blocks are typeset like KaTeX.
+Code blocks are syntax highlighted (hover a block to copy its contents from the
+top-right corner), and ```` ```mermaid ```` blocks are drawn as diagrams. Math
+is supported: inline `$…$` becomes Unicode text (`x²`, `α ≤ β`), while `$$…$$`
+and ```` ```math ```` blocks are typeset like KaTeX.
 
 Standalone images load from local files or HTTP(S) URLs in the background,
 with alt text shown if loading fails. Animated GIFs play, a linked image (such

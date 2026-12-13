@@ -630,6 +630,7 @@ impl LiveRow {
                 code.first,
                 code.last,
                 scroll.get(&code.block),
+                None,
                 rcx,
                 ("live-code", self.ix).into(),
                 inner,

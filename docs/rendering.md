@@ -302,6 +302,7 @@ children. Everything it needs comes from `RenderCx`, which is cheap to clone:
 | `shown` | The tab's `graphics::ShownMap`: the last image of each math and diagram block, kept on screen while an edited one renders |
 | `selection` | The tab's `Selection`, when it covers any text, so the selected part of each text is highlighted |
 | `hits` | The tab's `render::Hits`: every text drawn this frame, for finding the one under the mouse |
+| `copied_code` | `Option<Key>` of the code block currently showing the 1-second copied check icon in this tab |
 
 ### Text with inline styles
 
@@ -536,7 +537,7 @@ uses `panic = "unwind"`) and shown the same way.
 | --- | --- |
 | Base size / line height | 16 px / 1.6 |
 | H1 … H6 | 2.0, 1.5, 1.25, 1.0, 0.875, 0.85 em. H1–H2 are bold with a bottom border; H3–H6 are semibold. |
-| Code blocks | 13.5 px monospace, line height 1.5, no wrapping; scroll horizontally only with a horizontal wheel/swipe or `Shift`+wheel (`restrict_scroll_to_axis`), so a vertical wheel over them scrolls the page |
+| Code blocks | 13.5 px monospace, line height 1.5, no wrapping; scroll horizontally only with a horizontal wheel/swipe or `Shift`+wheel (`restrict_scroll_to_axis`), so a vertical wheel over them scrolls the page; hovering swaps the top-right language label for a one-click copy button (showing a check mark for 1 s after copying) |
 | Content width | max 880 px, 32 px side padding |
 
 ### Fonts
