@@ -4806,3 +4806,95 @@ fn fence_soft_break_in_prose_keeps_one_editable_paragraph() {
     cx.simulate_keystrokes("enter enter");
     assert!(active_text(&v, cx).contains("world"));
 }
+
+#[test]
+fn closing_fence_immediately_releases_following_markdown_and_enter_exits() {
+    let dir = TempDir::new("close-fence");
+    let path = dir.join("Note.md");
+    let original = "```rust\nlet x = 1;\n\n# Next\n\n- item";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], "let x = 1;\n".len());
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("```");
+    let closed = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| {
+            assert!(matches!(
+                t.doc.blocks.as_slice(),
+                [Block::Code { code, .. }, Block::Heading { .. }, Block::List { .. }]
+                    if code == "let x = 1;"
+            ));
+            assert!(!t.live_row().unwrap().text.contains("Next"));
+            assert_eq!(
+                t.editor.as_ref().unwrap().buffer.head,
+                original.find("\n\n").unwrap() + 1 + "```".len()
+            );
+        })
+    };
+    closed(cx);
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(with_tab(&v, cx, |t| t
+        .live_row()
+        .unwrap()
+        .text
+        .contains("Next")));
+    cx.simulate_keystrokes("ctrl-y");
+    closed(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Outside");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        original.replace("\n# Next", "```\nOutside\n# Next")
+    );
+}
+
+#[test]
+fn closing_fence_respects_marker_length_and_reopens_on_backspace() {
+    let dir = TempDir::new("tilde-close");
+    let path = dir.join("Note.md");
+    std::fs::write(&path, "~~~~js\r\nx\r\n\r\n# After").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("~~~");
+    let blocks = |cx: &mut VisualTestContext| with_tab(&v, cx, |t| t.doc.blocks.len());
+    assert_eq!(blocks(cx), 1);
+    cx.simulate_input("~");
+    assert_eq!(blocks(cx), 2);
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(blocks(cx), 1);
+    cx.simulate_input("~ ");
+    assert_eq!(blocks(cx), 2);
+    cx.simulate_input("x");
+    assert_eq!(blocks(cx), 1);
+}
+
+#[test]
+fn closing_fence_inside_multiline_paste_releases_markdown_before_caret() {
+    let dir = TempDir::new("paste-fence");
+    let path = dir.join("Note.md");
+    std::fs::write(&path, "```\nx\n\n# Existing").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p, Default::default());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("y\n  ````  \nProse".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    with_tab(&v, cx, |t| {
+        assert!(matches!(&t.doc.blocks[0],Block::Code{code,..} if code=="x\ny"));
+        assert_eq!(t.live_row().unwrap().text.trim_end(), "Prose");
+        assert!(matches!(&t.doc.blocks[2], Block::Heading { .. }));
+    });
+}
+
+#[test]
+fn closing_fence_checks_only_edited_lines_and_skips_ordinary_code() {
+    let b = buffer::Buffer::new("print(123)\n``\n  ~~~\t\n```suffix\n```\r\nend".into());
+    for row in [0, 1, 3, 5] {
+        assert!(!code::possible_closer(&b, b.line(row)));
+    }
+    for row in [2, 4] {
+        let at = b.line(row).end;
+        assert!(code::possible_closer(&b, at..at));
+    }
+    assert!(code::possible_closer(&b, b.lines[1]..b.lines[3]));
+}

@@ -34,7 +34,7 @@ impl Live {
                 b.line(row - 2).end
             };
         }
-        if at > self.range.end && code.last {
+        if at > self.range.end && code.last && code.closing.is_none() {
             let next = row + if code.missing_line { 1 } else { 2 };
             if next >= b.lines.len() {
                 return b.text.len();
@@ -213,13 +213,18 @@ impl Tab {
     }
 
     pub(super) fn activate(&mut self, at: usize, reveal: bool) {
+        self.activate_row(at, reveal, false);
+    }
+
+    fn activate_row(&mut self, at: usize, reveal: bool, edited: bool) {
         self.preview();
         let b = &self.editor.as_ref().unwrap().buffer;
         let line = b.row(at);
         let low = self.row_for_line(b, line);
         let body = self.code_body(low);
         let span = self.span(b, low);
-        let after_fence = at == b.text.len()
+        let after_fence = !edited
+            && at == b.text.len()
             && line < span.end
             && body.as_ref().is_some_and(|(range, _)| at > range.end);
         let trailing = after_fence
@@ -232,9 +237,16 @@ impl Tab {
             at..at
         } else if trailing {
             b.lines[span.end]..b.line(line).end
-        } else if let Some((body, mut c)) = body {
-            at = at.clamp(body.start, body.end);
+        } else if let Some((mut body, mut c)) = body {
             c.refresh(&b.text[body.clone()]);
+            if edited && at > body.end && at > b.lines[line] {
+                // The reparse has already released the rows below. Retain the
+                // source caret on the delimiter so Enter starts prose below it.
+                c.closing = Some(b.lines[line]);
+                c.missing_line = false;
+                body.end = b.line(line).end;
+            }
+            at = at.clamp(body.start, body.end);
             code = Some(c);
             body
         } else {
@@ -284,13 +296,18 @@ impl Tab {
         let Some(live) = ed.live.as_mut() else { return };
         let b = &mut ed.buffer;
         let mut outside = false;
+        let edited = b.last_change.is_some();
         if let Some((old, lines_changed)) = b.last_change.take() {
             outside = old.start < live.range.start || old.end > live.range.end;
             if !outside {
+                let unchanged_tail = live.range.end - old.end;
                 live.range.end = b.text.len() - live.suffix;
                 let raw = &b.text[live.range.clone()];
                 if let Some(code) = &mut live.code {
-                    outside = code.missing_line || (lines_changed && (!code.first || !code.last));
+                    outside = code.missing_line
+                        || code.closing.is_some()
+                        || (lines_changed && (!code.first || !code.last))
+                        || code::possible_closer(b, old.start..live.range.end - unchanged_tail);
                     if !outside {
                         code.refresh(raw)
                     }
@@ -331,11 +348,14 @@ impl Tab {
                 }
             }
         }
+        if let Some(start) = live.code.as_ref().and_then(|c| c.closing) {
+            outside |= b.head < start;
+        }
         // Keep the selection in source bytes when the caret crosses a row.
         let anchor = (b.anchor != b.head).then_some(b.anchor);
         if outside || b.head < live.range.start || b.head > live.range.end {
             let at = b.head;
-            self.activate(at, true);
+            self.activate_row(at, true, edited);
             if let Some(anchor) = anchor {
                 self.editor.as_mut().unwrap().buffer.anchor = anchor;
             }

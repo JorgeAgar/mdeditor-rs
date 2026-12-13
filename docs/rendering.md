@@ -14,6 +14,7 @@ flowchart LR
     B["Focused Markdown source"] -->|"markdown::edit_spans"| S["Inline source ranges"]
     S -->|"DisplayText hides inactive markers"| A
     B -->|"Fenced code body"| C["DisplayText::code and syntax tokens"]
+    C -->|Possible fence or edit to active closing line| P
     C --> A
     A -->|"Code"| K["Shared code frame"]
     E -->|"Code"| K
@@ -47,6 +48,9 @@ Fenced code uses the same `render::code_frame`, monospaced runs, language
 label and horizontal scrolling as static code. The active chunk refreshes
 its syntax colors on edits. Its only hidden bytes are part of CRLF line
 endings. No list markers or emphasis are interpreted inside the body.
+A newly typed closing fence remains visible on its own line while the caret
+is there. The list renders the following Markdown immediately. Editing
+the delimiter checks the boundary again, including on undo and redo.
 
 Ordinary list markers and task checkboxes keep their position while the
 item is edited. Moving into the prefix exposes its underlying Markdown.

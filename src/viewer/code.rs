@@ -11,6 +11,17 @@ pub(super) struct Code {
     pub lang: String,
     pub tokens: Rc<Vec<highlight::Highlight>>,
     pub missing_line: bool,
+    // Keep a just-typed closing delimiter editable until the caret leaves it.
+    pub closing: Option<usize>,
+}
+
+// A cheap invalidation check only. The Markdown parser decides whether
+// the marker, run length and indentation match the opening fence.
+pub(super) fn possible_closer(b: &buffer::Buffer, changed: Range<usize>) -> bool {
+    (b.row(changed.start)..=b.row(changed.end)).any(|row| {
+        let line = b.text[b.line(row)].trim();
+        line.len() >= 3 && (line.bytes().all(|c| c == b'`') || line.bytes().all(|c| c == b'~'))
+    })
 }
 
 impl Code {
@@ -62,6 +73,7 @@ impl Tab {
                 lang: lang.clone(),
                 tokens: Default::default(),
                 missing_line,
+                closing: None,
             },
         ))
     }

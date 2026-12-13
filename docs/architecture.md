@@ -65,6 +65,7 @@ flowchart TD
     main --> viewer
     viewer -->|Click or type in Preview| live["live.rs: editable Markdown row"]
     live --> code["code.rs: fenced body and active chunk tokens"]
+    code -->|Possible closing fence on an edited line| markdown
     code --> position
     code --> inline
     live --> inline["inline.rs: displayed text and source offsets"]
@@ -512,7 +513,10 @@ lines inside the fences. `Buffer::virtual_line` records a missing line
 between adjacent fences or after a closing fence at EOF. The first insertion
 creates the line in the same undo step. Moving the caret leaves the source
 untouched. The last edit records whether it touched a line break so the
-viewer can rebuild chunk boundaries when needed.
+viewer can rebuild chunk boundaries when needed. For inline edits the viewer
+checks the changed lines for possible closing fences. A candidate triggers
+a Markdown reparse, which decides whether the fence matches. The active
+chunk can temporarily include the closing line to preserve the source caret.
 
 Returning to Preview reparses a changed buffer once. File polling skips Source, focused preview blocks,
 untitled drafts and unsaved changes. A save dialog follows the original

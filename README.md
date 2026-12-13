@@ -27,7 +27,10 @@ In Preview, click inside a fenced code block to edit it with syntax
 highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
 one, and Markdown characters stay literal. Arrow keys skip the fences.
 Press **Down** on the final line to continue writing below the block.
-Use **Source** to edit the fences or language label.
+Typing a closing fence immediately restores Markdown formatting below it.
+The closing line stays editable until you leave it. Press **Enter** there
+to start a line outside the block. Use **Source** to edit hidden fences
+or the language label.
 
 **Ctrl+A** selects the whole note. Shift+Arrow extends a selection across
 paragraphs. When replacing rendered text, use **Source** if formatting hides
