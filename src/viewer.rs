@@ -46,6 +46,8 @@ actions!(
     mdeditor,
     [
         Settings,
+        ZoomIn,
+        ZoomOut,
         ToggleEdit,
         Save,
         SaveAs,
@@ -678,6 +680,7 @@ pub struct Viewer {
     last_open_dir: Option<PathBuf>,
     traced_startup: bool,
     thumb_drag: Option<ThumbDrag>,
+    zoom_pixels: f32,
     /// `Tab::id` of the tab whose text is being selected with the mouse.
     selecting: Option<u64>,
     /// Where the context menu is open, in window coordinates.
@@ -736,6 +739,7 @@ impl Viewer {
             last_open_dir: None,
             traced_startup: false,
             thumb_drag: None,
+            zoom_pixels: 0.,
             selecting: None,
             menu: None,
             copied_code: None,
@@ -913,6 +917,22 @@ impl Viewer {
     /// Mouse wheel and touchpad: a wheel step glides there smoothly, a
     /// touchpad follows the fingers and flings on when they let go.
     fn wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        if event.modifiers.control {
+            let dy = match event.delta {
+                ScrollDelta::Lines(lines) => lines.y,
+                ScrollDelta::Pixels(delta) => {
+                    self.zoom_pixels += f32::from(delta.y);
+                    if self.zoom_pixels.abs() < 40. {
+                        return;
+                    }
+                    std::mem::take(&mut self.zoom_pixels)
+                }
+            };
+            if dy != 0. {
+                self.zoom_by(if dy > 0. { 10 } else { -10 }, cx);
+            }
+            return;
+        }
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
@@ -1633,6 +1653,7 @@ impl Render for Viewer {
                 // This frame's texts add themselves as they're positioned.
                 tab.hits.borrow_mut().clear();
                 let rcx = RenderCx {
+                    zoom: self.zoom_factor(),
                     grid: tab.grid_paint(),
                     theme,
                     ui_font: self.fonts.ui.clone(),
@@ -1657,6 +1678,7 @@ impl Render for Viewer {
                 div()
                     .relative()
                     .id(("tab-doc", tab.doc_id))
+                    .text_size(px(render::BASE_SIZE * rcx.zoom))
                     .size_full()
                     .child(
                         list(tab.list.clone(), move |ix, window, cx| {
@@ -1760,6 +1782,8 @@ impl Render for Viewer {
                 "Viewer"
             })
             .on_key_down(cx.listener(Self::source_key))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(10, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-10, cx)))
             .on_action(cx.listener(|this, _: &ToggleEdit, _, cx| this.toggle(cx)))
             .on_action(cx.listener(|this, _: &NewFile, _, cx| this.new_file(cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, window, cx)))

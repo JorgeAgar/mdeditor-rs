@@ -55,6 +55,7 @@ pub(super) struct Editor {
     pub live: Option<live::Live>,
     pub(super) last_preview: Option<ListOffset>,
     pub(super) pending: Option<(usize, f32)>,
+    zoom: f32,
     entry_y: Option<Pixels>,
     max_scroll_y: Pixels,
     scroll: Point<Pixels>,
@@ -71,11 +72,25 @@ impl Editor {
             live: None,
             last_preview: None,
             pending: None,
+            zoom: 1.,
             entry_y: None,
             max_scroll_y: px(0.),
             scroll: Default::default(),
             reveal: true,
             visible: vec![],
+        }
+    }
+
+    fn line_height(&self) -> f32 {
+        HEIGHT * self.zoom
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        if self.zoom != zoom {
+            let ratio = zoom / self.zoom;
+            self.scroll *= ratio;
+            self.entry_y = self.entry_y.map(|y| y * ratio);
+            self.zoom = zoom;
         }
     }
 
@@ -90,7 +105,7 @@ impl Editor {
         self.last_preview = Some(top);
         self.entry_y = None;
         self.reveal = false;
-        self.scroll = point(px(0.), px(line * HEIGHT));
+        self.scroll = point(px(0.), px(line * self.line_height()));
         let ix = (line as usize).min(self.buffer.lines.len() - 1);
         self.buffer.goto(self.buffer.lines[ix], false);
     }
@@ -104,7 +119,7 @@ impl Editor {
             if self.scroll.y > px(0.) && self.scroll.y >= self.max_scroll_y {
                 f32::INFINITY
             } else {
-                f32::from(self.scroll.y) / HEIGHT
+                f32::from(self.scroll.y) / self.line_height()
             },
         )
     }
@@ -173,11 +188,11 @@ impl Editor {
         cx: &mut App,
     ) {
         let b = &self.buffer;
-        let height = px(HEIGHT);
+        let height = px(self.line_height());
         let caret = b.row(b.head);
         let room = (bounds.size.height - px(PAD * 2.)).max(height);
         let gutter = if vim {
-            px(16. + 9. * (b.lines.len().ilog10() + 1).max(3) as f32)
+            px(16. + 9. * self.zoom * (b.lines.len().ilog10() + 1).max(3) as f32)
         } else {
             px(0.)
         };
@@ -190,9 +205,10 @@ impl Editor {
         self.max_scroll_y = (height * b.lines.len() as f32 - room).max(px(0.));
         self.scroll.y = self.scroll.y.min(self.max_scroll_y).max(px(0.));
         self.entry_y.get_or_insert(self.scroll.y);
-        let first = (f32::from(self.scroll.y) / HEIGHT) as usize;
-        let end = (first + (f32::from(bounds.size.height) / HEIGHT).ceil() as usize + 1)
-            .min(b.lines.len());
+        let first = (f32::from(self.scroll.y) / self.line_height()) as usize;
+        let end =
+            (first + (f32::from(bounds.size.height) / self.line_height()).ceil() as usize + 1)
+                .min(b.lines.len());
         let font = window.text_style().font();
         self.visible.clear();
         for row in first..end {
@@ -212,7 +228,7 @@ impl Editor {
             };
             let line = window.text_system().shape_line(
                 text.replace('\t', " ").into(),
-                px(16.),
+                px(16. * self.zoom),
                 std::slice::from_ref(&run),
                 None,
             );
@@ -223,9 +239,12 @@ impl Editor {
             let y = bounds.top() + px(PAD) + height * row as f32 - self.scroll.y;
             if vim {
                 let (label, style) = gutter_label(row, caret, theme, run);
-                let number = window
-                    .text_system()
-                    .shape_line(label.into(), px(14.), &[style], None);
+                let number = window.text_system().shape_line(
+                    label.into(),
+                    px(14. * self.zoom),
+                    &[style],
+                    None,
+                );
                 let _ = number.paint(point(left - px(16.) - number.width, y), height, window, cx);
             }
             self.visible.push((range.start, point(left, y), line));
@@ -333,7 +352,9 @@ impl Viewer {
                             cx,
                         );
                         view.update(cx, |this, cx| {
+                            let zoom = this.zoom_factor();
                             if let Some(ed) = this.editor() {
+                                ed.set_zoom(zoom);
                                 ed.paint(vim, bounds, theme, window, cx)
                             }
                         });
@@ -417,6 +438,7 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        let line_height = ed.line_height();
         let b = &mut ed.buffer;
         let cell = ed.live.as_ref().filter(|l| l.cell.is_some());
         if let Some(l) = cell
@@ -478,7 +500,7 @@ impl Viewer {
                     .map_or(at, |l| l.skip_fence(b, at, vertical));
                 b.goto(target, m.shift);
             };
-            let page = (f32::from(window.viewport_size().height) / HEIGHT) as isize - 2;
+            let page = (f32::from(window.viewport_size().height) / line_height) as isize - 2;
             match key {
                 "left" if !m.shift && !sel.is_empty() => b.goto(sel.start, false),
                 "right" if !m.shift && !sel.is_empty() => b.goto(sel.end, false),
@@ -703,7 +725,7 @@ impl EntityInputHandler for Viewer {
             .find(|(i, _, l)| (*i..=*i + l.text.len()).contains(&at))?;
         Some(Bounds::new(
             point(origin.x + line.x_for_index(at - start), origin.y),
-            size(px(1.), px(HEIGHT)),
+            size(px(1.), px(ed.line_height())),
         ))
     }
     fn character_index_for_point(
@@ -715,4 +737,19 @@ impl EntityInputHandler for Viewer {
         let ed = self.editor()?;
         Some(ed.buffer.utf16(ed.hit(p)?))
     }
+}
+
+#[test]
+fn zoom_preserves_source_position_and_preview_anchor() {
+    let mut ed = Editor::new("one\ntwo\nthree".into());
+    ed.max_scroll_y = px(100.);
+    ed.enter(ListOffset::default(), 1.5);
+    assert_eq!(ed.anchor(), Some(1.5));
+    ed.set_zoom(1.5);
+    assert_eq!(ed.line_height(), 36.);
+    assert_eq!(ed.scroll.y, px(54.));
+    assert_eq!(ed.anchor(), None);
+    ed.scroll.y = px(36.);
+    ed.max_scroll_y = px(100.);
+    assert_eq!(ed.anchor(), Some(1.));
 }

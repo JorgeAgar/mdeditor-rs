@@ -654,6 +654,7 @@ fn draws_every_document_in_both_themes() {
         for (theme, select) in [(Theme::light(), false), (Theme::dark(), true)] {
             let hits = render::Hits::default();
             let rcx = RenderCx {
+                zoom: 1.,
                 grid: None,
                 theme,
                 ui_font: fonts().ui,
@@ -3305,6 +3306,7 @@ fn animated_images_advance_past_their_first_frame() {
             rows: Arc::new(Rows::from_document(&doc)),
             doc,
             rcx: RenderCx {
+                zoom: 1.,
                 grid: None,
                 theme: Theme::light(),
                 ui_font: fonts().ui,
@@ -3792,6 +3794,10 @@ fn new_drafts_keep_independent_history() {
     assert!(active_text(&v, cx).contains("world"));
     cx.dispatch_action(Quit);
     assert_eq!(titles(&v, cx).len(), 2);
+    settings_click(cx, "discard");
+    assert!(with_tab(&v, cx, |t| t.confirm_close == Some(CloseRequest::Quit)));
+    cx.simulate_keystrokes("escape");
+    assert!(with_tab(&v, cx, |t| t.confirm_close.is_none() && t.dirty()));
 }
 
 #[test]
@@ -5295,6 +5301,11 @@ fn vim_operators_visual_and_command_input() {
     assert_eq!(text(cx), "new\né!o\nc\nz");
     cx.simulate_keystrokes("0 2 j r t 2 k x");
     assert_eq!(text(cx), "ew\né!o\nt\nz");
+    cx.simulate_keystrokes("shift-; w enter");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("note.md")).unwrap(),
+        text(cx)
+    );
 }
 
 #[test]
@@ -5593,4 +5604,106 @@ fn save_new_draft_resumes_window_close_only_after_success() {
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
     assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
+}
+
+#[test]
+fn zoom_shortcuts_and_wheel_resize_preview_without_creating_buffers() {
+    let (v, cx) = open_docs(&["a.md", "b.md"]);
+    v.update(cx, |v, cx| v.prefs.clone().install(cx));
+    let height = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| {
+            assert!(t.editor.is_none());
+            t.hits.borrow()[0].layout.line_height()
+        })
+    };
+    let initial = height(cx);
+    cx.simulate_keystrokes("ctrl-= ctrl-+");
+    assert_eq!(cx.update(|_, cx| v.read(cx).zoom_factor()), 1.2);
+    assert!(height(cx) > initial);
+    cx.simulate_keystrokes("ctrl--");
+    assert_eq!(cx.update(|_, cx| v.read(cx).zoom_factor()), 1.1);
+    cx.dispatch_action(PrevTab);
+    assert!(height(cx) > initial);
+    for (delta, expected) in [
+        (ScrollDelta::Lines(point(1., 0.)), 1.1),
+        (ScrollDelta::Lines(point(0., -1.)), 1.),
+        (ScrollDelta::Pixels(point(px(0.), px(39.))), 1.),
+        (ScrollDelta::Pixels(point(px(0.), px(1.))), 1.1),
+    ] {
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(300.), px(300.)),
+            delta,
+            modifiers: gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(cx.update(|_, cx| v.read(cx).zoom_factor()), expected);
+    }
+    assert!(cx.debug_bounds("zoom-percent").is_none());
+    cx.dispatch_action(Settings);
+    assert!(cx.debug_bounds("zoom-percent").is_some());
+}
+
+#[test]
+fn zoom_settings_save_cancel_reset_and_preserve_source() {
+    let dir = TempDir::new("zoom");
+    let path = dir.join("settings.json");
+    let (v, cx) = open(vec![]);
+    v.update(cx, |v, cx| {
+        v.prefs = Preferences::read(Some(path.clone()));
+        v.prefs.clone().install(cx);
+    });
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("first\nsecond");
+    cx.simulate_keystrokes("ctrl-= ctrl-,");
+    settings_click(cx, "zoom-out");
+    settings_click(cx, "cancel-settings");
+    assert_eq!(cx.update(|_, cx| v.read(cx).zoom_factor()), 1.1);
+    cx.dispatch_action(Settings);
+    settings_click(cx, "zoom-in");
+    settings_click(cx, "save-settings");
+    assert_eq!(cx.update(|_, cx| v.read(cx).zoom_factor()), 1.2);
+    assert_eq!(
+        cx.update(|_, cx| v.read(cx).prefs.clone()),
+        Preferences::read(Some(path))
+    );
+    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
+    cx.dispatch_action(ToggleEdit);
+    assert!(with_tab(&v, cx, |t| t.editing()));
+    let [first, second] = cx.update(|window, cx| {
+        v.update(cx, |v, cx| {
+            [0, 6].map(|at| {
+                gpui::EntityInputHandler::bounds_for_range(v, at..at, Bounds::default(), window, cx)
+                    .unwrap()
+            })
+        })
+    });
+    assert_eq!(second.size.height, px(24. * 1.2));
+    assert_eq!(second.origin.y, first.origin.y + second.size.height);
+    cx.dispatch_action(Settings);
+    settings_click(cx, "zoom-reset");
+    settings_click(cx, "save-settings");
+    assert_eq!(cx.update(|_, cx| v.read(cx).zoom_factor()), 1.);
+    with_tab(&v, cx, |t| {
+        assert!(t.dirty());
+        assert_eq!(t.editor.as_ref().unwrap().buffer.text, "first\nsecond");
+    });
+}
+
+#[test]
+fn discard_one_tab_does_not_prompt_for_another_dirty_tab() {
+    let (v, cx) = open(vec![]);
+    for input in ["keep", "discard"] {
+        cx.dispatch_action(NewFile);
+        cx.simulate_input(input);
+    }
+    cx.dispatch_action(CloseTab);
+    settings_click(cx, "discard");
+    assert_eq!(titles(&v, cx).len(), 1);
+    with_tab(&v, cx, |t| {
+        assert!(t.confirm_close.is_none());
+        assert_eq!(t.editor.as_ref().unwrap().buffer.text, "keep");
+    });
 }

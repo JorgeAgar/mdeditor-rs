@@ -93,13 +93,16 @@ selection. Long lines scroll horizontally in Source. Editing requires UTF-8.
 **Save** checks for conflicting file contents, writes a temporary file and
 then replaces the original. **Save As** requires a new filename. If a file
 changed elsewhere, use Save As to keep both copies. Close and quit pause
-on a dirty tab so you can save, discard or cancel. When closing the window or quitting, Save and
-Discard continue through the remaining unsaved tabs. Cancel stops the close.
+on a dirty tab so you can save, discard or cancel. When closing the window
+or quitting, Save and Discard continue through the remaining unsaved tabs.
+Cancel stops the close.
 There is no autosave.
 
 | Key                                  | Action                                    |
 | ------------------------------------ | ----------------------------------------- |
 | `Ctrl+,` / `Cmd+,` | Open Settings |
+| `Ctrl++` / `Ctrl+=` | Zoom in |
+| `Ctrl+-` | Zoom out |
 | `Ctrl+N` / `Cmd+N` | New draft |
 | `Ctrl+E` / `Cmd+E` | Toggle Source and Preview |
 | `Ctrl+S` / `Cmd+S` | Save |
@@ -128,6 +131,10 @@ Preview System, Light or Dark, then choose **Save** to keep changes across
 launches. **Cancel** restores the previous theme. Click a keybind and press
 a new shortcut to reassign it. Esc cancels recording and **Reset all** restores
 the default keybinds. Editing and selection shortcuts stay fixed.
+
+Hold **Ctrl** and scroll to zoom the text in Preview and Source across all
+tabs. Settings shows the percentage (50%–200% in 10% steps). Use **Reset**
+for 100% and **Save** to keep the current zoom across launches.
 
 Each numbered tab shortcut can be changed separately under **Keybinds**.
 Positions count from the left, with Ctrl+0 selecting the tenth tab. Missing

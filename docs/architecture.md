@@ -104,6 +104,7 @@ flowchart TD
     viewer --> files["viewer/files.rs<br/>Save and resume tab, window or quit requests"]
     viewer --> settings["viewer/settings.rs<br/>Preferences and modal"]
     settings --> theme
+    settings -->|Document zoom| render
     viewer --> vim["viewer/vim.rs<br/>Normal, Insert, Replace, Visual, Command"]
     vim --> motion["vim/motion.rs<br/>graphemes and destinations"]
     vim --> visual["vim/visual.rs<br/>selection ranges and commands"]
@@ -303,6 +304,11 @@ overrides map each default stroke to a replacement, so aliases remain independen
 Ctrl+1 through Ctrl+9 and Ctrl+0 dispatch SelectTab with indices 0–9 in both
 views, independently of Vim. Tabs ignores missing positions. When an existing
 binding uses a digit, the new tab action inherits the freed shortcut.
+
+Document zoom is shared by tabs. Shortcuts and Ctrl+wheel change it for the
+session. Settings saves the percentage in `zoom` and limits it to 50–200
+in steps of 10. Changing zoom invalidates list measurements and code widths
+while keeping the top row. Source scales its glyphs and line geometry together.
 
 The optional Vim handler runs before editor keys. Each lazy Editor owns its
 mode, pending keys, repeat command and visual endpoints. The Viewer shares a

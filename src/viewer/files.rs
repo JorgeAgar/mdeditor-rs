@@ -165,11 +165,13 @@ impl Viewer {
             return;
         };
         self.remove_tab(ix, cx);
-        match request {
-            CloseRequest::Tab => {}
-            CloseRequest::Window if self.may_close(request, cx) => window.remove_window(),
-            CloseRequest::Quit if self.may_close(request, cx) => cx.quit(),
-            _ => {}
+        if request == CloseRequest::Tab || !self.may_close(request, cx) {
+            return;
+        }
+        if request == CloseRequest::Quit {
+            cx.quit();
+        } else {
+            window.remove_window();
         }
     }
 

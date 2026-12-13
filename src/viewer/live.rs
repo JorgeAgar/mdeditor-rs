@@ -663,7 +663,7 @@ impl LiveRow {
             .cursor_text()
             .when_some(self.heading, |d, level| {
                 let (scale, weight) = render::heading_style(level);
-                d.text_size(px(render::BASE_SIZE * scale))
+                d.text_size(px(render::BASE_SIZE * scale * rcx.zoom))
                     .font_weight(weight)
                     .line_height(gpui::relative(1.25))
                     .mt(px(render::BASE_SIZE * 0.75))

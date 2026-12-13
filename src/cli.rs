@@ -16,6 +16,7 @@ USAGE: mdeditor [-n] [FILE...]
 KEYS: Ctrl+N new · Ctrl+E source/preview · Ctrl+S save · Ctrl+Shift+S save as
       Ctrl+O open · Ctrl+W close tab · Ctrl+Tab / Ctrl+Shift+Tab switch tabs
       Ctrl+1 through Ctrl+9 select tabs 1–9 · Ctrl+0 selects tab 10
+      Ctrl++ / Ctrl+= zoom in · Ctrl+- zoom out
       Ctrl+R reload · Ctrl+Q quit · ↑↓ PgUp PgDn Home End scroll
       Ctrl+C copy selection · Ctrl+A select all · Esc clear selection
       Ctrl+, settings

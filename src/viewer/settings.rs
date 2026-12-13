@@ -156,7 +156,34 @@ fn bindings() -> Vec<(&'static str, KeyBinding)> {
             "Switch to tab 10",
             KeyBinding::new("ctrl-0", SelectTab(9), Some("!Settings")),
         ),
+        (
+            "Zoom in",
+            KeyBinding::new("ctrl-+", ZoomIn, Some("!Settings")),
+        ),
+        (
+            "Zoom in",
+            KeyBinding::new("ctrl-=", ZoomIn, Some("!Settings")),
+        ),
+        (
+            "Zoom out",
+            KeyBinding::new("ctrl--", ZoomOut, Some("!Settings")),
+        ),
     ]
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Zoom(i16);
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl Zoom {
+    fn step(self, delta: i16) -> Self {
+        Self((self.0 + delta).clamp(50, 200))
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -164,6 +191,7 @@ pub struct Preferences {
     path: Option<PathBuf>,
     theme: Option<bool>, // None follows the system, true is dark.
     vim: bool,
+    zoom: Zoom,
     keys: BTreeMap<String, String>,
 }
 
@@ -233,6 +261,7 @@ impl Preferences {
             path,
             theme: None,
             vim: false,
+            zoom: Zoom::default(),
             keys: BTreeMap::new(),
         };
         let Some(data) = p
@@ -248,6 +277,12 @@ impl Preferences {
             Some("dark") => Some(true),
             _ => None,
         };
+        if let Some(percent) = data["zoom"]
+            .as_u64()
+            .filter(|n| (50..=200).contains(n) && n % 10 == 0)
+        {
+            p.zoom = Zoom(percent as i16);
+        }
         p.vim = data["vim"].as_bool().unwrap_or(false);
         if let Some(keys) = data["keybinds"].as_object().filter(|k| !k.is_empty()) {
             let mut seen = std::collections::HashSet::new();
@@ -261,9 +296,12 @@ impl Preferences {
                     .and_then(|k| k.as_str())
                     .filter(|k| allowed(k))
                     .unwrap_or(&id);
-                // Older settings may already use a digit. Give the new tab
-                // action the shortcut freed by that remapping.
-                if key == id && b.action().as_any().is::<SelectTab>() {
+                // Older settings can already use a new default shortcut.
+                // Give the new action the stroke freed by that remapping.
+                let action = b.action().as_any();
+                if key == id
+                    && (action.is::<SelectTab>() || action.is::<ZoomIn>() || action.is::<ZoomOut>())
+                {
                     while let Some((original, _)) = p.keys.iter().find(|(_, v)| *v == key) {
                         key = original;
                     }
@@ -295,7 +333,7 @@ impl Preferences {
         };
         serde_json::to_writer_pretty(
             &file,
-            &serde_json::json!({"theme":theme,"vim":self.vim,"keybinds":self.keys}),
+            &serde_json::json!({"theme":theme,"zoom":self.zoom.0,"vim":self.vim,"keybinds":self.keys}),
         )?;
         file.persist(self.path.as_ref().unwrap())?;
         Ok(())
@@ -381,6 +419,28 @@ impl Viewer {
         }
     }
 
+    pub(super) fn zoom_factor(&self) -> f32 {
+        f32::from(self.prefs.zoom.0) / 100.
+    }
+
+    pub(super) fn zoom_by(&mut self, delta: i16, cx: &mut Context<Self>) {
+        let zoom = self.prefs.zoom.step(delta);
+        if zoom != self.prefs.zoom {
+            self.set_zoom(zoom);
+            cx.notify();
+        }
+    }
+
+    fn set_zoom(&mut self, zoom: Zoom) {
+        self.prefs.zoom = zoom;
+        for tab in self.tabs.iter_mut() {
+            let top = tab.list.logical_scroll_top();
+            tab.list.reset(tab.list.item_count());
+            tab.list.scroll_to(top);
+            tab.code_scroll.borrow_mut().clear();
+        }
+    }
+
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
         if let Some(ed) = self.editor() {
@@ -442,7 +502,11 @@ impl Viewer {
                     }
                 }
             }
-            self.prefs = self.panel.take().unwrap().draft;
+            let draft = self.panel.take().unwrap().draft;
+            if self.prefs.zoom != draft.zoom {
+                self.set_zoom(draft.zoom);
+            }
+            self.prefs = draft;
             self.prefs.clone().install(cx);
         }
         cx.notify();
@@ -500,6 +564,26 @@ impl Viewer {
                 )),
             );
         }
+        let zoom_button = |id, label, value| {
+            button(id, label, false).on_click(cx.listener(move |this, _, _, cx| {
+                this.panel.as_mut().unwrap().draft.zoom = value;
+                cx.notify();
+            }))
+        };
+        let zoom = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(zoom_button("zoom-out", "−", p.draft.zoom.step(-10)))
+            .child(
+                div()
+                    .debug_selector(|| "zoom-percent".into())
+                    .w(px(54.))
+                    .text_center()
+                    .child(format!("{}%", p.draft.zoom.0)),
+            )
+            .child(zoom_button("zoom-in", "+", p.draft.zoom.step(10)))
+            .child(zoom_button("zoom-reset", "Reset", Zoom::default()));
         let vim = p.draft.vim;
         let mut body =
             div()
@@ -510,6 +594,7 @@ impl Viewer {
                 .px_5()
                 .py_2()
                 .child(row().py_2().child("Theme").child(themes))
+                .child(row().py_2().child("Zoom").child(zoom))
                 .child(row().py_2().child("Vim mode").child(
                     button("vim", if vim { "On" } else { "Off" }, vim).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -671,6 +756,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zoom_range_and_config_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for percent in [0, 40, 50, 60, 95, 100, 110, 200, 210, 65586] {
+            std::fs::write(&path, format!(r#"{{"zoom":{percent}}}"#)).unwrap();
+            let expected = match percent {
+                50 | 60 | 110 | 200 => percent,
+                _ => 100,
+            };
+            assert_eq!(
+                i32::from(Preferences::read(Some(path.clone())).zoom.0),
+                expected
+            );
+        }
+        assert_eq!(Zoom(50).step(-10), Zoom(50));
+        assert_eq!(Zoom(200).step(10), Zoom(200));
+        assert_eq!(Zoom(110).step(-10), Zoom::default());
+    }
+
+    #[test]
     fn settings_validate_shortcuts() {
         for key in ["ctrl-d", "alt-q", "ctrl-shift-s", "f1", "f24", "ctrl--"] {
             assert!(allowed(key), "{key}");
@@ -698,18 +803,20 @@ mod tests {
     }
 
     #[test]
-    fn numbered_tabs_preserve_existing_digit_bindings() {
+    fn new_shortcuts_preserve_existing_bindings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         std::fs::write(
             &path,
-            r#"{"keybinds":{"ctrl-e":"ctrl-2","ctrl-n":"ctrl-e","ctrl-s":"f7"}}"#,
+            r#"{"keybinds":{"ctrl-e":"ctrl-2","ctrl-n":"ctrl-e","ctrl-s":"f7","ctrl-o":"ctrl--","ctrl-w":"ctrl-="}}"#,
         )
         .unwrap();
         let prefs = Preferences::read(Some(path));
         assert_eq!(prefs.stroke("ctrl-e"), "ctrl-2");
         assert_eq!(prefs.stroke("ctrl-2"), "ctrl-n");
         assert_eq!(prefs.stroke("ctrl-s"), "f7");
+        assert_eq!(prefs.stroke("ctrl--"), "ctrl-o");
+        assert_eq!(prefs.stroke("ctrl-="), "ctrl-w");
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub type CodeScrollMap = Rc<RefCell<HashMap<usize, CodeScroll>>>;
 /// Everything a block needs to render itself. Cheap to clone.
 #[derive(Clone)]
 pub struct RenderCx {
+    pub zoom: f32,
     pub(crate) grid: Option<GridPaint>,
     pub theme: Theme,
     pub ui_font: SharedString,
@@ -346,7 +347,12 @@ fn measure_code_line(line: &str, rcx: &RenderCx, window: &Window) -> Pixels {
     };
     window
         .text_system()
-        .shape_line(SharedString::from(line.to_owned()), px(13.5), &[run], None)
+        .shape_line(
+            SharedString::from(line.to_owned()),
+            px(13.5 * rcx.zoom),
+            &[run],
+            None,
+        )
         .width
         .ceil()
 }
@@ -657,7 +663,7 @@ pub(crate) fn code_frame(
                 .when(first, |d| d.pt_4())
                 .when(last, |d| d.pb_4())
                 .font_family(rcx.mono_font.clone())
-                .text_size(px(13.5))
+                .text_size(px(13.5 * rcx.zoom))
                 .line_height(relative(1.5))
                 .child(inner),
         )
@@ -1008,7 +1014,7 @@ fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyE
                 .w_full()
                 .when(depth == 0, |d| d.pt(px(BASE_SIZE * 0.75)))
                 .when(*level <= 2, |d| d.pb(px(9.)))
-                .text_size(px(BASE_SIZE * size))
+                .text_size(px(BASE_SIZE * size * rcx.zoom))
                 .line_height(relative(1.25))
                 .child(rich_text(text, weight, color, rcx, c))
                 .into_any_element()
@@ -1087,7 +1093,7 @@ fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyE
             .w_full()
             .flex()
             .gap_2()
-            .text_sm()
+            .text_size(px(14. * rcx.zoom))
             .text_color(t.muted)
             .child(div().flex_none().child(format!("[{label}]")))
             .child(
