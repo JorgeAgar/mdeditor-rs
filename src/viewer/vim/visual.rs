@@ -212,8 +212,9 @@ impl State {
     }
 
     pub(super) fn ex(&mut self, b: &mut Buffer, cmd: &str, reg: &mut Register) -> bool {
+        let visual = self.visual.is_some();
         let rows = self.rows(b);
-        if self.visual.is_some() && matches!(cmd, "d" | "y" | ">" | "<") {
+        if visual && matches!(cmd, "d" | "y" | ">" | "<") {
             self.apply_visual(b, cmd, reg);
             return true;
         }
@@ -223,9 +224,14 @@ impl State {
             b.goto(target.min(last(b, b.row(target))), false);
             return true;
         }
-        let span = b.lines[rows.start]..b.line(rows.end - 1).end;
+        let target_rows = if cmd == "sort" && !visual {
+            0..b.lines.len()
+        } else {
+            rows
+        };
+        let span = b.lines[target_rows.start]..b.line(target_rows.end - 1).end;
         let value = if cmd == "sort" {
-            let mut lines: Vec<_> = rows.map(|r| &b.text[b.line(r)]).collect();
+            let mut lines: Vec<_> = target_rows.map(|r| &b.text[b.line(r)]).collect();
             lines.sort_unstable();
             lines.join(b.line_ending())
         } else if let Some(expr) = cmd.strip_prefix("s/") {
@@ -242,7 +248,8 @@ impl State {
             } else {
                 1
             };
-            rows.map(|r| b.text[b.line(r)].replacen(from, to, count))
+            target_rows
+                .map(|r| b.text[b.line(r)].replacen(from, to, count))
                 .collect::<Vec<_>>()
                 .join(b.line_ending())
         } else {

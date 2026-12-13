@@ -366,7 +366,7 @@ impl Tab {
         true
     }
 
-    pub(in crate::viewer) fn drag_grid(&mut self, p: Point<Pixels>) -> bool {
+    pub(in crate::viewer) fn drag_grid(&mut self, p: Point<Pixels>, vim: bool) -> bool {
         let Some(live) = self.live() else {
             return false;
         };
@@ -387,7 +387,12 @@ impl Tab {
             return true;
         };
         let max_width = render::table_width(&self.doc.blocks[self.rows[first].block()]);
-        let (left, width) = super::horizontal(bounds, max_width);
+        let gutter = if vim && self.editor.is_some() {
+            32.
+        } else {
+            0.
+        };
+        let (left, width) = super::horizontal(bounds, max_width, gutter);
         let x = (f32::from(p.x) - left) / width * cell.cols as f32;
         let col = (x as usize).min(cell.cols - 1);
         let row = ix - first;
@@ -496,6 +501,7 @@ impl Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let vim = self.vim_enabled();
         if let Some(tab) = self.tabs.active_mut()
             && tab
                 .live()
@@ -503,7 +509,7 @@ impl Viewer {
                 .is_some_and(|g| g.drag.is_some())
         {
             if tab.list.viewport_bounds().contains(&e.position) {
-                tab.drag_grid(e.position);
+                tab.drag_grid(e.position, vim);
                 tab.drop_grid();
             } else {
                 tab.cancel_grid_drag();

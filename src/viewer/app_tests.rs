@@ -6263,3 +6263,64 @@ fn vim_escape_exits_live_preview_source_toggle_resets_state_and_insert_arrows_ke
         "`.` repeat must only insert `!`, not intervening lines"
     );
 }
+
+#[test]
+fn vim_table_gutter_offset_zoomed_paging_and_ctrl_r_settings_guard() {
+    let dir = TempDir::new("vim-ui");
+    let path = dir.join("table.md");
+    let body = "| ColA | ColB |\n| --- | --- |\n| left | right |\n\n".to_owned()
+        + &(0..80)
+            .map(|i| format!("Line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+    std::fs::write(&path, &body).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    v.update(cx, |v, _| {
+        v.prefs = Preferences::read(Some(dir.join("prefs.json")));
+    });
+    settings_click(cx, "settings-button");
+    settings_click(cx, "vim");
+
+    // #29: Attempting to rebind Save to Ctrl+R while Vim mode is enabled must show an error.
+    settings_click(cx, "bind-ctrl-r");
+    cx.simulate_keystrokes("alt-r");
+    settings_click(cx, "bind-ctrl-s");
+    cx.simulate_keystrokes("ctrl-r");
+    assert!(
+        cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().error.is_some()),
+        "Settings must reject binding Ctrl+R while Vim mode is enabled"
+    );
+    cx.simulate_keystrokes("escape");
+    settings_click(cx, "save-settings");
+
+    // #27: Activate editor in Vim mode (gutter appears), then click left edge of column 2.
+    let c0 = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(c0, Default::default());
+    cx.run_until_parked();
+    let c1_left = text_point(&v, cx, &[0, 1, 1], 0);
+    cx.simulate_click(c1_left, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| t.live().and_then(|l| l.cell).map(|c| c.col)),
+        Some(1),
+        "clicking the left edge of column 2 in Vim mode must focus column 2"
+    );
+
+    // #28: Vim Ctrl+F paging must scale with zoom (200% zoom moves roughly half as many lines as 100%).
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("g g ctrl-f");
+    let row_100 = with_tab(&v, cx, |t| {
+        let ed = t.editor.as_ref().unwrap();
+        ed.buffer.row(ed.buffer.head)
+    });
+    v.update(cx, |v, cx| v.zoom_by(100, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("g g ctrl-f");
+    let row_200 = with_tab(&v, cx, |t| {
+        let ed = t.editor.as_ref().unwrap();
+        ed.buffer.row(ed.buffer.head)
+    });
+    assert!(
+        row_200 < row_100,
+        "200% zoom Ctrl+F must advance fewer lines than 100% (100%={row_100}, 200%={row_200})"
+    );
+}
