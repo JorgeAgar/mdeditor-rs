@@ -245,7 +245,86 @@ pub struct Document {
     pub children: HashMap<usize, Vec<usize>>,
 }
 
+/// Source ranges for inline formatting in the row being edited. These offsets
+/// include the delimiters so the editor can reveal them without changing text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EditSpan {
+    pub outer: Range<usize>,
+    pub inner: Range<usize>,
+    pub style: u8,
+}
+
+/// Only the focused row needs source-level formatting. Keep this out of the
+/// document model so loading a file doesn't allocate editor metadata.
+pub fn edit_spans(src: &str) -> Vec<EditSpan> {
+    let mut spans = Vec::new();
+    for (event, outer) in Parser::new_ext(
+        src,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    )
+    .into_offset_iter()
+    {
+        let raw = &src[outer.clone()];
+        let (style, left, right) = match event {
+            Event::Start(Tag::Strong) => (BOLD, 2, 2),
+            Event::Start(Tag::Emphasis) => (ITALIC, 1, 1),
+            Event::Start(Tag::Strikethrough) => {
+                let width = if raw.starts_with("~~") { 2 } else { 1 };
+                (STRIKE, width, width)
+            }
+            Event::Code(_) => {
+                let width = raw.bytes().take_while(|&c| c == b'`').count();
+                (CODE, width, width)
+            }
+            Event::Start(Tag::Link { .. }) if raw.starts_with('[') => {
+                let Some(end) = raw.rfind("](") else { continue };
+                (LINK, 1, raw.len() - end)
+            }
+            _ => continue,
+        };
+        if left + right <= outer.len() {
+            let inner = outer.start + left..outer.end - right;
+            spans.push(EditSpan {
+                outer,
+                inner,
+                style,
+            });
+        }
+    }
+    spans
+}
+
+#[test]
+fn edit_ranges_preserve_nested_and_multibyte_text() {
+    let text = "**é and *x*** [site](url) ``a`b`` ~~gone~~";
+    let spans = edit_spans(text);
+    let bodies = spans
+        .iter()
+        .map(|s| (&text[s.inner.clone()], s.style))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        bodies,
+        [
+            ("é and *x*", BOLD),
+            ("x", ITALIC),
+            ("site", LINK),
+            ("a`b", CODE),
+            ("gone", STRIKE)
+        ]
+    );
+}
+
 pub fn parse(src: &str) -> Document {
+    parse_document(src, false)
+}
+
+/// In an editable document, a single Return stays visible when the caret
+/// leaves the line. CommonMark consumers keep the normal soft-break policy.
+pub fn parse_editor(src: &str) -> Document {
+    parse_document(src, true)
+}
+
+fn parse_document(src: &str, preserve_lines: bool) -> Document {
     let original_len = src.len();
     // Editors on Windows like to start UTF-8 files with a byte order mark;
     // left in, it would turn a first `# Heading` into a paragraph.
@@ -264,7 +343,14 @@ pub fn parse(src: &str) -> Document {
     let prefix = original_len - src.len();
     let events = Parser::new_ext(src, opts)
         .into_offset_iter()
-        .map(|(event, range)| (event, prefix + range.start))
+        .map(|(event, range)| {
+            let event = if preserve_lines && matches!(event, Event::SoftBreak) {
+                Event::HardBreak
+            } else {
+                event
+            };
+            (event, prefix + range.start)
+        })
         .collect();
     let mut blocks = Vec::new();
     let mut p = P {

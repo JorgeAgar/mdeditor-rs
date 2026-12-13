@@ -279,7 +279,7 @@ impl Viewer {
     ) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
-        if (m.control || m.platform) && matches!(key, "v" | "z" | "y")
+        if (m.control || m.platform) && matches!(key, "x" | "v" | "z" | "y" | "b" | "i" | "k" | "a")
             || !(m.control || m.platform || m.alt)
                 && matches!(
                     key,
@@ -302,12 +302,17 @@ impl Viewer {
         if m.control || m.platform {
             match key {
                 "a" => {
-                    let range = ed
-                        .live
-                        .as_ref()
-                        .map_or(0..b.text.len(), |l| l.range.clone());
-                    b.goto(range.start, false);
-                    b.goto(range.end, true);
+                    b.goto(0, false);
+                    b.goto(b.text.len(), true);
+                }
+                "b" => b.wrap("**", "**"),
+                "i" => b.wrap("*", "*"),
+                "k" => {
+                    let end = sel.end;
+                    b.wrap("[", "]()");
+                    if !sel.is_empty() && b.text.get(end + 1..end + 4) == Some("]()") {
+                        b.goto(end + 3, false);
+                    }
                 }
                 "c" | "x" => {
                     if !sel.is_empty() {
@@ -339,25 +344,36 @@ impl Viewer {
                 "right" if !m.shift && !sel.is_empty() => b.goto(sel.end, false),
                 "left" => b.goto(b.previous(), m.shift),
                 "right" => b.goto(b.next(), m.shift),
-                "up" => b.goto(b.vertical(-1), m.shift),
-                "down" => b.goto(b.vertical(1), m.shift),
+                "up" | "down" => {
+                    let direction = if key == "up" { -1 } else { 1 };
+                    let at = ed
+                        .live
+                        .as_ref()
+                        .and_then(|l| l.vertical(b, direction))
+                        .unwrap_or_else(|| b.vertical(direction));
+                    b.goto(at, m.shift);
+                }
                 "pageup" => b.goto(b.vertical(-page), m.shift),
                 "pagedown" => b.goto(b.vertical(page), m.shift),
-                "home" => b.goto(b.line(b.row(b.head)).start, m.shift),
+                "home" => {
+                    let line = b.line(b.row(b.head));
+                    let first = commands::prefix(&b.text[line.clone()])
+                        .map_or(line.start, |p| line.start + p.len);
+                    b.goto(if b.head == first { line.start } else { first }, m.shift);
+                }
                 "end" => b.goto(b.line(b.row(b.head)).end, m.shift),
                 "escape" => b.goto(b.head, false),
-                "enter" => b.edit(
-                    sel,
-                    if b.text.contains("\r\n") {
-                        "\r\n"
-                    } else {
-                        "\n"
-                    },
-                ),
-                "tab" => b.edit(sel, "    "),
+                "enter" => b.newline(m.shift),
+                "tab" => {
+                    if !b.indent_item(m.shift) && !m.shift {
+                        b.edit(sel, "    ");
+                    }
+                }
                 "backspace" | "delete" => {
                     let range = if !sel.is_empty() {
                         sel
+                    } else if key == "backspace" && b.paired_backspace() {
+                        b.head - 1..b.head + 1
                     } else if key == "backspace" {
                         b.previous()..b.head
                     } else {
@@ -419,11 +435,16 @@ impl EntityInputHandler for Viewer {
         self.begin_typing(cx);
         if let Some(ed) = self.editor() {
             let b = &mut ed.buffer;
+            let direct = r.is_none() && b.marked.is_none();
             let range = r
                 .map(|r| Buffer::bytes(&b.text, r.start)..Buffer::bytes(&b.text, r.end))
                 .or_else(|| b.marked.take())
                 .unwrap_or_else(|| b.selection());
-            b.edit(range, text);
+            if direct {
+                b.type_text(text);
+            } else {
+                b.edit(range, text);
+            }
             self.reveal_caret();
             cx.notify();
         }
@@ -436,6 +457,12 @@ impl EntityInputHandler for Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_typing(cx);
+        let r = r.or_else(|| {
+            let b = &self.editor()?.buffer;
+            let sel = b.marked.clone().unwrap_or_else(|| b.selection());
+            Some(b.utf16(sel.start)..b.utf16(sel.end))
+        });
         self.replace_text_in_range(r, text, window, cx);
         if !text.is_empty()
             && let Some(ed) = self.editor()

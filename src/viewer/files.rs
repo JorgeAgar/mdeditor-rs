@@ -34,7 +34,7 @@ impl Tab {
             self.list.reset(0);
         }
         if std::mem::take(&mut ed.buffer.stale) {
-            let doc = markdown::parse(&ed.buffer.text);
+            let doc = markdown::parse_editor(&ed.buffer.text);
             self.replace(Ok((doc, self.mtime)));
         }
     }

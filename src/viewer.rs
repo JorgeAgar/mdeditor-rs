@@ -1,8 +1,10 @@
 //! The single window: a tab bar plus the rendered document of the active tab.
 
 mod buffer;
+mod commands;
 mod editor;
 mod files;
+mod inline;
 mod live;
 mod position;
 use editor::Editor;
@@ -69,7 +71,12 @@ pub fn load(path: PathBuf) -> Loaded {
     // The other order would pair the new mtime with the old content.
     let mtime = modified(&path);
     let res = std::fs::read(&path)
-        .map(|bytes| (markdown::parse(&String::from_utf8_lossy(&bytes)), mtime))
+        .map(|bytes| {
+            (
+                markdown::parse_editor(&String::from_utf8_lossy(&bytes)),
+                mtime,
+            )
+        })
         .map_err(|e| e.to_string());
     (path, res)
 }

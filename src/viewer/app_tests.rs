@@ -4249,7 +4249,7 @@ fn live_empty_draft_and_source_share_history() {
     cx.simulate_keystrokes("enter enter");
     cx.simulate_input("Body");
     assert!(active_text(&v, cx).contains("Title"));
-    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes("home shift-end");
     cx.simulate_input("Résumé");
     cx.dispatch_action(ToggleEdit);
     assert!(with_tab(&v, cx, |t| t.editing()));
@@ -4323,7 +4323,11 @@ fn live_click_inside_emphasis_and_replace_selection() {
     with_tab(&v, cx, |tab| {
         let row = tab.live_row().unwrap();
         for theme in [Theme::light(), Theme::dark()] {
-            let (range, style) = row.highlight(theme).unwrap();
+            let (range, style) = row
+                .highlights(theme)
+                .into_iter()
+                .find(|(_, s)| s.background_color == Some(theme.selection))
+                .unwrap();
             assert_eq!(range, 6..8);
             assert_eq!(style.background_color, Some(theme.selection));
         }
@@ -4351,7 +4355,7 @@ fn live_click_after_growing_and_shrinking_a_block() {
     cx.simulate_input("!");
     let p = text_point(&v, cx, &[0], 0);
     cx.simulate_click(p, Default::default());
-    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes("home shift-end");
     cx.simulate_input("One");
     let p = text_point(&v, cx, &[1], 3);
     cx.simulate_click(p, Default::default());
@@ -4452,4 +4456,148 @@ fn preview_does_not_overwrite_ambiguous_or_multiblock_selections() {
         cx.simulate_input("x");
         assert!(!with_tab(&v, cx, |t| t.dirty()));
     }
+}
+
+#[test]
+fn obsidian_reveals_only_the_format_at_the_caret() {
+    let dir = TempDir::new("inline");
+    let path = dir.join("Note.md");
+    std::fs::write(&path, "Hello **bold** and *italic* with `code`").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let p = text_point(&v, cx, &[0], 8);
+    cx.simulate_click(p, Default::default());
+    let shown =
+        |cx: &mut VisualTestContext| with_tab(&v, cx, |t| t.live_row().unwrap().text.to_string());
+    assert_eq!(shown(cx).trim_end(), "Hello **bold** and italic with code");
+    cx.simulate_keystrokes("end");
+    assert_eq!(shown(cx).trim_end(), "Hello bold and italic with code");
+    cx.simulate_keystrokes("left left");
+    assert_eq!(shown(cx).trim_end(), "Hello bold and italic with `code`");
+    cx.simulate_input("!");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "Hello **bold** and *italic* with `cod!e`"
+    );
+}
+
+#[test]
+fn obsidian_continues_lists_and_exits_empty_items() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("- [x] done");
+    cx.simulate_keystrokes("enter");
+    let text = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    assert_eq!(text(cx), "- [x] done\n- [ ] ");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("1. one");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(cx), "- [x] done\n1. one\n2. ");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("R");
+    assert_eq!(text(cx), "R");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(cx), "- [x] done\n1. one\n2. ");
+}
+
+#[test]
+fn obsidian_checkbox_click_is_an_undoable_markdown_edit() {
+    let dir = TempDir::new("task");
+    let path = dir.join("Note.md");
+    std::fs::write(&path, "- [ ] task\n- next").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let mut p = text_point(&v, cx, &[0, 0, 0], 0);
+    p.x -= px(16.);
+    cx.simulate_click(p, Default::default());
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "- [x] task\n- next"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    cx.dispatch_action(Save);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "- [ ] task\n- next");
+}
+
+#[test]
+fn obsidian_formatting_and_pairs_preserve_the_caret() {
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    let text = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    cx.simulate_input("**hi** ");
+    assert_eq!(text(cx), "**hi** ");
+    cx.simulate_keystrokes("ctrl-i");
+    cx.simulate_input("word");
+    cx.simulate_keystrokes("ctrl-i");
+    cx.simulate_input(" (");
+    assert_eq!(text(cx), "**hi** *word* ()");
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(text(cx), "**hi** *word* ");
+    cx.simulate_input("link");
+    cx.simulate_keystrokes("ctrl-shift-left ctrl-k");
+    cx.simulate_input("url");
+    assert_eq!(text(cx), "**hi** *word* [link](url)");
+}
+
+#[test]
+fn obsidian_shift_selection_crosses_paragraphs_and_undo_restores_them() {
+    let dir = TempDir::new("extend");
+    let path = dir.join("Note.md");
+    std::fs::write(&path, "First\n\nSecond\n\nThird").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let start = text_point(&v, cx, &[0], 4);
+    cx.simulate_click(start, Default::default());
+    cx.simulate_keystrokes("shift-right shift-right shift-right shift-right");
+    cx.simulate_input("!");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "Firs!econd\n\nThird"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "First\n\nSecond\n\nThird"
+    );
+}
+
+#[test]
+fn obsidian_drag_between_plain_paragraphs_replaces_the_span() {
+    let dir = TempDir::new("drag-plain");
+    let path = dir.join("Note.md");
+    std::fs::write(&path, "First\n\nSecond\n\nThird").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let start = text_point(&v, cx, &[0], 3);
+    let end = text_point(&v, cx, &[1], 2);
+    drag(cx, start, end);
+    cx.simulate_input("…");
+    cx.dispatch_action(Save);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "Fir…cond\n\nThird");
+}
+
+#[test]
+fn obsidian_soft_breaks_survive_moving_away_and_reopening() {
+    let dir = TempDir::new("soft-breaks");
+    let path = dir.join("Note.md");
+    std::fs::write(&path, "hello\nworld\n\nnext").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let p = text_point(&v, cx, &[0], 5);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("!");
+    let next = text_point(&v, cx, &[1], 1);
+    cx.simulate_click(next, Default::default());
+    let first = text_point(&v, cx, &[0], 0);
+    let second = text_point(&v, cx, &[0], 7);
+    assert!(second.y > first.y);
+    cx.dispatch_action(Save);
+    let loaded = load(path).1.unwrap().0;
+    let Block::Paragraph(text) = &loaded.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(text.text, "hello!\nworld");
 }

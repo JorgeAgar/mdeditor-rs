@@ -9,7 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping), live.rs (editable row), inline.rs (display offsets), commands.rs (Markdown editing)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -64,6 +64,10 @@ flowchart TD
     main --> cli
     main --> viewer
     viewer -->|Click or type in Preview| live["live.rs: editable Markdown row"]
+    live --> inline["inline.rs: displayed text and source offsets"]
+    markdown -->|EditSpan| inline
+    editor --> commands["commands.rs: list continuation, pairing and formatting"]
+    commands --> buffer
     live --> position
     live --> buffer
     live -->|Other rows| rows
@@ -493,7 +497,14 @@ to 4096 changes or 8 MiB of text, plus room for one oversized change.
 Only visible lines are shaped. GPUI input ranges use UTF-16 and the
 buffer uses UTF-8 byte positions.
 
-Preview reparses a changed buffer once. File polling skips Source, focused preview blocks,
+When editing in Preview, the active row keeps inline source ranges from
+`markdown::edit_spans`. Moving the caret reuses these ranges. Text changes
+refresh the active row's ranges. The caret and selection use UTF-8 source
+offsets even where the display hides syntax. The two selection endpoints
+map back to rendered positions when a selection spans multiple rows.
+The list still draws only the visible rows.
+
+Returning to Preview reparses a changed buffer once. File polling skips Source, focused preview blocks,
 untitled drafts and unsaved changes. A save dialog follows the original
 tab ID even when the user switches tabs. A successful save updates the
 saved revision and file timestamp. Save As uses a no-clobber rename.

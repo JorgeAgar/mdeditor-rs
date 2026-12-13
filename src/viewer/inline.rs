@@ -1,0 +1,214 @@
+//! A reversible display of the active Markdown row. Hidden delimiters consume
+//! no display bytes. Input, history and IME offsets always refer to the source.
+use super::*;
+use gpui::{FontStyle, HighlightStyle, StrikethroughStyle, UnderlineStyle};
+use markdown::{BOLD, CODE, EditSpan, ITALIC, LINK, STRIKE};
+use std::ops::Range;
+
+#[derive(Default)]
+pub(super) struct DisplayText {
+    pub text: String,
+    hidden: Vec<Range<usize>>,
+    styles: Vec<(Range<usize>, u8)>,
+    removed: Vec<usize>,
+}
+
+const MARKER: u8 = 1 << 5;
+impl DisplayText {
+    pub fn new(raw: &str, spans: &[EditSpan], focus: Option<Range<usize>>, prefix: usize) -> Self {
+        let mut out = Self::default();
+        let mut changes = Vec::new();
+        if prefix > 0 {
+            out.hidden.push(0..prefix);
+        }
+        for span in spans {
+            let show = focus
+                .as_ref()
+                .is_some_and(|r| r.start < span.outer.end && r.end > span.outer.start);
+            for marker in [
+                span.outer.start..span.inner.start,
+                span.inner.end..span.outer.end,
+            ] {
+                if show {
+                    changes.push((marker.start, MARKER, true));
+                    changes.push((marker.end, MARKER, false));
+                } else {
+                    out.hidden.push(marker);
+                }
+            }
+            changes.push((span.inner.start, span.style, true));
+            changes.push((span.inner.end, span.style, false));
+        }
+        out.hidden.sort_unstable_by_key(|r| r.start);
+        // Normalize adjacent delimiters and any overlapping syntax before
+        // computing cumulative offsets. Lookups stay logarithmic on long rows.
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(out.hidden.len());
+        for range in out.hidden.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                merged.push(range)
+            }
+        }
+        out.hidden = merged;
+        let mut from = 0;
+        out.text.reserve(raw.len() + 1);
+        for skip in &out.hidden {
+            if from < skip.start {
+                out.text.push_str(&raw[from..skip.start]);
+            }
+            from = skip.end;
+            out.removed.push(from - out.text.len());
+        }
+        out.text.push_str(&raw[from..]);
+        if out.text.contains(['\r', '\t']) {
+            out.text = out.text.replace(['\r', '\t'], " ");
+        }
+        changes.sort_unstable();
+        let hashes = raw.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && raw[hashes..].starts_with(' ') {
+            out.styles.push((0..hashes, MARKER));
+        }
+        let mut counts = [0usize; 6];
+        let mut style = 0;
+        let mut start = 0;
+        for (offset, bit, on) in changes {
+            let end = out.display(offset);
+            if style != 0 && start < end {
+                out.styles.push((start..end, style));
+            }
+            let n = &mut counts[bit.trailing_zeros() as usize];
+            if on {
+                *n += 1;
+                style |= bit;
+            } else {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    style &= !bit;
+                }
+            }
+            start = end;
+        }
+        out
+    }
+
+    pub fn display(&self, at: usize) -> usize {
+        let n = self.hidden.partition_point(|r| r.start < at);
+        if n == 0 {
+            return at;
+        }
+        let last = &self.hidden[n - 1];
+        at.max(last.end) - self.removed[n - 1]
+    }
+
+    pub fn source(&self, at: usize) -> usize {
+        let mut pos = at.min(self.text.len());
+        for skip in &self.hidden {
+            if skip.start > pos {
+                break;
+            }
+            pos += skip.len();
+        }
+        pos
+    }
+
+    pub fn highlights(
+        &self,
+        theme: Theme,
+        sel: Range<usize>,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let mut runs = Vec::new();
+        let mut emit = |r: Range<usize>, bits: u8| {
+            let selected = sel.start < r.end && sel.end > r.start;
+            if r.is_empty() || (bits == 0 && !selected) {
+                return;
+            }
+            let link = bits & LINK != 0;
+            let style = HighlightStyle {
+                color: if bits & MARKER != 0 {
+                    Some(theme.muted)
+                } else if link {
+                    Some(theme.link)
+                } else {
+                    None
+                },
+                font_weight: (bits & BOLD != 0).then_some(FontWeight::BOLD),
+                font_style: (bits & ITALIC != 0).then_some(FontStyle::Italic),
+                background_color: if selected {
+                    Some(theme.selection)
+                } else {
+                    (bits & CODE != 0).then_some(theme.code_bg)
+                },
+                underline: link.then_some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(theme.link),
+                    wavy: false,
+                }),
+                strikethrough: (bits & STRIKE != 0).then_some(StrikethroughStyle {
+                    thickness: px(1.),
+                    color: Some(theme.fg),
+                }),
+                ..Default::default()
+            };
+            runs.push((r, style));
+        };
+        let mut prev = 0;
+        for (range, bits) in &self.styles {
+            emit(prev.max(sel.start)..range.start.min(sel.end), 0);
+            let a = sel.start.clamp(range.start, range.end);
+            let b = sel.end.clamp(range.start, range.end);
+            emit(range.start..a, *bits);
+            emit(a..b, *bits);
+            emit(b..range.end, *bits);
+            prev = range.end;
+        }
+        emit(prev.max(sel.start)..sel.end, 0);
+        runs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_syntax_maps_display_hits_to_unicode_source() {
+        let raw = "- **é and *β*** [site](https://example.org) `λ`";
+        let spans = markdown::edit_spans(raw);
+        let display = DisplayText::new(raw, &spans, None, 2);
+        assert_eq!(display.text, "é and β site λ");
+        for (i, c) in display.text.char_indices() {
+            let j = display.source(i);
+            assert_eq!(display.display(j), i);
+            assert_eq!(raw[j..].chars().next(), Some(c));
+        }
+        assert_eq!(display.source(display.text.len()), raw.len());
+        assert_eq!(display.display(raw.len()), display.text.len());
+        let at = raw.find('β').unwrap();
+        let active = DisplayText::new(raw, &spans, Some(at..at), 2);
+        assert_eq!(active.text, "**é and *β*** site λ");
+        let runs = active.highlights(Theme::light(), 0..0);
+        let (_, style) = runs
+            .iter()
+            .find(|(range, _)| range.contains(&active.display(at)))
+            .unwrap();
+        assert_eq!(style.font_weight, Some(FontWeight::BOLD));
+        assert_eq!(style.font_style, Some(FontStyle::Italic));
+    }
+
+    #[test]
+    fn active_link_and_selection_use_display_offsets() {
+        let raw = "**short** and [label](target)";
+        let pos = raw.find("label").unwrap();
+        let shown = DisplayText::new(raw, &markdown::edit_spans(raw), Some(pos..pos + 5), 0);
+        assert_eq!(shown.text, "short and [label](target)");
+        let range = shown.display(pos)..shown.display(pos + 5);
+        assert_eq!(&shown.text[range.clone()], "label");
+        let runs = shown.highlights(Theme::dark(), range.clone());
+        assert!(runs.iter().any(|(r, s)| *r == range
+            && s.background_color == Some(Theme::dark().selection)
+            && s.underline.is_some()));
+    }
+}

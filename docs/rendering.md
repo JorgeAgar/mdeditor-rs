@@ -7,16 +7,20 @@ How a `.md` file becomes pixels, and how to change or extend that.
 ```mermaid
 flowchart LR
     F["file bytes"] -->|"viewer::load<br/>(any thread)"| P["pulldown-cmark events"]
-    P -->|"markdown::parse"| D["Document<br/>Vec of Block"]
+    P -->|"markdown::parse_editor"| D["Document<br/>Vec of Block"]
     D -->|"rows::Rows"| L["gpui::list<br/>(ListState)"]
     L -->|"only visible rows:<br/>render::render_row(ix)"| E["GPUI elements<br/>div / StyledText / img"]
     L -->|"Click or type in Preview"| A["LiveRow: editable StyledText and caret"]
+    B["Focused Markdown source"] -->|"markdown::edit_spans"| S["Inline source ranges"]
+    S -->|"DisplayText hides inactive markers"| A
     A --> GPU
     E -->|"HTTP(S) images, async + cached"| H["http.rs → GPUI image loader"]
     E -->|"layout + paint"| GPU["GPU frame"]
 ```
 
-Preview parses **once per load** and draws only visible rows.
+Preview parses **once per load** and draws only visible rows. The editor
+keeps soft breaks as line breaks. Other users of `markdown::parse` keep
+the usual space for a soft break.
 
 When a block has focus, `viewer/live.rs` replaces one row with wrapped Markdown.
 It uses the same list, scroll physics, buffer, history and input handler as
@@ -25,7 +29,14 @@ excludes trailing blank separators unless the caret moves into one.
 `Live::translate` adjusts later source offsets by the change in byte length
 so a click can target the next row before the document is parsed again.
 Leaving a changed row, starting text on a new line or pressing Esc
-refreshes the parsed document. Ordinary typing only reshapes the active text.
+refreshes the parsed document. Ordinary typing refreshes the inline formatting of the active text.
+
+`DisplayText` hides delimiters outside the caret or selection and merges
+overlapping hidden ranges. Cumulative removed byte counts translate source
+positions into layout positions. Mouse hits follow the reverse mapping.
+The same mapping positions IME input, the caret and selection backgrounds.
+Ordinary list markers and task checkboxes keep their position while the
+item is edited. Moving into the prefix exposes its underlying Markdown.
 
 ## 1. Parsing (`crates/mdview-core/src/markdown.rs`)
 

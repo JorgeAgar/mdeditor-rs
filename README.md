@@ -4,7 +4,9 @@
 
 A native Markdown editor built on [markdown-viewer-zed](https://github.com/JorgeAgar/markdown-viewer-zed)
 and GPUI. Both views are editable. Files and new drafts open in **Preview**.
-Click a passage to edit its Markdown in place. Other blocks stay formatted.
+Click a passage to edit it in place. Move the caret into bold, italic,
+strikethrough, inline code or a link to reveal its Markdown. The other
+spans stay formatted. Single line breaks stay visible as you move around.
 Click another block or press **Esc** to render the previous one. You can
 also start typing immediately at the top of a newly opened file.
 
@@ -12,9 +14,18 @@ Use **Source** or **Ctrl+E** to edit the whole Markdown document, then
 **Preview** or **Ctrl+E** to switch back. Both views share the same undo
 history. Use **Save** to write your changes.
 
-In Preview, Ctrl+A selects the active block while editing. Use **Source**
-to edit a selection spanning multiple blocks. Click placement is approximate
-where formatting hides source characters, for example inside a link.
+Use **Ctrl+B**, **Ctrl+I** and **Ctrl+K** for bold, italic and links.
+Typing an opening bracket or Markdown delimiter can insert its closing
+partner. Backspace between an empty pair removes both characters.
+
+Press **Enter** to continue a bullet, numbered list, task or quote. Enter
+on an empty item ends it. **Shift+Enter** inserts a plain newline.
+**Tab** and **Shift+Tab** indent and outdent list items. Click a task
+checkbox to toggle it. The change is undoable and saved with the note.
+
+**Ctrl+A** selects the whole note. Shift+Arrow extends a selection across
+paragraphs. When replacing rendered text, use **Source** if formatting hides
+the selection boundaries or the same text occurs in multiple places.
 
 ## Usage
 

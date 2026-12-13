@@ -110,6 +110,7 @@ impl RenderCx {
 /// being drawn, plus the window and app, which math blocks need to fetch
 /// their images.
 struct Cx<'a> {
+    completed: bool,
     ids: IdGen,
     /// The `selection::Key` of the block (or table row) being drawn.
     path: Vec<u32>,
@@ -152,6 +153,19 @@ pub(crate) fn row_frame(ix: usize, pad: RowPad, child: AnyElement) -> AnyElement
         .into_any_element()
 }
 
+pub(crate) fn row_path(row: &Row) -> Vec<usize> {
+    // The selection key of what the row draws: see `selection::Key`.
+    match *row {
+        Row::Block(block) | Row::CodeChunk { block, .. } | Row::QuoteHeader { block } => {
+            vec![block]
+        }
+        Row::TableHeader { block, .. } => vec![block, 0],
+        Row::TableBody { block, row, .. } => vec![block, row + 1],
+        Row::ListItem { block, item, .. } => vec![block, item],
+        Row::QuoteBlock { block, child, .. } => vec![block, child],
+    }
+}
+
 /// Renders one virtualized list row (`ix`) of `doc`.
 pub fn render_row(
     doc: &Document,
@@ -161,17 +175,9 @@ pub fn render_row(
     window: &mut Window,
     app: &mut App,
 ) -> AnyElement {
-    // The selection key of what the row draws: see `selection::Key`.
-    let path = match *row {
-        Row::Block(block) | Row::CodeChunk { block, .. } | Row::QuoteHeader { block } => {
-            vec![block]
-        }
-        Row::TableHeader { block, .. } => vec![block, 0],
-        Row::TableBody { block, row, .. } => vec![block, row + 1],
-        Row::ListItem { block, item, .. } => vec![block, item],
-        Row::QuoteBlock { block, child, .. } => vec![block, child],
-    };
+    let path = row_path(row);
     let mut c = Cx {
+        completed: false,
         ids: IdGen(ix.wrapping_mul(100_000)),
         path: path.into_iter().map(|i| i as u32).collect(),
         window,
@@ -531,7 +537,8 @@ fn list_item_row(
             .child(format!("{}.", n + i as u64)),
         (None, None) => div().text_color(t.muted).child(["•", "◦", "▪"][depth % 3]),
     };
-    div()
+    let parent = std::mem::replace(&mut c.completed, item.checked == Some(true));
+    let row = div()
         .w_full()
         .flex()
         .flex_row()
@@ -551,7 +558,9 @@ fn list_item_row(
                     .enumerate()
                     .map(|(j, b)| c.at(j, |c| render_block(b, rcx, c, depth + 1))),
             ),
-        )
+        );
+    c.completed = parent;
+    row
 }
 
 fn table_row(
@@ -624,11 +633,9 @@ fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyE
                 .debug_selector(move || format!("heading-depth-{depth}"))
                 .w_full()
                 .when(depth == 0, |d| d.pt(px(BASE_SIZE * 0.75)))
+                .when(*level <= 2, |d| d.pb(px(9.)))
                 .text_size(px(BASE_SIZE * size))
                 .line_height(relative(1.25))
-                .when(*level <= 2, |d| {
-                    d.pb_2().border_b_1().border_color(t.border)
-                })
                 .child(rich_text(text, weight, color, rcx, c))
                 .into_any_element()
         }
@@ -929,7 +936,7 @@ impl Element for Selectable {
     }
 }
 
-fn checkbox(done: bool, t: &Theme) -> gpui::Div {
+pub(crate) fn checkbox(done: bool, t: &Theme) -> gpui::Div {
     // Line box of the surrounding text so the box sits on the first line.
     div().h(px(BASE_SIZE * 1.6)).flex().items_center().child(
         div()
@@ -1009,6 +1016,7 @@ fn rich_text(
     c: &mut Cx,
 ) -> AnyElement {
     let t = &rcx.theme;
+    let color = if c.completed { t.muted } else { color };
     let mut runs = Vec::with_capacity(rt.spans.len() + 1);
     let mut pos = 0;
     let plain = |len| TextRun {
@@ -1017,7 +1025,10 @@ fn rich_text(
         color,
         background_color: None,
         underline: None,
-        strikethrough: None,
+        strikethrough: c.completed.then_some(StrikethroughStyle {
+            thickness: px(1.),
+            color: Some(color),
+        }),
     };
     for s in &rt.spans {
         if s.range.start > pos {
@@ -1044,7 +1055,7 @@ fn rich_text(
                 color: Some(fg.opacity(0.5)),
                 wavy: false,
             }),
-            strikethrough: (st & STRIKE != 0).then_some(StrikethroughStyle {
+            strikethrough: (c.completed || st & STRIKE != 0).then_some(StrikethroughStyle {
                 thickness: px(1.),
                 color: Some(fg),
             }),
