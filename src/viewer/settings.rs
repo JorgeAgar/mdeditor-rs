@@ -360,10 +360,33 @@ impl Preferences {
             })
             .collect::<Vec<_>>();
         cx.clear_key_bindings();
-        cx.bind_keys(
-            keys.into_iter()
-                .filter(|b| !self.vim || b.keystrokes()[0].unparse() != "ctrl-r"),
-        );
+        let mut installed: Vec<KeyBinding> = keys
+            .into_iter()
+            .filter(|b| !self.vim || b.keystrokes()[0].unparse() != "ctrl-r")
+            .collect();
+        // On macOS, GPUI normalizes shifted symbols `Cmd+Shift+]` / `[` to
+        // `cmd-}` / `cmd-{` (shift = false); register those runtime aliases too.
+        let aliases: Vec<KeyBinding> = installed
+            .iter()
+            .filter_map(|b| {
+                let alias = match b.keystrokes()[0].unparse().as_str() {
+                    "cmd-shift-]" => "cmd-}",
+                    "cmd-shift-[" => "cmd-{",
+                    _ => return None,
+                };
+                KeyBinding::load(
+                    alias,
+                    b.action().boxed_clone(),
+                    b.predicate(),
+                    false,
+                    None,
+                    cx.keyboard_mapper().as_ref(),
+                )
+                .ok()
+            })
+            .collect();
+        installed.extend(aliases);
+        cx.bind_keys(installed);
         cx.set_global(self);
         #[cfg(target_os = "macos")]
         crate::platform::mac::install_menus(cx);

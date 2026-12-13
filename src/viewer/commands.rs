@@ -10,19 +10,26 @@ pub(super) struct Prefix<'a> {
 
 // Preserve the exact marker spacing, including compact nested quotes.
 pub(super) fn quote_prefix(line: &str) -> &str {
-    let mut rest = line;
+    let after_bom = line.strip_prefix('\u{feff}').unwrap_or(line);
+    let mut rest = after_bom;
     while let Some(body) = rest.trim_start_matches(' ').strip_prefix('>') {
         if rest.len() - body.len() > 4 {
             break;
         }
         rest = body.strip_prefix([' ', '\t']).unwrap_or(body);
     }
-    &line[..line.len() - rest.len()]
+    if rest.len() == after_bom.len() {
+        ""
+    } else {
+        &line[..line.len() - rest.len()]
+    }
 }
 
 pub(super) fn prefix(line: &str) -> Option<Prefix<'_>> {
-    let body = line.trim_start_matches([' ', '\t']);
-    let indent = &line[..line.len() - body.len()];
+    let after_bom = line.strip_prefix('\u{feff}').unwrap_or(line);
+    let bom = line.len() - after_bom.len();
+    let body = after_bom.trim_start_matches([' ', '\t']);
+    let indent = &after_bom[..after_bom.len() - body.len()];
     let (marker, rest) = body.split_once(' ')?;
     if !matches!(marker, "-" | "*" | "+") {
         let digits = marker.strip_suffix(['.', ')'])?;
@@ -39,7 +46,7 @@ pub(super) fn prefix(line: &str) -> Option<Prefix<'_>> {
         marker,
         indent,
         task,
-        len: indent.len() + marker.len() + 1 + if task.is_some() { 4 } else { 0 },
+        len: bom + indent.len() + marker.len() + 1 + if task.is_some() { 4 } else { 0 },
     })
 }
 
@@ -118,23 +125,26 @@ impl Buffer {
 
     pub fn indent_item(&mut self, out: bool) -> bool {
         let line = self.line(self.row(self.head));
-        let Some(p) = prefix(&self.text[line.clone()]) else {
+        let raw = &self.text[line.clone()];
+        let bom = raw.len() - raw.strip_prefix('\u{feff}').unwrap_or(raw).len();
+        let Some(p) = prefix(raw) else {
             return false;
         };
         if !self.selection().is_empty() {
             return false;
         }
         let head = self.head;
+        let at = line.start + bom;
         if out {
             let n = if p.indent.starts_with('\t') {
                 1
             } else {
                 p.indent.len().min(4)
             };
-            self.edit(line.start..line.start + n, "");
-            self.goto(head.saturating_sub(n).max(line.start), false);
+            self.edit(at..at + n, "");
+            self.goto(head.saturating_sub(n).max(at), false);
         } else {
-            self.edit(line.start..line.start, "\t");
+            self.edit(at..at, "\t");
             self.goto(head + 1, false);
         }
         true

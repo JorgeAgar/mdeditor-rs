@@ -258,7 +258,11 @@ impl Editor {
             let run = TextRun {
                 len: text.len(),
                 font: font.clone(),
-                color: if text.starts_with('#') {
+                color: if text
+                    .strip_prefix('\u{feff}')
+                    .unwrap_or(text)
+                    .starts_with('#')
+                {
                     theme.link
                 } else {
                     theme.fg
