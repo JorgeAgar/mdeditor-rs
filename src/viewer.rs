@@ -657,8 +657,7 @@ pub fn default_open_directory() -> Option<PathBuf> {
 pub struct Viewer {
     prefs: Preferences,
     panel: Option<settings::Panel>,
-    vim_insert: bool,
-    pending_g: bool,
+    vim_register: vim::Register,
     tabs: Tabs<Tab>,
     tab_scroll: gpui::ScrollHandle,
     revealed_tab: Option<(u64, Pixels, bool)>,
@@ -713,8 +712,7 @@ impl Viewer {
         let mut this = Self {
             prefs: cx.try_global::<Preferences>().cloned().unwrap_or_default(),
             panel: None,
-            vim_insert: false,
-            pending_g: false,
+            vim_register: Default::default(),
             tabs: Tabs::default(),
             tab_scroll: Default::default(),
             revealed_tab: None,
@@ -1608,6 +1606,7 @@ impl Render for Viewer {
                 let doc = tab.doc.clone();
                 let rows = tab.rows.clone();
                 let inline = tab.live_row();
+                let numbered = self.vim_enabled() && tab.editor.is_some();
                 let input = self.preview_input(tab, cx);
                 div()
                     .relative()
@@ -1615,31 +1614,71 @@ impl Render for Viewer {
                     .size_full()
                     .child(
                         list(tab.list.clone(), move |ix, window, cx| {
-                            if let Some(row) = inline.as_ref().filter(|row| row.ix == ix) {
-                                let active = row.render(&rcx);
-                                if let Some(cell) = row.cell {
-                                    return render::render_row(
-                                        &doc,
-                                        &rows[ix],
-                                        ix,
-                                        &rcx,
-                                        window,
-                                        cx,
-                                        Some((cell.col, active)),
-                                    );
+                            let mut render = || {
+                                if let Some(row) = inline.as_ref().filter(|row| row.ix == ix) {
+                                    let active = row.render(&rcx);
+                                    if let Some(cell) = row.cell {
+                                        return render::render_row(
+                                            &doc,
+                                            &rows[ix],
+                                            ix,
+                                            &rcx,
+                                            window,
+                                            cx,
+                                            Some((cell.col, active)),
+                                        );
+                                    }
+                                    if row.trailing {
+                                        return div()
+                                            .w_full()
+                                            .child(render::render_row(
+                                                &doc, &rows[ix], ix, &rcx, window, cx, None,
+                                            ))
+                                            .child(active)
+                                            .into_any_element();
+                                    }
+                                    return active;
                                 }
-                                if row.trailing {
-                                    return div()
-                                        .w_full()
-                                        .child(render::render_row(
-                                            &doc, &rows[ix], ix, &rcx, window, cx, None,
-                                        ))
-                                        .child(active)
-                                        .into_any_element();
-                                }
-                                return active;
+                                render::render_row(&doc, &rows[ix], ix, &rcx, window, cx, None)
+                            };
+                            let content = render();
+                            if numbered
+                                && let Some(view) = rcx.viewer.upgrade()
+                                && let Some(tab) = view.read(cx).tabs.active()
+                                && let Some(ed) = tab.editor.as_ref()
+                            {
+                                let b = &ed.buffer;
+                                let caret = b.row(b.head);
+                                let row = if ed.live.as_ref().is_some_and(|l| l.ix == ix) {
+                                    caret
+                                } else {
+                                    tab.source_line(b, ix)
+                                };
+                                let label = div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .when(ix == 0, |d| d.mt_8())
+                                    .w(px(52.))
+                                    .pr_2()
+                                    .text_right()
+                                    .font_family(rcx.mono_font.clone())
+                                    .text_sm()
+                                    .text_color(if row == caret {
+                                        theme.accent
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .child(vim::number(row, caret).to_string());
+                                return div()
+                                    .relative()
+                                    .w_full()
+                                    .pl(px(32.))
+                                    .child(content)
+                                    .child(label)
+                                    .into_any_element();
                             }
-                            render::render_row(&doc, &rows[ix], ix, &rcx, window, cx, None)
+                            content
                         })
                         .without_scroll_wheel()
                         .size_full(),

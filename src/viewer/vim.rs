@@ -1,116 +1,550 @@
-//! Optional Normal-mode navigation. Reuse the editor's movement rules for
-//! live rows, fenced code and table cells. Insert mode uses normal text input.
-use super::*;
+//! Vim state belongs to the document. Only the unnamed register crosses tabs.
+mod motion;
+mod visual;
+use super::{buffer::Buffer, *};
 use gpui::Keystroke;
+use motion::{first, last, next, target};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Kind {
+    #[default]
+    Char,
+    Line,
+    Block,
+}
+
+#[derive(Default)]
+pub(super) struct Register {
+    crlf: bool,
+    text: String,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy)]
+struct Selection {
+    kind: Kind,
+    anchor: usize,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    visual: Option<Selection>,
+    saved: Option<(Selection, usize)>,
+    command: Option<String>,
+    pub(super) pending: String,
+    count: usize,
+    insert: Option<usize>,
+    history_mark: u64,
+    replace: bool,
+    repeat: String,
+    repeat_selection: Option<visual::Shape>,
+    typed: String,
+    block_rows: usize,
+}
+
+impl State {
+    pub(super) fn normal(&self) -> bool {
+        self.insert.is_none()
+    }
+    pub(super) fn replacing(&self) -> bool {
+        self.replace
+    }
+    pub(super) fn label(&self) -> String {
+        if let Some(cmd) = &self.command {
+            return format!(
+                ":{}{cmd}▏",
+                if self.visual.is_some() { "'<,'>" } else { "" }
+            );
+        }
+        match self.visual.map(|v| v.kind) {
+            Some(Kind::Char) => "VISUAL",
+            Some(Kind::Line) => "VISUAL LINE",
+            Some(Kind::Block) => "VISUAL BLOCK",
+            None if self.replace => "REPLACE",
+            None if self.insert.is_some() => "INSERT",
+            None => "NORMAL",
+        }
+        .into()
+    }
+
+    fn escape(&mut self, b: &mut Buffer) {
+        self.pending.clear();
+        self.count = 0;
+        self.command = None;
+        self.leave_visual(b);
+        if let Some(start) = self.insert.take() {
+            self.typed = b.text.get(start..b.head).unwrap_or_default().to_owned();
+            if self.block_rows > 0 {
+                self.finish_block(b, start);
+                self.block_rows = 0;
+            }
+            b.join_typing(self.history_mark);
+            self.replace = false;
+            b.goto(b.previous().max(b.lines[b.row(b.head)]), false);
+        }
+    }
+
+    fn run(&mut self, b: &mut Buffer, key: &str, page: isize, reg: &mut Register) {
+        if key == "." {
+            if !self.repeat.is_empty() {
+                let typed = self.typed.clone();
+                if let Some(shape) = self.repeat_selection {
+                    self.restore_shape(b, shape);
+                }
+                self.run(b, &self.repeat.clone(), page, reg);
+                if self.insert.is_some() {
+                    let range = overwrite(b, &typed, self.replace);
+                    b.edit(range, &typed);
+                    self.escape(b);
+                }
+            }
+            return;
+        }
+        let row = b.row(b.head);
+        let line = b.line(row);
+        let mut insert = false;
+        self.history_mark = b.history_mark();
+        let mut changed = true;
+        match key {
+            "v" | "V" | "ctrl-v" => {
+                let kind = match key {
+                    "V" => Kind::Line,
+                    "ctrl-v" => Kind::Block,
+                    _ => Kind::Char,
+                };
+                if self.visual.is_some_and(|s| s.kind == kind) {
+                    self.leave_visual(b);
+                } else {
+                    self.visual = Some(Selection {
+                        anchor: self.visual.map_or(b.head, |s| s.anchor),
+                        kind,
+                    });
+                }
+                return;
+            }
+            "gv" => {
+                if let Some((mut sel, head)) = self.saved {
+                    sel.anchor = valid(b, sel.anchor);
+                    self.visual = Some(sel);
+                    b.goto(valid(b, head), false);
+                }
+                return;
+            }
+            ":" => {
+                self.command = Some(String::new());
+                return;
+            }
+            _ if self.visual.is_some()
+                && matches!(key, "x" | "d" | "y" | "c" | "u" | "U" | ">" | "<") =>
+            {
+                self.apply_visual(b, key, reg);
+                return;
+            }
+            "g" | "d" | "c" | "y" | "r" => {
+                self.pending = key.into();
+                return;
+            }
+            "u" | "ctrl-r" => {
+                b.history(key == "ctrl-r");
+                return;
+            }
+            "i" | "I" | "a" | "A" | "o" | "O" | "R" => {
+                match key {
+                    "I" => b.goto(first(b, row), false),
+                    "a" => b.goto(b.next().min(line.end), false),
+                    "A" => b.goto(line.end, false),
+                    "o" => b.edit(line.end..line.end, b.line_ending()),
+                    "O" => {
+                        b.edit(line.start..line.start, b.line_ending());
+                        b.goto(line.start, false);
+                    }
+                    "R" => self.replace = true,
+                    _ => {}
+                }
+                insert = true;
+            }
+            "dd" | "yy" | "cc" | "dw" | "yw" | "cw" | "d$" | "y$" | "c$" | "D" | "Y" | "C"
+            | "x" => {
+                let whole = matches!(key, "dd" | "yy" | "cc");
+                let yank = matches!(key, "yy" | "yw" | "Y" | "y$");
+                insert = matches!(key, "cc" | "cw" | "C" | "c$");
+                let mut range = match key {
+                    "x" => b.head..b.next().min(line.end),
+                    "dw" | "yw" | "cw" => {
+                        let mut end = target(b, "w", page).unwrap().min(line.end);
+                        if key == "cw" && !b.text[b.head..end].trim().is_empty() {
+                            end = b.head + b.text[b.head..end].trim_end().len();
+                        }
+                        b.head..end
+                    }
+                    _ if whole => line.clone(),
+                    _ => b.head..line.end,
+                };
+                reg.text = b.text[range.clone()].to_owned();
+                reg.crlf = whole && b.line_ending() == "\r\n";
+                reg.kind = if whole { Kind::Line } else { Kind::Char };
+                if yank {
+                    return;
+                }
+                if key == "dd" {
+                    if let Some(&start) = b.lines.get(row + 1) {
+                        range.end = start;
+                    } else if row > 0 {
+                        range.start = b.line(row - 1).end;
+                    }
+                }
+                b.edit(range, "");
+                if key == "dd" {
+                    b.goto(first(b, b.row(b.head)), false);
+                }
+            }
+            "p" | "P" => paste(b, reg, key == "p"),
+            "J" if row + 1 < b.lines.len() => {
+                let end = first(b, row + 1);
+                let space =
+                    if line.is_empty() || b.text[line.clone()].ends_with(char::is_whitespace) {
+                        ""
+                    } else {
+                        " "
+                    };
+                b.edit(line.end..end, space);
+                b.goto(line.end, false);
+            }
+            "~" if b.head < line.end => {
+                let s = &b.text[b.head..b.next()];
+                let value = if s.starts_with(char::is_uppercase) {
+                    s.to_lowercase()
+                } else {
+                    s.to_uppercase()
+                };
+                b.edit(b.head..b.next(), &value);
+            }
+            _ if key.starts_with('r') && key.chars().count() == 2 && b.head < line.end => {
+                let at = b.head;
+                b.edit(at..b.next(), &key[1..]);
+                b.goto(at, false);
+            }
+            _ => {
+                if let Some(at) = target(b, key, page) {
+                    b.goto(at, false);
+                }
+                changed = false;
+            }
+        }
+        if changed {
+            self.repeat_selection = None;
+            self.repeat = key.into();
+            self.typed.clear();
+            self.leave_visual(b);
+        }
+        if insert {
+            self.insert = Some(b.head);
+        } else {
+            b.goto(b.head.min(last(b, b.row(b.head))), false);
+        }
+    }
+}
+
+fn valid(b: &Buffer, at: usize) -> usize {
+    b.text.floor_char_boundary(at.min(b.text.len()))
+}
+
+pub(super) fn overwrite(b: &Buffer, text: &str, replace: bool) -> Range<usize> {
+    let mut range = b.selection();
+    if replace && range.is_empty() {
+        let end = b.line(b.row(b.head)).end;
+        for _ in text.graphemes(true) {
+            if range.end >= end {
+                break;
+            }
+            range.end = next(&b.text, range.end);
+        }
+    }
+    range
+}
+
+fn paste(b: &mut Buffer, reg: &Register, after: bool) {
+    let row = b.row(b.head);
+    let line = b.line(row);
+    let at = if after {
+        b.next().min(line.end)
+    } else {
+        b.head
+    };
+    match reg.kind {
+        Kind::Line => {
+            let nl = if b.lines.len() == 1 && reg.crlf {
+                "\r\n"
+            } else {
+                b.line_ending()
+            };
+            if after {
+                b.edit(line.end..line.end, &format!("{nl}{}", reg.text));
+            } else {
+                b.edit(line.start..line.start, &format!("{}{nl}", reg.text));
+            }
+            b.goto(first(b, row + usize::from(after)), false);
+        }
+        Kind::Char => {
+            if !reg.text.is_empty() {
+                b.edit(at..at, &reg.text);
+                b.goto(b.previous(), false);
+            }
+        }
+        Kind::Block => visual::insert_block(b, at, &reg.text),
+    }
+}
+
+fn stroke(k: &Keystroke) -> String {
+    let key = k.key.as_str();
+    if k.modifiers.control {
+        return format!("ctrl-{key}");
+    }
+    if matches!(key, "enter" | "escape" | "backspace" | "tab") {
+        return key.into();
+    }
+    if key == "space" {
+        return " ".into();
+    }
+    if let Some(ch) = &k.key_char
+        && !ch.is_empty()
+        && (!k.modifiers.shift || ch != key)
+    {
+        return ch.clone();
+    }
+    if k.modifiers.shift {
+        return match key {
+            "4" => "$",
+            "5" => "%",
+            "6" => "^",
+            ";" => ":",
+            "[" => "{",
+            "]" => "}",
+            "`" => "~",
+            "," => "<",
+            "." => ">",
+            _ => return key.to_uppercase(),
+        }
+        .into();
+    }
+    key.into()
+}
+
 impl Viewer {
+    pub(super) fn vim_state(&self) -> Option<&State> {
+        self.tabs.active()?.editor.as_ref().map(|ed| &ed.vim)
+    }
     pub(super) fn vim_key(
         &mut self,
         k: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let m = k.modifiers;
-        let key = k.key.as_str();
-        if !self.vim_enabled() || m.control || m.platform || m.alt {
+        if !self.vim_enabled() || k.modifiers.platform || k.modifiers.alt {
             return false;
         }
-        if self.vim_insert {
-            if key != "escape" {
-                return false;
-            }
-            self.vim_insert = false;
-            if let Some(ed) = self.editor() {
-                let b = &mut ed.buffer;
-                let start = ed
-                    .live
-                    .as_ref()
-                    .filter(|l| l.cell.is_some())
-                    .map_or_else(|| b.line(b.row(b.head)).start, |l| l.range.start);
-                b.goto(b.previous().max(start), false);
+        let mut key = stroke(k);
+        let esc = matches!(key.as_str(), "escape" | "ctrl-[");
+        if !esc
+            && (!self.vim_normal()
+                || k.modifiers.control
+                    && !matches!(
+                        key.as_str(),
+                        "ctrl-v" | "ctrl-u" | "ctrl-d" | "ctrl-b" | "ctrl-f" | "ctrl-r"
+                    ))
+        {
+            return false;
+        }
+        if esc {
+            if let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut()) {
+                ed.vim.escape(&mut ed.buffer);
                 self.reveal_caret();
             }
             return true;
         }
-        let g = std::mem::take(&mut self.pending_g);
-        if matches!(
-            key,
-            "escape" | "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home" | "end"
-        ) {
-            return false;
-        }
-        if key == "g" && !m.shift && !g {
-            self.pending_g = true;
-            return true;
-        }
-        if !matches!(
-            key,
-            "h" | "j" | "k" | "l" | "0" | "$" | "4" | "w" | "b" | "g" | "i" | "a"
-        ) {
-            return true;
-        }
         self.begin_typing(cx);
-        let Some(ed) = self.editor() else { return true };
-        if ed.live.as_ref().is_some_and(|l| l.grid.is_some()) {
+        let Some(ed) = self
+            .tabs
+            .active_mut()
+            .and_then(|t| t.editor.as_mut())
+            .filter(|e| e.source || e.live.is_some())
+        else {
+            return true;
+        };
+        if let Some(cmd) = &mut ed.vim.command {
+            match key.as_str() {
+                "enter" => {
+                    let cmd = ed.vim.command.take().unwrap();
+                    match cmd.as_str() {
+                        "w" => self.save(false, cx),
+                        "q" => self.close_tab(self.tabs.active_index(), cx),
+                        _ => {
+                            if !ed.vim.ex(&mut ed.buffer, &cmd, &mut self.vim_register) {
+                                self.tabs.active_mut().unwrap().warning =
+                                    Some(format!("Unknown Vim command: {cmd}").into());
+                            }
+                        }
+                    }
+                    self.reveal_caret();
+                }
+                "backspace" => {
+                    if cmd.pop().is_none() {
+                        ed.vim.command = None;
+                    }
+                }
+                _ if key.chars().count() == 1 => cmd.push_str(&key),
+                _ => {}
+            }
             return true;
         }
-        let b = &mut ed.buffer;
-        let line = ed
-            .live
-            .as_ref()
-            .filter(|l| l.cell.is_some())
-            .map_or_else(|| b.line(b.row(b.head)), |l| l.range.clone());
-        let at = match (key, m.shift) {
-            ("h" | "j" | "k" | "l", false) => {
-                let arrow = match key {
-                    "h" => "left",
-                    "j" => "down",
-                    "k" => "up",
-                    _ => "right",
-                };
-                if key == "h" && b.head == line.start || key == "l" && b.next() >= line.end {
-                    return true;
-                }
-                self.editor_key(arrow, gpui::Modifiers::default(), window, cx);
+        if ed.vim.pending.is_empty()
+            && key.len() == 1
+            && let Ok(digit) = key.parse::<usize>()
+            && (digit != 0 || ed.vim.count != 0)
+        {
+            ed.vim.count = ed.vim.count.saturating_mul(10).saturating_add(digit);
+            return true;
+        }
+        if !ed.vim.pending.is_empty() {
+            let prefix = std::mem::take(&mut ed.vim.pending);
+            if key.chars().count() != 1 {
                 return true;
             }
-            ("g", false) => 0,
-            ("g", true) => b.line(b.row(b.text.len())).start,
-            ("0", false) => line.start,
-            ("$", _) | ("4", true) => b.text[line.clone()]
-                .grapheme_indices(true)
-                .next_back()
-                .map_or(line.start, |(i, _)| line.start + i),
-            ("w", false) => {
-                let next = b.text[b.head..]
-                    .unicode_word_indices()
-                    .find(|(i, _)| *i > 0)
-                    .map_or(b.text.len(), |(i, _)| b.head + i);
-                if ed.live.as_ref().is_some_and(|l| l.cell.is_some()) {
-                    next.min(line.end)
-                } else {
-                    next
+            key = prefix + &key;
+        }
+        if ed.vim.count > 0 && matches!(key.as_str(), "j" | "k" | "G" | "gg") {
+            let count = std::mem::take(&mut ed.vim.count);
+            let b = &mut ed.buffer;
+            let delta = count.min(b.lines.len()) as isize;
+            let at = match key.as_str() {
+                "j" => b.vertical(delta),
+                "k" => b.vertical(-delta),
+                _ => first(b, (count - 1).min(b.lines.len() - 1)),
+            };
+            b.goto(at.min(last(b, b.row(at))), false);
+            self.reveal_caret();
+            return true;
+        }
+        if key != "g" {
+            ed.vim.count = 0;
+        }
+        if ed.live.is_some() {
+            if matches!(key.as_str(), "j" | "k" | "h" | "l") {
+                let b = &ed.buffer;
+                let line = ed
+                    .live
+                    .as_ref()
+                    .filter(|l| l.cell.is_some())
+                    .map_or_else(|| b.line(b.row(b.head)), |l| l.range.clone());
+                if key == "h" && b.head <= line.start || key == "l" && b.next() >= line.end {
+                    return true;
                 }
+                let arrow = match key.as_str() {
+                    "j" => "down",
+                    "k" => "up",
+                    "h" => "left",
+                    _ => "right",
+                };
+                self.editor_key(arrow, Default::default(), window, cx);
+                return true;
             }
-            ("b", false) => {
-                if ed.live.as_ref().is_some_and(|l| l.cell.is_some()) {
-                    b.word_left().max(line.start)
-                } else {
-                    b.word_left()
-                }
+            if matches!(key.as_str(), "v" | "V" | "ctrl-v" | "gv" | ".")
+                || ed.live.as_ref().is_some_and(|l| {
+                    l.grid.is_some() || l.cell.is_some() && !matches!(key.as_str(), "i" | "a")
+                })
+            {
+                self.toggle(cx);
             }
-            ("i", true) => {
-                line.start + b.text[line.clone()].len() - b.text[line.clone()].trim_start().len()
-            }
-            ("i", false) => b.head,
-            ("a", true) => line.end,
-            ("a", false) => b.next().min(line.end),
-            _ => return true,
-        };
-        b.goto(at, false);
-        self.vim_insert = matches!(key, "i" | "a");
+        }
+        let page = ((f32::from(window.viewport_size().height) / 24.) as isize - 2).max(2);
+        let ed = self.tabs.active_mut().unwrap().editor.as_mut().unwrap();
+        let yank = matches!(key.as_str(), "yy" | "Y" | "yw" | "y$")
+            || key == "y" && ed.vim.visual.is_some();
+        ed.vim
+            .run(&mut ed.buffer, &key, page, &mut self.vim_register);
+        if yank {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.vim_register.text.clone()));
+        }
         self.reveal_caret();
         true
+    }
+}
+
+pub(super) fn number(row: usize, caret: usize) -> usize {
+    if row == caret {
+        row + 1
+    } else {
+        row.abs_diff(caret)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit(text: &str, keys: &str) -> (String, usize) {
+        let mut b = Buffer::new(text.into());
+        let mut state = State::default();
+        let mut reg = Register::default();
+        for key in keys.split_whitespace() {
+            if key == "esc" {
+                state.escape(&mut b);
+            } else if state.insert.is_some() {
+                let range = overwrite(&b, key, state.replace);
+                b.edit(range, key);
+            } else if let Some(cmd) = key.strip_prefix(':') {
+                assert!(state.ex(&mut b, cmd, &mut reg));
+            } else {
+                state.run(&mut b, key, 4, &mut reg);
+            }
+        }
+        (b.text, b.head)
+    }
+
+    #[test]
+    fn changes_repeat_and_preserve_line_endings() {
+        for (text, keys, want) in [
+            ("one two", "cw hi esc w .", "hi hi"),
+            ("one two", "cw h i esc u", "one two"),
+            ("abc", "R x y esc u ctrl-r", "xyc"),
+            ("a\r\nb", "yy p", "a\r\na\r\nb"),
+            ("a\r\nb", "G dd P", "b\r\na"),
+            ("a\r\nb", "o hi esc", "a\r\nhi\r\nb"),
+            ("a\n  b", "J", "a b"),
+            ("a🇨🇴b", "l ré ~", "aÉb"),
+            ("a🇨🇴b", "l x .", "a"),
+            ("abc", "l Y 0 P", "bcabc"),
+            ("abc", "l D", "a"),
+            ("abc", "l C hi esc", "ahi"),
+            ("abc\nx", "cc y esc", "y\nx"),
+            ("one two", "yw P", "one one two"),
+            ("ab\ncd", "R xyz esc", "xyz\ncd"),
+            ("ab", "i x esc l .", "xxab"),
+        ] {
+            assert_eq!(edit(text, keys).0, want, "{keys}");
+        }
+    }
+
+    #[test]
+    fn visual_ranges_and_commands() {
+        for (text, keys, want) in [
+            ("héllo", "l v l y $ p", "hélloél"),
+            ("abc", "$ v h d", "a"),
+            ("abcdef", "v l d .", "ef"),
+            ("abc\ndef", "V j > gv <", "abc\ndef"),
+            ("abc\ndef", "ctrl-v j c Q esc", "Qbc\nQef"),
+            ("abc\ndef", "ctrl-v j y P", "aabc\nddef"),
+            ("z\na\nb", "V j :sort", "a\nz\nb"),
+            ("foo\nfoo", "V j :s/o/x/g", "fxx\nfxx"),
+            ("abc\ndef", "V d", "def"),
+            ("ÁBC", "v $ u", "ábc"),
+            ("a\nb", "G V c q esc", "a\nq"),
+        ] {
+            assert_eq!(edit(text, keys).0, want, "{keys}");
+        }
+        assert_eq!(edit("a\n  b\nc", ":2").1, 4);
+        assert_eq!([number(1, 3), number(3, 3), number(4, 3)], [2, 4, 1]);
     }
 }

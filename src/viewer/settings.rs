@@ -273,7 +273,10 @@ impl Preferences {
             })
             .collect::<Vec<_>>();
         cx.clear_key_bindings();
-        cx.bind_keys(keys);
+        cx.bind_keys(
+            keys.into_iter()
+                .filter(|b| !self.vim || b.keystrokes()[0].unparse() != "ctrl-r"),
+        );
         cx.set_global(self);
         #[cfg(target_os = "macos")]
         crate::platform::mac::install_menus(cx);
@@ -331,7 +334,9 @@ impl Viewer {
 
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
-        self.pending_g = false;
+        if let Some(ed) = self.editor() {
+            ed.vim.pending.clear();
+        }
         self.panel = Some(Panel {
             draft: self.prefs.clone(),
             commands: bindings()
@@ -382,7 +387,11 @@ impl Viewer {
             p.error = Some(format!("Could not save settings. {e}"));
         } else {
             if self.prefs.vim != p.draft.vim {
-                self.vim_insert = false;
+                for tab in self.tabs.iter_mut() {
+                    if let Some(ed) = tab.editor.as_mut() {
+                        ed.vim = Default::default();
+                    }
+                }
             }
             self.prefs = self.panel.take().unwrap().draft;
             self.prefs.clone().install(cx);
@@ -391,7 +400,7 @@ impl Viewer {
     }
 
     pub(super) fn vim_normal(&self) -> bool {
-        self.prefs.vim && !self.vim_insert
+        self.prefs.vim && self.vim_state().is_none_or(vim::State::normal)
     }
     pub(super) fn vim_enabled(&self) -> bool {
         self.prefs.vim
@@ -443,57 +452,55 @@ impl Viewer {
             );
         }
         let vim = p.draft.vim;
-        let mut body = div()
-            .id("preferences-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_5()
-            .py_2()
-            .child(row().py_2().child("Theme").child(themes))
-            .child(row().py_2().child("Vim motions").child(
-                button("vim", if vim { "On" } else { "Off" }, vim).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let p = this.panel.as_mut().unwrap();
-                        p.draft.vim = !p.draft.vim;
-                        cx.notify();
-                    },
-                )),
-            ))
-            .when(vim, |d| {
-                d.child(
+        let mut body =
+            div()
+                .id("preferences-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_5()
+                .py_2()
+                .child(row().py_2().child("Theme").child(themes))
+                .child(row().py_2().child("Vim mode").child(
+                    button("vim", if vim { "On" } else { "Off" }, vim).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            let p = this.panel.as_mut().unwrap();
+                            p.draft.vim = !p.draft.vim;
+                            cx.notify();
+                        },
+                    )),
+                ))
+                .when(vim, |d| {
+                    d.child(div().text_sm().text_color(t.muted).child(
+                        "i Insert · R Replace · v / V / Ctrl+V Visual · : Command · Esc Normal",
+                    ))
+                })
+                .child(
+                    row()
+                        .mt_3()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(t.border)
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Keybinds"))
+                        .child(
+                            button("reset-keys", "Reset all", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let p = this.panel.as_mut().unwrap();
+                                    p.draft.keys.clear();
+                                    p.recording = None;
+                                    p.error = None;
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+                .child(
                     div()
                         .text_sm()
                         .text_color(t.muted)
-                        .child("Move with h j k l. Press i to type and Esc to return to Normal."),
-                )
-            })
-            .child(
-                row()
-                    .mt_3()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(t.border)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Keybinds"))
-                    .child(
-                        button("reset-keys", "Reset all", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let p = this.panel.as_mut().unwrap();
-                                p.draft.keys.clear();
-                                p.recording = None;
-                                p.error = None;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(t.muted)
-                    .mb_2()
-                    .child("Click a shortcut, then press its replacement. Esc cancels."),
-            );
+                        .mb_2()
+                        .child("Click a shortcut, then press its replacement. Esc cancels."),
+                );
         let mut labels = Vec::new();
         for (label, _) in &p.commands {
             if !labels.contains(label) {

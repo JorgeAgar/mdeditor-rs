@@ -188,6 +188,37 @@ impl Buffer {
         self.apply(range, insert, self.serial);
     }
 
+    pub fn history_mark(&self) -> u64 {
+        self.serial
+    }
+
+    // A Vim insertion arrives as separate IME commits. Join adjacent edits
+    // without copying the document or crossing a save or cursor jump.
+    pub fn join_typing(&mut self, mark: u64) {
+        let start = self
+            .undo
+            .iter()
+            .rposition(|c| c.after <= mark || c.after == self.saved_revision)
+            .map_or(0, |i| i + 1);
+        if start + 1 >= self.undo.len() {
+            return;
+        }
+        let changes = self.undo.split_off(start);
+        for change in changes {
+            if let Some(prev) = self.undo.back_mut()
+                && prev.after > mark
+                && prev.after != self.saved_revision
+                && prev.start + prev.new.len() == change.start
+            {
+                prev.old.push_str(&change.old);
+                prev.new.push_str(&change.new);
+                prev.after = change.after;
+            } else {
+                self.undo.push_back(change);
+            }
+        }
+    }
+
     pub fn history(&mut self, redo: bool) {
         if redo {
             if let Some(c) = self.redo.pop() {

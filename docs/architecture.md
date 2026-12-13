@@ -9,7 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -103,7 +103,9 @@ flowchart TD
     main --> settings
     viewer --> settings["viewer/settings.rs<br/>Preferences and modal"]
     settings --> theme
-    viewer --> vim["viewer/vim.rs<br/>Normal and Insert"]
+    viewer --> vim["viewer/vim.rs<br/>Normal, Insert, Replace, Visual, Command"]
+    vim --> motion["vim/motion.rs<br/>graphemes and destinations"]
+    vim --> visual["vim/visual.rs<br/>selection ranges and commands"]
     viewer --> theme
     rows --> markdown
     rows --> highlight
@@ -298,9 +300,15 @@ previews a draft palette and isolates key recording with a GPUI key context.
 Save replaces the JSON file atomically before applying the draft. Keybind
 overrides map each default stroke to a replacement, so aliases remain independent.
 
-The optional Vim handler runs before editor keys. Normal mode suppresses text
-input and routes movement through the existing lazy editor and live caret
-logic. Insert mode resumes regular editing until Escape.
+The optional Vim handler runs before editor keys. Each lazy Editor owns its
+mode, pending keys, repeat command and visual endpoints. The Viewer shares a
+yank register across tabs. Insert accepts normal text input and Replace
+overwrites graphemes up to the line boundary. On Escape, the buffer combines
+adjacent typing edits for undo, preserving save boundaries. Other modes
+consume text keys. Visual operations use source ranges, including a separate
+range per selected row for blocks. Command mode handles a small set of Ex
+commands. Source paints numbers only for visible lines, outside the scrolling
+text mask. Preview uses the row-to-source mapping once a buffer exists.
 
 ## Threads
 

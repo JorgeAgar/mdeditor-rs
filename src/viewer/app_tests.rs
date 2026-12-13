@@ -5222,7 +5222,12 @@ fn settings_vim_motion_and_insert_in_both_views() {
     cx.simulate_keystrokes("0 l l i");
     cx.simulate_input("!");
     cx.simulate_keystrokes("escape");
-    cx.simulate_input("xyz");
+    // x is a command now. Send an actual IME commit without a keydown.
+    cx.update(|window, cx| {
+        v.update(cx, |v, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(v, None, "xyz", window, cx)
+        })
+    });
     assert_eq!(head(cx), 2);
     cx.simulate_keystrokes("a");
     cx.simulate_input("?");
@@ -5255,4 +5260,37 @@ fn settings_modal_guards_the_active_draft_and_failed_saves_stay_open() {
         with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
         "draft!"
     );
+}
+
+#[test]
+fn vim_operators_visual_and_command_input() {
+    let dir = TempDir::new("vim-edit");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "one two\nabc\nxyz").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    v.update(cx, |v, _| {
+        v.prefs = Preferences::read(Some(dir.join("prefs.json")))
+    });
+    settings_click(cx, "settings-button");
+    settings_click(cx, "vim");
+    settings_click(cx, "save-settings");
+    cx.simulate_keystrokes("ctrl-e d w");
+    let text = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    assert_eq!(text(cx), "two\nabc\nxyz");
+    cx.simulate_keystrokes("u ctrl-r");
+    assert_eq!(text(cx), "two\nabc\nxyz");
+    cx.simulate_keystrokes("shift-; 2 enter ctrl-v j l shift-u");
+    assert_eq!(text(cx), "two\nABc\nXYz");
+    cx.simulate_keystrokes("g v x");
+    assert_eq!(text(cx), "two\nc\nz");
+    cx.simulate_keystrokes("g g shift-r");
+    cx.simulate_input("é!");
+    cx.simulate_keystrokes("ctrl-[ shift-o");
+    cx.simulate_input("new");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(text(cx), "new\né!o\nc\nz");
+    cx.simulate_keystrokes("0 2 j r t 2 k x");
+    assert_eq!(text(cx), "ew\né!o\nt\nz");
 }

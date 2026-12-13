@@ -125,11 +125,24 @@ launches. **Cancel** restores the previous theme. Click a keybind and press
 a new shortcut to reassign it. Esc cancels recording and **Reset all** restores
 the default keybinds. Editing and selection shortcuts stay fixed.
 
-**Vim motions** starts in Normal mode in both Preview and Source. Use
-`h j k l` to move, `w b` for words, `0 $` for line boundaries and `gg G`
-for the first and last lines. Press `i` or `a` to insert or append, `I` or
-`A` to start at the first nonblank character or line end, and Esc to return
-to Normal. The tab bar shows the mode. This is a navigation subset of Vim.
+### Vim mode
+
+Turn on **Vim mode** in Settings. Each tab starts in Normal and shows its
+mode in the tab bar. Press Esc or Ctrl+[ to return to Normal. Source shows
+the current line number and relative distances to other lines. In Preview,
+once editing starts, each rendered row shows its source line or the active
+caret line. Visual selections open Source so hidden Markdown is visible.
+
+These shortcuts follow the [Neovim cheatsheet](https://neovimcheatsheet.com/).
+
+| Mode or task | Keys |
+| --- | --- |
+| Insert and Replace | `i I a A` insert before, at first nonblank, after or at line end. `o O` open below or above. `R` overwrites text. |
+| Navigation | `h j k l`, `w b e` for words, `W B E` for whitespace-delimited words, `0 ^ $` for line boundaries, `gg G` for file boundaries, `:N` for line N, `%` for matching brackets, `{ }` for paragraphs. Use counts with `j k gg G`. |
+| Pages | Ctrl+D/U moves half a page down/up. Ctrl+F/B moves a full page. |
+| Editing | `x dd dw d$ D` delete. `yy Y yw` yank. `p P` paste after or before. `cc C cw` change. `r` replaces one character, `~` swaps case, `J` joins lines and `.` repeats a change. `u` undoes and Ctrl+R redoes. F5 reloads. |
+| Visual | `v`, `V` or Ctrl+V select by character, line or block. Move to extend. `d x y c` delete, yank or change. `> <` shift indentation. `u U` change case. `gv` restores the last selection. |
+| Command | Press `:`, type a command and press Enter. Supports line numbers, `:w`, `:q`, `:sort` and literal `:s/old/new/g` (omit `g` for the first match per line). Visual `:` supplies the range and also accepts `d y > <`. |
 
 ## Preview
 

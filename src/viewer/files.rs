@@ -179,11 +179,10 @@ impl Viewer {
                         .px_2()
                         .text_xs()
                         .text_color(theme.link)
-                        .child(if self.vim_normal() {
-                            "NORMAL"
-                        } else {
-                            "INSERT"
-                        }),
+                        .child(
+                            self.vim_state()
+                                .map_or_else(|| "NORMAL".into(), vim::State::label),
+                        ),
                 )
             })
             .when(

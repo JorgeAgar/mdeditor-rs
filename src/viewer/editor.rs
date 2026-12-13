@@ -12,6 +12,7 @@ const PAD: f32 = 16.;
 
 pub(super) struct Editor {
     pub buffer: Buffer,
+    pub vim: vim::State,
     pub source: bool,
     pub live: Option<live::Live>,
     pub(super) last_preview: Option<ListOffset>,
@@ -27,6 +28,7 @@ impl Editor {
     pub fn new(text: String) -> Self {
         Self {
             buffer: Buffer::new(text),
+            vim: Default::default(),
             source: true,
             live: None,
             last_preview: None,
@@ -124,12 +126,25 @@ impl Editor {
         self.buffer.text.is_char_boundary(at).then_some(at)
     }
 
-    fn paint(&mut self, bounds: Bounds<Pixels>, theme: Theme, window: &mut Window, cx: &mut App) {
+    fn paint(
+        &mut self,
+        vim: bool,
+        bounds: Bounds<Pixels>,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let b = &self.buffer;
         let height = px(HEIGHT);
         let caret = b.row(b.head);
         let room = (bounds.size.height - px(PAD * 2.)).max(height);
-        let width = (bounds.size.width - px(PAD * 2.)).max(px(10.));
+        let gutter = if vim {
+            px(16. + 9. * (b.lines.len().ilog10() + 1).max(3) as f32)
+        } else {
+            px(0.)
+        };
+        let left = bounds.left() + px(PAD) + gutter;
+        let width = (bounds.size.width - px(PAD * 2.) - gutter).max(px(10.));
         if self.reveal {
             let y = height * caret as f32;
             self.scroll.y = self.scroll.y.min(y).max(y + height - room);
@@ -160,7 +175,7 @@ impl Editor {
             let line = window.text_system().shape_line(
                 text.replace('\t', " ").into(),
                 px(16.),
-                &[run],
+                std::slice::from_ref(&run),
                 None,
             );
             if self.reveal && row == caret {
@@ -168,8 +183,25 @@ impl Editor {
                 self.scroll.x = self.scroll.x.min(x).max(x - width).max(px(0.));
             }
             let y = bounds.top() + px(PAD) + height * row as f32 - self.scroll.y;
-            self.visible
-                .push((range.start, point(bounds.left() + px(PAD), y), line));
+            if vim {
+                let number = vim::number(row, caret).to_string();
+                let number = window.text_system().shape_line(
+                    number.clone().into(),
+                    px(14.),
+                    &[TextRun {
+                        len: number.len(),
+                        color: if row == caret {
+                            theme.accent
+                        } else {
+                            theme.muted
+                        },
+                        ..run
+                    }],
+                    None,
+                );
+                let _ = number.paint(point(left - px(16.) - number.width, y), height, window, cx);
+            }
+            self.visible.push((range.start, point(left, y), line));
         }
         let max_width = self
             .visible
@@ -179,33 +211,41 @@ impl Editor {
             .unwrap_or_default();
         self.scroll.x = self.scroll.x.min((max_width - width).max(px(0.)));
         self.reveal = false;
-        let sel = b.selection();
-        for (start, origin, line) in &mut self.visible {
-            origin.x -= self.scroll.x;
-            let end = *start + line.text.len();
-            let x = |at: usize| origin.x + line.x_for_index(at.clamp(*start, end) - *start);
-            if sel.start <= end && sel.end > *start && !sel.is_empty() {
-                let right = if sel.end > end {
-                    x(end) + px(8.)
-                } else {
-                    x(sel.end)
-                };
-                window.paint_quad(fill(
-                    Bounds::from_corners(
-                        point(x(sel.start), origin.y),
-                        point(right, origin.y + height),
-                    ),
-                    theme.selection,
-                ));
+        let mask = vim.then(|| gpui::ContentMask {
+            bounds: Bounds::new(
+                point(left, bounds.top()),
+                size(width + px(PAD), bounds.size.height),
+            ),
+        });
+        window.with_content_mask(mask, |window| {
+            for (index, (start, origin, line)) in self.visible.iter_mut().enumerate() {
+                let sel = self.vim.selection(b, first + index);
+                origin.x -= self.scroll.x;
+                let end = *start + line.text.len();
+                let x = |at: usize| origin.x + line.x_for_index(at.clamp(*start, end) - *start);
+                if sel.start <= end && sel.end > *start && !sel.is_empty() {
+                    let right = if sel.end > end {
+                        x(end) + px(8.)
+                    } else {
+                        x(sel.end)
+                    };
+                    window.paint_quad(fill(
+                        Bounds::from_corners(
+                            point(x(sel.start), origin.y),
+                            point(right, origin.y + height),
+                        ),
+                        theme.selection,
+                    ));
+                }
+                if (*start..=end).contains(&b.head) && sel.is_empty() {
+                    window.paint_quad(fill(
+                        Bounds::new(point(x(b.head), origin.y), size(px(2.), height)),
+                        theme.accent,
+                    ));
+                }
+                let _ = line.paint(*origin, height, window, cx);
             }
-            if (*start..=end).contains(&b.head) && sel.is_empty() {
-                window.paint_quad(fill(
-                    Bounds::new(point(x(b.head), origin.y), size(px(2.), height)),
-                    theme.accent,
-                ));
-            }
-            let _ = line.paint(*origin, height, window, cx);
-        }
+        });
     }
 }
 
@@ -230,6 +270,7 @@ impl Viewer {
 
     pub(super) fn source_view(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        let vim = self.vim_enabled();
         div()
             .size_full()
             .overflow_hidden()
@@ -266,7 +307,7 @@ impl Viewer {
                         );
                         view.update(cx, |this, cx| {
                             if let Some(ed) = this.editor() {
-                                ed.paint(bounds, theme, window, cx)
+                                ed.paint(vim, bounds, theme, window, cx)
                             }
                         });
                     },
@@ -527,6 +568,8 @@ impl EntityInputHandler for Viewer {
                 && text.contains(['|', '\r', '\n'])
             {
                 b.edit(range, &table::encode(text));
+            } else if direct && ed.vim.replacing() {
+                b.edit(vim::overwrite(b, text, true), text);
             } else if direct
                 && b.virtual_line.is_none()
                 && !ed.live.as_ref().is_some_and(|l| l.code.is_some())
