@@ -201,10 +201,19 @@ quote child are drawn as part of their parent's row.
 
 ## Runtime state
 
+The tab strip scrolls horizontally within the space left by the fixed
+Source/Preview icon. These controls are siblings in the toolbar. Long
+titles truncate so the close control stays reachable. The viewer reveals
+the active tab on activation, resize or a change to its dirty indicator.
+It rechecks the measured bounds after the first layout or a narrower
+resize. Other redraws leave manual scrolling alone.
+
 ```mermaid
 classDiagram
     class Viewer {
         tabs: Tabs~Tab~
+        tab_scroll: ScrollHandle
+        revealed_tab: last active tab ID, width and dirty state
         focus: FocusHandle
         fonts: Fonts
         window_title: SharedString

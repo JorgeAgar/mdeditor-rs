@@ -651,6 +651,8 @@ pub fn default_open_directory() -> Option<PathBuf> {
 
 pub struct Viewer {
     tabs: Tabs<Tab>,
+    tab_scroll: gpui::ScrollHandle,
+    revealed_tab: Option<(u64, Pixels, bool)>,
     focus: FocusHandle,
     fonts: Fonts,
     window_title: SharedString,
@@ -701,6 +703,8 @@ impl Viewer {
 
         let mut this = Self {
             tabs: Tabs::default(),
+            tab_scroll: Default::default(),
+            revealed_tab: None,
             focus,
             fonts,
             window_title: SharedString::default(),
@@ -1331,20 +1335,22 @@ impl Viewer {
     fn render_tab_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("tab-bar")
-            .flex_none()
-            .h(px(TAB_BAR_HEIGHT))
-            .w_full()
+            .debug_selector(|| "tab-strip".into())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .track_scroll(&self.tab_scroll)
             .flex()
             .flex_row()
             .overflow_x_scroll()
-            .bg(theme.bar_bg)
-            .border_b_1()
-            .border_color(theme.border)
             .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
                 let active = ix == self.tabs.active_index();
                 div()
                     .id(("tab", ix))
+                    .debug_selector(move || format!("tab-{ix}"))
                     .group("tab")
+                    .max_w_full()
+                    .min_w_0()
                     .flex_none()
                     .h_full()
                     .pl_3()
@@ -1363,10 +1369,12 @@ impl Viewer {
                     .when(tab.dirty(), |d| {
                         d.child(div().text_color(theme.link).child("●"))
                     })
-                    .child(tab.title.clone())
+                    .child(div().min_w_0().truncate().child(tab.title.clone()))
                     .child(
                         div()
                             .id(("close", ix))
+                            .debug_selector(move || format!("tab-close-{ix}"))
+                            .flex_none()
                             .size(px(18.))
                             .flex()
                             .items_center()
@@ -1407,9 +1415,9 @@ impl Viewer {
                     .child("mdeditor"),
             )
             .child(if cfg!(target_os = "macos") {
-                "Click New, drop a Markdown file here, or press Cmd+O"
+                "Drop a Markdown file here, press Cmd+O to open, or Cmd+N to create"
             } else {
-                "Click New, drop a Markdown file here, or press Ctrl+O"
+                "Drop a Markdown file here, press Ctrl+O to open, or Ctrl+N to create"
             })
     }
 }
@@ -1442,6 +1450,33 @@ impl Render for Viewer {
 
         // The document's size: the window minus the tab bar.
         let win_size = window.viewport_size();
+        // Reveal on activation and geometry changes only. Ordinary redraws
+        // must not undo a horizontal scroll to a different tab.
+        let target = self
+            .tabs
+            .active()
+            .map(|tab| (tab.id, win_size.width, tab.dirty()));
+        if self.revealed_tab != target {
+            let narrower = self
+                .revealed_tab
+                .is_none_or(|(_, width, _)| width > win_size.width);
+            self.revealed_tab = target;
+            let ix = self.tabs.active_index();
+            self.tab_scroll.scroll_to_item(ix);
+            // GPUI resolves scroll_to_item using the previous frame's viewport.
+            // Check again after layout on the first frame or a narrower resize.
+            if ix > 0 && narrower {
+                let scroll = self.tab_scroll.clone();
+                window.defer(cx, move |window, _| {
+                    if let Some(tab) = scroll.bounds_for_item(ix)
+                        && tab.right() + scroll.offset().x > scroll.bounds().right()
+                    {
+                        scroll.scroll_to_item(ix);
+                        window.refresh();
+                    }
+                });
+            }
+        }
         let notice = self
             .tabs
             .active()

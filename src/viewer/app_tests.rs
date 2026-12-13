@@ -5020,3 +5020,53 @@ fn dash_rule_appears_during_typing_and_survives_enter_and_undo() {
         assert_eq!(t.editor.as_ref().unwrap().buffer.text, "Above\n---\nBelow");
     });
 }
+
+#[test]
+fn tab_strip_reserves_a_fixed_mode_switch_and_reveals_the_active_tab() {
+    let (v, cx) = open_docs(&["first.md", "second.md", "third.md", "fourth.md", "last.md"]);
+    cx.dispatch_action(NewFile);
+    let handle = cx.window_handle();
+    cx.simulate_window_resize(handle, size(px(260.), px(400.)));
+    cx.run_until_parked();
+    let icon = cx.debug_bounds("mode-switch").expect("mode switch visible");
+    let strip = cx.debug_bounds("tab-strip").unwrap();
+    assert!(strip.right() <= icon.left() && icon.right() <= px(260.));
+    assert!(strip.size.width >= px(215.));
+    let visible = |cx: &mut VisualTestContext, selector: &'static str| {
+        let tab = cx.debug_bounds(selector).unwrap();
+        assert!(
+            tab.left() >= strip.left() && tab.right() <= strip.right(),
+            "{tab:?} outside {strip:?}"
+        );
+        tab
+    };
+    visible(cx, "tab-5");
+    cx.simulate_click(icon.center(), Default::default());
+    assert!(with_tab(&v, cx, |t| t.editing()));
+    cx.simulate_click(icon.center(), Default::default());
+    assert!(!with_tab(&v, cx, |t| t.editing()));
+    cx.dispatch_action(NextTab);
+    visible(cx, "tab-0");
+    cx.simulate_event(ScrollWheelEvent {
+        position: strip.center(),
+        delta: ScrollDelta::Pixels(point(px(-2000.), px(0.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("mode-switch"), Some(icon));
+    let last = visible(cx, "tab-5");
+    cx.simulate_click(last.center(), Default::default());
+    assert_eq!(active(&v, cx).as_deref(), Some("Untitled.md"));
+}
+
+#[test]
+fn tab_strip_keeps_long_tab_close_button_in_bounds() {
+    let (v, cx) = open_docs(&["short.md", &format!("{}.md", "long".repeat(40))]);
+    let handle = cx.window_handle();
+    cx.simulate_window_resize(handle, size(px(220.), px(400.)));
+    cx.run_until_parked();
+    let close = cx.debug_bounds("tab-close-1").unwrap();
+    assert!(close.right() <= cx.debug_bounds("mode-switch").unwrap().left());
+    cx.simulate_click(close.center(), Default::default());
+    assert_eq!(active(&v, cx).as_deref(), Some("short.md"));
+}

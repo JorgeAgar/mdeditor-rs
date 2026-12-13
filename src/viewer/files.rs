@@ -1,4 +1,5 @@
 use super::*;
+use gpui::AppContext;
 
 impl Tab {
     pub(super) fn ensure_editor(&mut self) -> bool {
@@ -155,47 +156,34 @@ impl Viewer {
     }
 
     pub(super) fn toolbar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.tabs.active();
-        let button = |label: &'static str| {
-            div()
-                .id(label)
-                .flex_none()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .text_sm()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.hover))
-                .child(label)
-        };
         div()
             .flex()
-            .items_center()
+            .flex_none()
+            .w_full()
             .h(px(TAB_BAR_HEIGHT))
             .bg(theme.bar_bg)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_tab_bar(&theme, cx)),
-            )
-            .child(button("New").on_click(cx.listener(|this, _, _, cx| this.new_file(cx))))
-            .child(
-                button("Open").on_click(|_, window, cx| window.dispatch_action(Box::new(Open), cx)),
-            )
-            .when_some(active, |d, tab| {
-                d.child(
-                    button(if tab.editing() { "Preview" } else { "Source" })
-                        .text_color(theme.link)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(self.render_tab_bar(&theme, cx))
+            .when_some(self.tabs.active(), |bar, tab| {
+                let source = tab.editing();
+                bar.child(
+                    div()
+                        .id("mode-switch")
+                        .debug_selector(|| "mode-switch".into())
+                        .flex_none()
+                        .w(px(38.))
+                        .h_full()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.hover))
+                        .tooltip(move |_, cx| cx.new(|_| ModeHint(source)).into())
+                        .child(mode_icon(source, theme))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
-                )
-                .child(
-                    button("Save")
-                        .when(!tab.dirty(), |d| d.text_color(theme.muted))
-                        .on_click(cx.listener(|this, _, _, cx| this.save(false, cx))),
-                )
-                .child(
-                    button("Save As").on_click(cx.listener(|this, _, _, cx| this.save(true, cx))),
                 )
             })
     }
@@ -243,4 +231,71 @@ impl Viewer {
                     })),
             )
     }
+}
+
+struct ModeHint(bool);
+
+impl Render for ModeHint {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::for_appearance(window.appearance());
+        let target = if self.0 {
+            "Show Preview"
+        } else {
+            "Show Source"
+        };
+        let key = if cfg!(target_os = "macos") {
+            "⌘E"
+        } else {
+            "Ctrl+E"
+        };
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.bar_bg)
+            .text_color(theme.fg)
+            .text_sm()
+            .child(format!("{target}  {key}"))
+    }
+}
+
+// Draw the destination mode at native resolution without loading an icon font.
+fn mode_icon(source: bool, theme: Theme) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let p = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+            let mut path = gpui::PathBuilder::stroke(px(1.5));
+            if source {
+                // Preview window and magnifier.
+                path.move_to(p(7., 14.));
+                path.line_to(p(1.5, 14.));
+                path.line_to(p(1.5, 2.5));
+                path.line_to(p(16.5, 2.5));
+                path.line_to(p(16.5, 8.));
+                path.move_to(p(1.5, 5.5));
+                path.line_to(p(16.5, 5.5));
+                path.move_to(p(15., 11.5));
+                path.cubic_bezier_to(p(8.5, 11.5), p(15., 7.2), p(8.5, 7.2));
+                path.cubic_bezier_to(p(15., 11.5), p(8.5, 15.8), p(15., 15.8));
+                path.move_to(p(14., 13.8));
+                path.line_to(p(17., 16.8));
+            } else {
+                path.move_to(p(5.5, 4.5));
+                path.line_to(p(1., 9.));
+                path.line_to(p(5.5, 13.5));
+                path.move_to(p(11., 2.));
+                path.line_to(p(7., 16.));
+                path.move_to(p(12.5, 4.5));
+                path.line_to(p(17., 9.));
+                path.line_to(p(12.5, 13.5));
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, theme.fg);
+            }
+        },
+    )
+    .size(px(18.))
 }

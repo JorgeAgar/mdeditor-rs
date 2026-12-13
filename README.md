@@ -10,9 +10,10 @@ spans stay formatted. Single line breaks stay visible as you move around.
 Click another block or press **Esc** to render the previous one. You can
 also start typing immediately at the top of a newly opened file.
 
-Use **Source** or **Ctrl+E** to edit the whole Markdown document, then
-**Preview** or **Ctrl+E** to switch back. Both views share the same undo
-history. Use **Save** to write your changes.
+Use the icon at the right end of the tab bar or **Ctrl+E** (**Cmd+E** on
+macOS) to switch views. The `</>` icon opens Source and the magnifying
+glass opens Preview. Tabs scroll independently of the icon. Both views
+share the same undo history. Use **Ctrl+S** (**Cmd+S** on macOS) to save.
 
 Use **Ctrl+B**, **Ctrl+I** and **Ctrl+K** for bold, italic and links.
 Typing an opening bracket or Markdown delimiter can insert its closing
