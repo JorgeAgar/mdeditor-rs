@@ -343,7 +343,7 @@ impl Tab {
                 },
             ))),
             (true, "b" | "i") => self.edit_grid(grid, if key == "b" { "**" } else { "*" }),
-            (false, "backspace" | "delete") => self.edit_grid(grid, ""),
+            (_, "backspace" | "delete") => self.edit_grid(grid, ""),
             (false, "escape") => self.set_grid(None),
             (true, "z" | "y" | "k")
             | (

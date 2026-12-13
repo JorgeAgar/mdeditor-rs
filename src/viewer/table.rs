@@ -119,6 +119,14 @@ impl Cell {
                 let at = b.word_right().min(range.end);
                 b.goto(at, shift);
             }
+            (true, "backspace" | "delete") if selection.is_empty() => {
+                let range = if key == "backspace" {
+                    b.word_left().max(range.start)..b.head
+                } else {
+                    b.head..b.word_right().min(range.end)
+                };
+                b.edit(range, "");
+            }
             (false, "home") => go(range.start),
             (false, "end") => go(range.end),
             (false, "enter") if shift => b.edit(selection, "<br>"),

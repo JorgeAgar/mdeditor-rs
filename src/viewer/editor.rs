@@ -375,7 +375,11 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if (m.control || m.platform) && matches!(key, "x" | "v" | "z" | "y" | "b" | "i" | "k" | "a")
+        if (m.control || m.platform)
+            && matches!(
+                key,
+                "x" | "v" | "z" | "y" | "b" | "i" | "k" | "a" | "backspace" | "delete"
+            )
             || !(m.control || m.platform || m.alt)
                 && matches!(
                     key,
@@ -450,6 +454,7 @@ impl Viewer {
                 "right" => b.goto(b.word_right(), m.shift),
                 "home" => b.goto(0, m.shift),
                 "end" => b.goto(b.text.len(), m.shift),
+                "backspace" | "delete" => delete_key(b, ed.live.as_ref(), key, true),
                 _ => return,
             }
         } else {
@@ -497,41 +502,61 @@ impl Viewer {
                         b.edit(sel, "    ");
                     }
                 }
-                "backspace" | "delete" => {
-                    let sel_empty = sel.is_empty();
-                    let range = if !sel_empty {
-                        sel
-                    } else if key == "backspace" && code.is_none() && b.paired_backspace() {
-                        b.head - 1..b.head + 1
-                    } else if key == "backspace" {
-                        b.previous()..b.head
-                    } else {
-                        b.head..b.next()
-                    };
-                    let protected = sel_empty
-                        && ed.live.as_ref().is_some_and(|l| {
-                            l.code.as_ref().is_some_and(|c| {
-                                (c.first && range.start < l.range.start)
-                                    || (c.last && range.end > l.range.end)
-                            })
-                        });
-                    if sel_empty
-                        && matches!(
-                            b.virtual_line,
-                            Some(super::buffer::VirtualLine::AfterFence(_))
-                        )
-                    {
-                        b.goto(b.previous(), false);
-                    } else if !protected {
-                        b.edit(range, "");
-                    }
-                }
+                "backspace" | "delete" => delete_key(b, ed.live.as_ref(), key, false),
                 _ => return,
             }
         }
         self.reveal_caret();
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+fn delete_key(b: &mut Buffer, live: Option<&super::live::Live>, key: &str, word: bool) {
+    let sel = b.selection();
+    let sel_empty = sel.is_empty();
+    let code = live.and_then(|l| l.code.as_ref());
+    let range = if !sel_empty {
+        sel
+    } else if word {
+        let line = b.line(b.row(b.head));
+        if key == "backspace" {
+            let start = if b.head == line.start {
+                b.previous()
+            } else {
+                b.word_left().max(line.start)
+            };
+            start..b.head
+        } else {
+            let end = if b.head == line.end {
+                b.next()
+            } else {
+                b.word_right().min(line.end)
+            };
+            b.head..end
+        }
+    } else if key == "backspace" && code.is_none() && b.paired_backspace() {
+        b.head - 1..b.head + 1
+    } else if key == "backspace" {
+        b.previous()..b.head
+    } else {
+        b.head..b.next()
+    };
+    let protected = sel_empty
+        && live.is_some_and(|l| {
+            l.code.as_ref().is_some_and(|c| {
+                (c.first && range.start < l.range.start) || (c.last && range.end > l.range.end)
+            })
+        });
+    if sel_empty
+        && matches!(
+            b.virtual_line,
+            Some(super::buffer::VirtualLine::AfterFence(_))
+        )
+    {
+        b.goto(b.previous(), false);
+    } else if !protected {
+        b.edit(range, "");
     }
 }
 

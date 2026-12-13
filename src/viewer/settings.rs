@@ -218,6 +218,8 @@ fn allowed(key: &str) -> bool {
                     | "right"
                     | "home"
                     | "end"
+                    | "backspace"
+                    | "delete"
             ))
 }
 
@@ -682,6 +684,8 @@ mod tests {
             "ctrl-z",
             "ctrl-v",
             "ctrl-shift-left",
+            "ctrl-backspace",
+            "ctrl-delete",
             "ctrl-escape",
             "ctrl-d ctrl-e",
             "f0",

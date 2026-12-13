@@ -5348,3 +5348,104 @@ fn numbered_tabs_can_be_rebound_and_keep_vim_insert_per_tab() {
         "first!"
     );
 }
+
+#[test]
+fn ctrl_backspace_and_ctrl_delete_remove_words_and_respect_boundaries() {
+    let dir = TempDir::new("ctrl-backspace");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "hello world\n   foo bar\n").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let text = |cx: &mut gpui::VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    let goto = |cx: &mut gpui::VisualTestContext, at: usize| {
+        v.update(cx, |v, _| {
+            v.tabs
+                .active_mut()
+                .unwrap()
+                .editor
+                .as_mut()
+                .unwrap()
+                .buffer
+                .goto(at, false);
+        });
+    };
+
+    // Source mode: word deletion, line boundaries, selection, and undo.
+    cx.dispatch_action(ToggleEdit);
+    goto(cx, "hello world\n   foo bar".len());
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert_eq!(text(cx), "hello world\n   foo \n");
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert_eq!(text(cx), "hello world\n   \n");
+    // Leading spaces stop at line start without crossing the newline.
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert_eq!(text(cx), "hello world\n\n");
+    // At line start, Ctrl+Backspace deletes just the newline.
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert_eq!(text(cx), "hello world\n");
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    assert_eq!(text(cx), "hello world\n   \n");
+
+    // Ctrl+Delete from start of line and across newline.
+    goto(cx, 0);
+    cx.simulate_keystrokes("ctrl-delete");
+    assert_eq!(text(cx), " world\n   \n");
+    cx.simulate_keystrokes("ctrl-delete");
+    assert_eq!(text(cx), "\n   \n");
+    cx.simulate_keystrokes("ctrl-delete");
+    assert_eq!(text(cx), "   \n");
+
+    // Non-empty selection is deleted as-is.
+    cx.simulate_keystrokes("ctrl-a ctrl-backspace");
+    assert_eq!(text(cx), "");
+}
+
+#[test]
+fn ctrl_backspace_and_ctrl_delete_respect_code_fence_and_table_cells() {
+    let dir = TempDir::new("ctrl-bs-live");
+    let path = dir.join("live.md");
+    let original =
+        "```rust\n   one two\n```\n\n| left right | second |\n| --- | --- |\n| a b | c |\n";
+    std::fs::write(&path, original).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let text = |cx: &mut gpui::VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    let activate = |cx: &mut gpui::VisualTestContext, at: usize| {
+        v.update(cx, |v, _| {
+            let t = v.tabs.active_mut().unwrap();
+            t.ensure_editor();
+            t.activate(at, true);
+        });
+        cx.run_until_parked();
+    };
+
+    // Inside a live code block: deletes leading spaces but never crosses the opening fence.
+    let one = original.find("one").unwrap();
+    activate(cx, one);
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert!(text(cx).starts_with("```rust\none two\n```"));
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert!(text(cx).starts_with("```rust\none two\n```"));
+
+    // At the end of a live code block: never crosses the closing fence.
+    let end = text(cx).find("\n```").unwrap();
+    activate(cx, end);
+    cx.simulate_keystrokes("ctrl-delete");
+    assert!(text(cx).starts_with("```rust\none two\n```"));
+
+    // Inside a live table cell: deletes words within the cell without touching pipes.
+    let cell_end = text(cx).find(" | second").unwrap();
+    activate(cx, cell_end);
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert!(text(cx).contains("| left  | second |"));
+    cx.simulate_keystrokes("ctrl-backspace ctrl-backspace");
+    assert!(text(cx).contains("|  | second |"));
+
+    // Ctrl+Delete inside a table cell stops at the cell boundary.
+    let ab = text(cx).find("a b").unwrap();
+    activate(cx, ab);
+    cx.simulate_keystrokes("ctrl-delete ctrl-delete ctrl-delete");
+    assert!(text(cx).contains("|  | c |"));
+}
