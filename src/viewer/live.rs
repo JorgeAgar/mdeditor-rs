@@ -23,6 +23,15 @@ pub(super) struct Live {
 }
 
 impl Live {
+    pub(super) fn word_display(&self, b: &Buffer) -> DisplayText {
+        let raw = &b.text[self.range.clone()];
+        if self.cell.is_some() {
+            DisplayText::cell(raw, &self.spans, None)
+        } else {
+            DisplayText::new(raw, &self.spans, None, 0)
+        }
+    }
+
     // A fence occupies a source line but has no caret positions in Preview.
     pub fn skip_fence(&self, b: &Buffer, at: usize, vertical: bool) -> usize {
         let Some(code) = &self.code else { return at };
@@ -153,7 +162,7 @@ impl Tab {
             return false;
         };
         let mut tasks = Vec::new();
-        collect_row_tasks(&self.doc, &self.rows[ix], &mut tasks);
+        collect_row_items(&self.doc, &self.rows[ix], &mut tasks, true);
         // Match the deepest task ListItem whose first block contains `hit_key`
         // (its checkbox sits beside block 0 of that item).
         let Some(ordinal) = tasks
@@ -245,7 +254,7 @@ impl Tab {
                     h.key == pos.key && (h.base..=h.base + h.text.len()).contains(&pos.offset)
                 })?;
                 let ix = self.row_at(h.layout.bounds().top());
-                let row = self.row_bytes(ix);
+                let row = self.text_range(ix, &pos.key);
                 let raw = &b.text[row.clone()];
                 if self.code_body(ix).is_some() {
                     return Some(row.start + DisplayText::code(raw).source(pos.offset - h.base));
@@ -265,7 +274,7 @@ impl Tab {
             h.key == start.key && h.base <= start.offset && end.offset <= h.base + h.text.len()
         })?;
         let ix = self.row_at(hit.layout.bounds().top());
-        let range = self.row_bytes(ix);
+        let range = self.text_range(ix, &hit.key);
         let raw = &self.editor.as_ref()?.buffer.text[range.clone()];
         let local = start.offset - hit.base..end.offset - hit.base;
         if self.code_body(ix).is_some() {
@@ -314,6 +323,41 @@ impl Tab {
         }
         let span = self.span(b, ix);
         b.lines[span.start]..b.line(span.end - 1).end
+    }
+
+    // Nested items share one virtual row. Match their document paths in
+    // reading order, so identical labels never resolve to the first item.
+    pub(super) fn list_lines(&self, ix: usize) -> Vec<(Vec<u32>, usize)> {
+        if ix >= self.rows.len() || !matches!(self.rows[ix], crate::rows::Row::ListItem { .. }) {
+            return Vec::new();
+        }
+        let b = &self.editor.as_ref().unwrap().buffer;
+        let range = self.row_bytes(ix);
+        let first = b.row(range.start);
+        let last = b.row(range.end);
+        if first == last {
+            return Vec::new();
+        }
+        let mut paths = Vec::new();
+        collect_row_items(&self.doc, &self.rows[ix], &mut paths, false);
+        let lines = (first..=last).filter(|&row| commands::prefix(&b.text[b.line(row)]).is_some());
+        paths.into_iter().zip(lines).collect()
+    }
+
+    fn text_range(&self, ix: usize, key: &selection::Key) -> Range<usize> {
+        let b = &self.editor.as_ref().unwrap().buffer;
+        if let Some(cell) = self.table(ix)
+            && let Some(&col) = key.0.last()
+            && let Some(range) = cell.ranges(b).get(col as usize)
+        {
+            return range.clone();
+        }
+        if let Some((_, line)) = self.list_lines(ix).into_iter().find(|(path, _)| {
+            key.0.len() == path.len() + 1 && key.0.starts_with(path) && key.0.last() == Some(&0)
+        }) {
+            return b.line(line);
+        }
+        self.row_bytes(ix)
     }
 
     pub(super) fn activate(&mut self, at: usize, reveal: bool) {
@@ -594,6 +638,7 @@ impl Tab {
         live.layout.take();
         let start = live.range.start;
         let raw = &b.text[live.range.clone()];
+        let vim = &self.editor.as_ref()?.vim;
         let sel = b.selection();
         let local = sel.start.saturating_sub(start).min(raw.len())
             ..sel.end.saturating_sub(start).min(raw.len());
@@ -601,12 +646,13 @@ impl Tab {
             .filter(|_| live.code.is_none() && live.cell.is_none())
             .filter(|p| !raw.contains('\n') && local.start >= p.len);
         let prefix = marker.as_ref().map_or(0, |p| p.len);
+        let focus = (!vim.visual()).then_some(local);
         let display = Rc::new(if live.code.is_some() {
             DisplayText::code(raw)
         } else if live.cell.is_some() {
-            DisplayText::cell(raw, &live.spans, Some(local.clone()))
+            DisplayText::cell(raw, &live.spans, focus)
         } else {
-            DisplayText::new(raw, &live.spans, Some(local.clone()), prefix)
+            DisplayText::new(raw, &live.spans, focus, prefix)
         });
         live.rendered.replace(Some(display.clone()));
         let mut text = display.text.clone();
@@ -633,7 +679,7 @@ impl Tab {
             ),
             text: text.into(),
             caret: display.display(b.head - start),
-            selection: display.display(local.start)..display.display(local.end),
+            selections: vim.display_ranges(b, live.range.clone(), &display),
             display,
             layout: live.layout.clone(),
             reveal: live.reveal.clone(),
@@ -655,7 +701,7 @@ pub(super) struct LiveRow {
     marker: Option<(String, Option<bool>, usize)>,
     pub(super) text: SharedString,
     caret: usize,
-    selection: Range<usize>,
+    selections: Vec<Range<usize>>,
     layout: Rc<RefCell<Option<TextLayout>>>,
     reveal: Rc<std::cell::Cell<bool>>,
     list: ListState,
@@ -663,7 +709,24 @@ pub(super) struct LiveRow {
 
 impl LiveRow {
     pub(super) fn highlights(&self, theme: Theme) -> Vec<(Range<usize>, HighlightStyle)> {
-        self.display.highlights(theme, self.selection.clone())
+        if self.selections.len() <= 1 {
+            return self
+                .display
+                .highlights(theme, self.selections.first().cloned().unwrap_or_default());
+        }
+        gpui::combine_highlights(
+            self.display.highlights(theme, 0..0),
+            self.selections.iter().cloned().map(|r| {
+                (
+                    r,
+                    HighlightStyle {
+                        background_color: Some(theme.selection),
+                        ..Default::default()
+                    },
+                )
+            }),
+        )
+        .collect()
     }
 
     pub fn render(&self, rcx: &RenderCx) -> AnyElement {
@@ -671,11 +734,9 @@ impl LiveRow {
         let text = StyledText::new(self.text.clone());
         let text = if let Some(code) = &self.code {
             let runs = render::code_runs(&self.text, &code.tokens, rcx);
-            text.with_runs(if self.selection.is_empty() {
-                runs
-            } else {
-                render::highlight_runs(runs, self.selection.clone(), theme.selection)
-            })
+            text.with_runs(self.selections.iter().fold(runs, |runs, sel| {
+                render::highlight_runs(runs, sel.clone(), theme.selection)
+            }))
         } else {
             text.with_highlights(self.highlights(theme))
         };
@@ -684,7 +745,7 @@ impl LiveRow {
         let reveal = self.reveal.clone();
         let list = self.list.clone();
         let caret = self.caret;
-        let selected = !self.selection.is_empty();
+        let selected = !self.selections.is_empty();
         let display = self.display.clone();
         let rule = self.rule;
         let overlay = canvas(
@@ -832,6 +893,29 @@ impl LiveRow {
 }
 
 impl Viewer {
+    pub(crate) fn visual_ranges(&self, ix: usize, key: &selection::Key) -> Vec<Range<usize>> {
+        let Some(tab) = self.tabs.active() else {
+            return vec![];
+        };
+        let Some(ed) = tab.editor.as_ref().filter(|e| e.vim.visual()) else {
+            return vec![];
+        };
+        let range = tab.text_range(ix, key);
+        let raw = &ed.buffer.text[range.clone()];
+        let display = if tab.code_body(ix).is_some() {
+            DisplayText::code(raw)
+        } else if tab.table(ix).is_some() {
+            DisplayText::cell(raw, &markdown::edit_spans(raw), None)
+        } else {
+            let prefix = commands::prefix(raw).map_or_else(
+                || raw.len() - raw.trim_start_matches('#').trim_start().len(),
+                |p| p.len,
+            );
+            DisplayText::new(raw, &markdown::edit_spans(raw), None, prefix)
+        };
+        ed.vim.display_ranges(&ed.buffer, range, &display)
+    }
+
     // A preview with no focused block still accepts text. Load source only
     // on the first edit, keeping opening and scrolling independent of it.
     pub(super) fn begin_typing(&mut self, cx: &mut Context<Self>) {
@@ -892,6 +976,8 @@ impl Viewer {
             cx.notify();
             return;
         }
+        let ed = tab.editor.as_mut().unwrap();
+        ed.vim.leave_visual(&ed.buffer);
         tab.selection = None;
         self.selecting = None;
         if past_end {
@@ -959,7 +1045,10 @@ impl Viewer {
             if tab.live().is_none() {
                 tab.preview();
             }
-            let range = tab.row_bytes(ix.min(tab.rows.len().saturating_sub(1)));
+            let ix = ix.min(tab.rows.len().saturating_sub(1));
+            let range = hit
+                .as_ref()
+                .map_or_else(|| tab.row_bytes(ix), |h| tab.text_range(ix, &h.pos.key));
             let raw = &tab.editor.as_ref().unwrap().buffer.text[range.clone()];
             let offset = hit.map_or(0, |h| {
                 if tab.code_body(ix).is_some() {
@@ -996,9 +1085,9 @@ impl Viewer {
         let at = if ix == live.ix {
             live.hit(b, e.position)
         } else {
-            let range = tab.row_bytes(ix);
-            let raw = &b.text[range.clone()];
             text_at(&tab.hits.borrow(), tab.list.viewport_bounds(), e.position).map(|h| {
+                let range = tab.text_range(ix, &h.pos.key);
+                let raw = &b.text[range.clone()];
                 range.start
                     + if tab.code_body(ix).is_some() {
                         DisplayText::code(raw).source(h.pos.offset - h.base)
@@ -1069,40 +1158,52 @@ fn source_offset(raw: &str, visible: &str, at: usize) -> usize {
     selection::floor_boundary(raw, at.min(raw.len()))
 }
 
-fn collect_row_tasks(doc: &Document, row: &crate::rows::Row, out: &mut Vec<Vec<u32>>) {
+fn collect_row_items(
+    doc: &Document,
+    row: &crate::rows::Row,
+    out: &mut Vec<Vec<u32>>,
+    tasks_only: bool,
+) {
     let mut path: Vec<u32> = render::row_path(row)
         .into_iter()
         .map(|i| i as u32)
         .collect();
     match *row {
-        crate::rows::Row::Block(block) => collect_block_tasks(&doc.blocks[block], &mut path, out),
+        crate::rows::Row::Block(block) => {
+            collect_block_items(&doc.blocks[block], &mut path, out, tasks_only)
+        }
         crate::rows::Row::ListItem { block, item, .. } => {
             if let Block::List { items, .. } = &doc.blocks[block] {
-                collect_item_tasks(&items[item], &mut path, out);
+                collect_item_paths(&items[item], &mut path, out, tasks_only);
             }
         }
         crate::rows::Row::QuoteBlock { block, child, .. } => {
             if let Block::Quote { blocks, .. } = &doc.blocks[block] {
-                collect_block_tasks(&blocks[child], &mut path, out);
+                collect_block_items(&blocks[child], &mut path, out, tasks_only);
             }
         }
         _ => {}
     }
 }
 
-fn collect_block_tasks(block: &Block, path: &mut Vec<u32>, out: &mut Vec<Vec<u32>>) {
+fn collect_block_items(
+    block: &Block,
+    path: &mut Vec<u32>,
+    out: &mut Vec<Vec<u32>>,
+    tasks_only: bool,
+) {
     match block {
         Block::List { items, .. } => {
             for (i, item) in items.iter().enumerate() {
                 path.push(i as u32);
-                collect_item_tasks(item, path, out);
+                collect_item_paths(item, path, out, tasks_only);
                 path.pop();
             }
         }
         Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
             for (j, child) in blocks.iter().enumerate() {
                 path.push(j as u32);
-                collect_block_tasks(child, path, out);
+                collect_block_items(child, path, out, tasks_only);
                 path.pop();
             }
         }
@@ -1110,17 +1211,18 @@ fn collect_block_tasks(block: &Block, path: &mut Vec<u32>, out: &mut Vec<Vec<u32
     }
 }
 
-fn collect_item_tasks(
+fn collect_item_paths(
     item: &crate::markdown::ListItem,
     path: &mut Vec<u32>,
     out: &mut Vec<Vec<u32>>,
+    tasks_only: bool,
 ) {
-    if item.checked.is_some() {
+    if !tasks_only || item.checked.is_some() {
         out.push(path.clone());
     }
     for (j, child) in item.blocks.iter().enumerate() {
         path.push(j as u32);
-        collect_block_tasks(child, path, out);
+        collect_block_items(child, path, out, tasks_only);
         path.pop();
     }
 }

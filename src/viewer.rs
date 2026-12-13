@@ -1690,6 +1690,7 @@ impl Render for Viewer {
                 let rcx = RenderCx {
                     zoom: self.zoom_factor(),
                     grid: tab.grid_paint(),
+                    visual: tab.editor.as_ref().is_some_and(|e| e.vim.visual()),
                     theme,
                     ui_font: self.fonts.ui.clone(),
                     mono_font: self.fonts.mono.clone(),
@@ -1763,6 +1764,16 @@ impl Render for Viewer {
                             {
                                 let b = &ed.buffer;
                                 let caret = b.row(b.head);
+                                let items = tab.list_lines(ix);
+                                if items.len() > 1 {
+                                    return div()
+                                        .relative()
+                                        .w_full()
+                                        .pl(px(32.))
+                                        .child(content)
+                                        .child(vim::list_gutter(ix, items, caret, &rcx))
+                                        .into_any_element();
+                                }
                                 let row = if ed.live.as_ref().is_some_and(|l| l.ix == ix) {
                                     caret
                                 } else {

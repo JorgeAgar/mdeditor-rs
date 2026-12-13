@@ -60,6 +60,27 @@ impl Cell {
             .collect()
     }
 
+    // Word motions skip missing cells without materializing them.
+    pub(super) fn adjacent_text(mut self, b: &Buffer, back: bool) -> Option<Range<usize>> {
+        loop {
+            let mut ranges = self.ranges(b).into_iter().filter(|r| !r.is_empty());
+            if back {
+                if let Some(r) = ranges.rfind(|r| r.end < b.head) {
+                    return Some(r);
+                }
+                self.row = self.row.checked_sub(1)?;
+            } else {
+                if let Some(r) = ranges.find(|r| r.start > b.head) {
+                    return Some(r);
+                }
+                if self.row == self.last {
+                    return None;
+                }
+                self.row += 1;
+            }
+        }
+    }
+
     pub fn ensure_col(self, b: &mut Buffer, col: usize) -> Option<Range<usize>> {
         if col >= self.cols {
             return None;

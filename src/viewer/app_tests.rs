@@ -655,6 +655,7 @@ fn draws_every_document_in_both_themes() {
             let hits = render::Hits::default();
             let rcx = RenderCx {
                 zoom: 1.,
+                visual: false,
                 grid: None,
                 theme,
                 ui_font: fonts().ui,
@@ -3307,6 +3308,7 @@ fn animated_images_advance_past_their_first_frame() {
             doc,
             rcx: RenderCx {
                 zoom: 1.,
+                visual: false,
                 grid: None,
                 theme: Theme::light(),
                 ui_font: fonts().ui,
@@ -6406,4 +6408,142 @@ fn copy_and_select_all_actions_work_in_source_and_crlf_quote_bar_stays_on_its_li
         "CRLF inner blockquote bar must stop before the next line: bar={inner_bar:?}, text={:?}",
         display.text
     );
+}
+
+fn vim_preview_doc(text: &str) -> (Entity<Viewer>, &'static mut VisualTestContext, TempDir) {
+    let dir = TempDir::new("vim-preview");
+    let path = dir.join("note.md");
+    std::fs::write(&path, text).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    v.update(cx, |v, _| {
+        v.prefs = Preferences::read(Some(dir.join("prefs.json")))
+    });
+    settings_click(cx, "settings-button");
+    settings_click(cx, "vim");
+    settings_click(cx, "save-settings");
+    (v, cx, dir)
+}
+
+#[test]
+fn vim_preview_visual_keeps_formatting_and_edits_columns() {
+    let (v, cx, _dir) = vim_preview_doc("one two\nabc\nxyz\n\n# Heading");
+    cx.simulate_keystrokes("ctrl-v j l");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_keystrokes("shift-u");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "ONe two\nABc\nxyz\n\n# Heading"
+    );
+    cx.simulate_keystrokes("g v escape v escape shift-v");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+}
+
+#[test]
+fn vim_preview_words_traverse_cells() {
+    let (v, cx, _dir) = vim_preview_doc("| one two | three |\n| --- | --- |\n| four | five |");
+    cx.simulate_keystrokes("w w");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("!");
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .buffer
+        .text
+        .contains("!three")));
+}
+
+#[test]
+fn vim_preview_repeated_nested_list_click_edits_clicked_line() {
+    let (v, cx, _dir) = vim_preview_doc("- same\n  - same\n  - same\n- end");
+    let p = text_point(&v, cx, &[0, 0, 1, 1, 0], 1);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("!");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "- same\n  - same\n  - s!ame\n- end"
+    );
+}
+
+#[test]
+fn vim_preview_nested_gutter_tracks_source_jumps() {
+    let (v, cx, _dir) = vim_preview_doc("- parent\n  - first\n  - second\n- last");
+    cx.simulate_keystrokes("2 j");
+    with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        assert_eq!(b.row(b.head), 2);
+        assert_eq!(
+            t.list_lines(0)
+                .iter()
+                .map(|(_, row)| vim::number(*row, b.row(b.head)))
+                .collect::<Vec<_>>(),
+            [2, 1, 3]
+        );
+    });
+}
+
+#[test]
+fn vim_preview_block_highlights_only_selected_columns() {
+    let (v, cx, _dir) = vim_preview_doc("abcd\néfgh\n\nijkl");
+    cx.simulate_keystrokes("ctrl-v j l");
+    with_tab(&v, cx, |t| {
+        let theme = Theme::dark();
+        let runs = t.live_row().unwrap().highlights(theme);
+        assert_eq!(
+            runs.into_iter()
+                .filter(|(_, s)| s.background_color == Some(theme.selection))
+                .map(|(r, _)| r)
+                .collect::<Vec<_>>(),
+            [0..2, 5..8]
+        );
+    });
+    cx.simulate_keystrokes("2 j");
+    cx.update(|_, cx| {
+        assert_eq!(
+            v.read(cx).visual_ranges(0, &selection::Key(vec![0])),
+            [0..2, 5..8]
+        )
+    });
+}
+
+#[test]
+fn vim_preview_words_land_inside_visible_text() {
+    let (v, cx, _dir) = vim_preview_doc("one **two** three\n\n- four\n- five");
+    cx.simulate_keystrokes("w i");
+    cx.simulate_input("!");
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .buffer
+        .text
+        .starts_with("one **!two**")));
+    cx.simulate_keystrokes("escape w w w");
+    with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        assert!(b.text[b.head..].starts_with("four"));
+    });
+}
+
+#[test]
+fn vim_preview_visual_keeps_inline_delimiters_hidden() {
+    let (v, cx, _dir) = vim_preview_doc("one **two**");
+    cx.simulate_keystrokes("w ctrl-v l");
+    with_tab(&v, cx, |t| {
+        assert_eq!(t.live_row().unwrap().text.as_ref(), "one two ")
+    });
+}
+
+#[test]
+fn vim_preview_word_never_materializes_missing_cells() {
+    let text = "| one | two |\n| --- | --- |\n| three |\n| four | five |";
+    let (v, cx, _dir) = vim_preview_doc(text);
+    cx.simulate_keystrokes("w w w");
+    with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        assert_eq!(b.text, text);
+        assert!(b.text[b.head..].starts_with("four"));
+    });
 }

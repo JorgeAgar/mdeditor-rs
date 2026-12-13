@@ -57,6 +57,7 @@ pub type CodeScrollMap = Rc<RefCell<HashMap<usize, CodeScroll>>>;
 pub struct RenderCx {
     pub zoom: f32,
     pub(crate) grid: Option<GridPaint>,
+    pub(crate) visual: bool,
     pub theme: Theme,
     pub ui_font: SharedString,
     pub mono_font: SharedString,
@@ -116,6 +117,7 @@ impl RenderCx {
 /// being drawn, plus the window and app, which math blocks need to fetch
 /// their images.
 struct Cx<'a> {
+    ix: usize,
     completed: bool,
     ids: IdGen,
     /// The `selection::Key` of the block (or table row) being drawn.
@@ -184,6 +186,7 @@ pub fn render_row(
 ) -> AnyElement {
     let path = row_path(row);
     let mut c = Cx {
+        ix,
         completed: false,
         ids: IdGen(ix.wrapping_mul(100_000)),
         path: path.into_iter().map(|i| i as u32).collect(),
@@ -1174,6 +1177,15 @@ fn selectable(
         rcx.selection.as_deref(),
         rcx.theme.selection,
     );
+    let mut runs = runs;
+    if rcx.visual
+        && let Some(view) = rcx.viewer.upgrade()
+    {
+        for r in view.read(c.app).visual_ranges(c.ix, &key) {
+            let clip = |i: usize| selection::floor_boundary(&text, i.min(text.len()));
+            runs = highlight_runs(runs, clip(r.start)..clip(r.end), rcx.theme.selection);
+        }
+    }
     let styled = StyledText::new(text.clone()).with_runs(runs);
     let hit = TextHit {
         key,

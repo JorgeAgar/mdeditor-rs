@@ -48,6 +48,33 @@ impl State {
     pub(super) fn normal(&self) -> bool {
         self.insert.is_none()
     }
+    pub(super) fn visual(&self) -> bool {
+        self.visual.is_some()
+    }
+
+    pub(super) fn display_ranges(
+        &self,
+        b: &Buffer,
+        range: Range<usize>,
+        display: &inline::DisplayText,
+    ) -> Vec<Range<usize>> {
+        let first = b.row(range.start);
+        let last = if self.visual.is_some_and(|s| s.kind == Kind::Block) {
+            b.row(range.end)
+        } else {
+            first
+        };
+        (first..=last)
+            .filter_map(|row| {
+                let sel = self.selection(b, row);
+                let local =
+                    |at: usize| display.display(at.clamp(range.start, range.end) - range.start);
+                let visible = local(sel.start)..local(sel.end);
+                (!visible.is_empty()).then_some(visible)
+            })
+            .collect()
+    }
+
     pub(super) fn replacing(&self) -> bool {
         self.replace
     }
@@ -448,14 +475,15 @@ impl Viewer {
         if key != "g" {
             ed.vim.count = 0;
         }
-        if ed.live.is_some() {
+        if let Some(live) = ed.live.as_mut() {
+            live.grid = None;
             if matches!(key.as_str(), "j" | "k" | "h" | "l") {
                 let b = &ed.buffer;
-                let line = ed
-                    .live
-                    .as_ref()
-                    .filter(|l| l.cell.is_some())
-                    .map_or_else(|| b.line(b.row(b.head)), |l| l.range.clone());
+                let line = if live.cell.is_some() {
+                    live.range.clone()
+                } else {
+                    b.line(b.row(b.head))
+                };
                 if key == "h" && b.head <= line.start || key == "l" && b.next() >= line.end {
                     return true;
                 }
@@ -475,12 +503,61 @@ impl Viewer {
                 }
                 return true;
             }
-            if matches!(key.as_str(), "v" | "V" | "ctrl-v" | "gv" | ".")
-                || ed.live.as_ref().is_some_and(|l| {
-                    l.grid.is_some() || l.cell.is_some() && !matches!(key.as_str(), "i" | "a")
-                })
-            {
-                self.toggle(cx);
+            if live.code.is_none() && matches!(key.as_str(), "w" | "W" | "b" | "B" | "e" | "E") {
+                let b = &mut ed.buffer;
+                let range = live.range.clone();
+                let display = live.word_display(b);
+                let from = display.display(b.head - range.start);
+                let at = motion::word(&display.text, from, &key);
+                let back = matches!(key.as_str(), "b" | "B");
+                if back && from == 0 || !back && at == display.text.len() {
+                    if let Some(cell) = live.cell {
+                        if let Some(next) = cell.adjacent_text(b, back) {
+                            let dest = if back {
+                                next.start + motion::word(&b.text[next.clone()], next.len(), &key)
+                            } else {
+                                next.start
+                            };
+                            b.goto(dest, false);
+                        } else {
+                            let line = b.line(b.row(b.head));
+                            let edge = if back { line.start } else { line.end };
+                            let dest = motion::word(&b.text, edge, &key);
+                            if b.row(dest) != b.row(b.head) {
+                                b.goto(dest.min(last(b, b.row(dest))), false);
+                            }
+                        }
+                    } else {
+                        let edge = if back { range.start } else { range.end };
+                        let dest = motion::word(&b.text, edge, &key);
+                        b.goto(dest.min(last(b, b.row(dest))), false);
+                    }
+                } else {
+                    b.goto(range.start + display.source(at), false);
+                }
+                self.reveal_caret();
+                // A new row may start with a bullet or a hidden delimiter.
+                if matches!(key.as_str(), "w" | "W")
+                    && let Some(ed) = self.editor()
+                    && let Some(live) = &ed.live
+                    && live.code.is_none()
+                {
+                    let b = &mut ed.buffer;
+                    let line = b.line(b.row(b.head));
+                    let mut dest = b.head;
+                    if live.cell.is_none()
+                        && let Some(prefix) = commands::prefix(&b.text[line.clone()])
+                    {
+                        dest = dest.max(line.start + prefix.len);
+                    }
+                    let display = live.word_display(b);
+                    let local = dest - live.range.start;
+                    b.goto(
+                        live.range.start + display.source(display.display(local)),
+                        false,
+                    );
+                }
+                return true;
             }
         }
         let line_height = self
@@ -500,6 +577,82 @@ impl Viewer {
         self.reveal_caret();
         true
     }
+}
+
+// Nested items have independent text layouts but share a single list row.
+// Read the positions after paint so wrapping and the editable row agree.
+pub(super) fn list_gutter(
+    ix: usize,
+    items: Vec<(Vec<u32>, usize)>,
+    caret: usize,
+    rcx: &RenderCx,
+) -> impl IntoElement + use<> {
+    let viewer = rcx.viewer.clone();
+    let font = gpui::font(rcx.mono_font.clone());
+    let theme = rcx.theme;
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let Some(view) = viewer.upgrade() else { return };
+            let Some(tab) = view.read(cx).tabs.active() else {
+                return;
+            };
+            let Some(ed) = tab.editor.as_ref() else {
+                return;
+            };
+            let mut positions = Vec::new();
+            let hits = tab.hits.borrow();
+            for (mut path, row) in items {
+                path.push(0);
+                let position = if let Some(live) = tab.live().filter(|l| l.ix == ix && !l.trailing)
+                {
+                    live.caret_bounds(ed.buffer.lines[row])
+                        .map(|r| (r.top(), r.size.height))
+                } else {
+                    hits.iter()
+                        .find(|h| h.key.0 == path)
+                        .map(|h| (h.layout.bounds().top(), h.layout.line_height()))
+                };
+                let Some((y, height)) = position else {
+                    continue;
+                };
+                positions.push((row, y, height));
+            }
+            drop(hits);
+            for (row, y, height) in positions {
+                let label = number(row, caret).to_string();
+                let run = gpui::TextRun {
+                    len: label.len(),
+                    font: font.clone(),
+                    color: if row == caret {
+                        theme.accent
+                    } else {
+                        theme.muted
+                    },
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    label.into(),
+                    window.rem_size() * 0.875,
+                    &[run],
+                    None,
+                );
+                let _ = line.paint(
+                    point(bounds.right() - window.rem_size() * 0.5 - line.width, y),
+                    height,
+                    window,
+                    cx,
+                );
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .w(px(52.))
+    .h_full()
 }
 
 pub(super) fn number(row: usize, caret: usize) -> usize {

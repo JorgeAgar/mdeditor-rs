@@ -21,7 +21,7 @@ pub(super) fn last(b: &Buffer, row: usize) -> usize {
     previous(&b.text, line.end).max(line.start)
 }
 
-fn word(text: &str, mut at: usize, key: &str) -> usize {
+pub(super) fn word(text: &str, mut at: usize, key: &str) -> usize {
     let class = |i: usize| match text[i..].chars().next() {
         None => 0,
         Some(c) if c.is_whitespace() => 0,

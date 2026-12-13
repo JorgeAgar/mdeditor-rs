@@ -108,6 +108,8 @@ flowchart TD
     viewer --> vim["viewer/vim.rs<br/>Normal, Insert, Replace, Visual, Command"]
     vim --> motion["vim/motion.rs<br/>graphemes and destinations"]
     vim --> visual["vim/visual.rs<br/>selection ranges and commands"]
+    visual -->|Source ranges per line| live
+    live -->|Visible selections and nested list positions| render
     viewer --> theme
     rows --> markdown
     rows --> highlight
@@ -318,7 +320,11 @@ adjacent typing edits for undo, preserving save boundaries. Other modes
 consume text keys. Visual operations use source ranges, including a separate
 range per selected row for blocks. Command mode handles a small set of Ex
 commands. Source paints numbers only for visible lines, outside the scrolling
-text mask. Preview uses the row-to-source mapping once a buffer exists.
+text mask. Preview projects Visual ranges through DisplayText for the active
+row and rendered text on screen. Table word motions cross cells without
+stopping at the pipes. Nested list items share a virtual row. Their document
+paths identify individual source lines for clicks and gutter labels, whose
+vertical positions come from the text layouts.
 
 ## Threads
 

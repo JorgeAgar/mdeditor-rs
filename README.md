@@ -146,7 +146,10 @@ Turn on **Vim mode** in Settings. Each tab starts in Normal and shows its
 mode in the tab bar. Press Esc or Ctrl+[ to return to Normal. Source shows
 the current line number and relative distances to other lines. In Preview,
 once editing starts, each rendered row shows its source line or the active
-caret line. Visual selections open Source so hidden Markdown is visible.
+caret line. Nested list items have their own relative numbers. Word motions
+and Visual selections stay in Preview, including inside tables. Visual
+commands operate on the Markdown source, so a selection can include hidden
+markers. Use Ctrl+E to inspect them in Source.
 
 These shortcuts follow the [Neovim cheatsheet](https://neovimcheatsheet.com/).
 
