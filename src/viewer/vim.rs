@@ -378,7 +378,7 @@ impl Viewer {
                 "enter" => {
                     let cmd = ed.vim.command.take().unwrap();
                     match cmd.as_str() {
-                        "w" => self.save(false, cx),
+                        "w" => self.save(false, window, cx),
                         "q" => self.close_tab(self.tabs.active_index(), cx),
                         _ => {
                             if !ed.vim.ex(&mut ed.buffer, &cmd, &mut self.vim_register) {

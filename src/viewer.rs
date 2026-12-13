@@ -173,10 +173,17 @@ fn next_id() -> u64 {
     NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum CloseRequest {
+    Tab,
+    Window,
+    Quit,
+}
+
 struct Tab {
     editor: Option<Box<Editor>>,
     warning: Option<SharedString>,
-    confirm_close: bool,
+    confirm_close: Option<CloseRequest>,
     /// Unique among tabs, so a scrollbar drag knows if its tab is still active.
     id: u64,
     /// Fresh on every tab creation and document reload, scoping per-row GPUI
@@ -224,7 +231,7 @@ impl Tab {
         Self {
             editor: None,
             warning: None,
-            confirm_close: false,
+            confirm_close: None,
             id: next_id(),
             doc_id: next_id(),
             path,
@@ -697,7 +704,7 @@ impl Viewer {
         window.focus(&focus);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |this, cx| this.may_close(cx))
+            weak.update(cx, |this, cx| this.may_close(CloseRequest::Window, cx))
                 .unwrap_or(true)
         });
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
@@ -874,10 +881,14 @@ impl Viewer {
     fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.tabs.iter().nth(ix).is_some_and(Tab::dirty) {
             self.tabs.activate(ix);
-            self.tabs.active_mut().unwrap().confirm_close = true;
+            self.tabs.active_mut().unwrap().confirm_close = Some(CloseRequest::Tab);
             cx.notify();
             return;
         }
+        self.remove_tab(ix, cx);
+    }
+
+    fn remove_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.tabs.close(ix).is_some() {
             cx.background_executor()
                 .spawn(async { crate::platform::trim_heap() })
@@ -1751,11 +1762,11 @@ impl Render for Viewer {
             .on_key_down(cx.listener(Self::source_key))
             .on_action(cx.listener(|this, _: &ToggleEdit, _, cx| this.toggle(cx)))
             .on_action(cx.listener(|this, _: &NewFile, _, cx| this.new_file(cx)))
-            .on_action(cx.listener(|this, _: &Save, _, cx| this.save(false, cx)))
-            .on_action(cx.listener(|this, _: &SaveAs, _, cx| this.save(true, cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(false, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| this.save(true, window, cx)))
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 cx.stop_propagation();
-                if this.may_close(cx) {
+                if this.may_close(CloseRequest::Quit, cx) {
                     cx.quit();
                 }
             }))
@@ -1902,7 +1913,7 @@ impl Render for Viewer {
             .when_some(
                 self.tabs
                     .active()
-                    .filter(|t| t.confirm_close && self.panel.is_none()),
+                    .filter(|t| t.confirm_close.is_some() && self.panel.is_none()),
                 |d, tab| d.child(self.confirm_close_dialog(tab, theme, cx)),
             )
             .when_some(self.panel.as_ref(), |d, p| {

@@ -101,6 +101,7 @@ flowchart TD
     selection --> markdown
     viewer --> render
     main --> settings
+    viewer --> files["viewer/files.rs<br/>Save and resume tab, window or quit requests"]
     viewer --> settings["viewer/settings.rs<br/>Preferences and modal"]
     settings --> theme
     viewer --> vim["viewer/vim.rs<br/>Normal, Insert, Replace, Visual, Command"]
@@ -573,6 +574,10 @@ Returning to Preview reparses a changed buffer once. File polling skips Source, 
 untitled drafts and unsaved changes. A save dialog follows the original
 tab ID even when the user switches tabs. A successful save updates the
 saved revision and file timestamp. Save As uses a no-clobber rename.
+Each dirty tab records whether the prompt came from closing a tab, closing
+the window or quitting. Discard and successful saves resume that request,
+checking for another dirty tab before closing the window or quitting.
+Cancel clears the request. A failed save leaves the prompt open.
 
 
 ### Keeping the passage visible

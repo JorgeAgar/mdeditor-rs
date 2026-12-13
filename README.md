@@ -93,7 +93,9 @@ selection. Long lines scroll horizontally in Source. Editing requires UTF-8.
 **Save** checks for conflicting file contents, writes a temporary file and
 then replaces the original. **Save As** requires a new filename. If a file
 changed elsewhere, use Save As to keep both copies. Close and quit pause
-on a dirty tab so you can save, discard or cancel. There is no autosave.
+on a dirty tab so you can save, discard or cancel. When closing the window or quitting, Save and
+Discard continue through the remaining unsaved tabs. Cancel stops the close.
+There is no autosave.
 
 | Key                                  | Action                                    |
 | ------------------------------------ | ----------------------------------------- |

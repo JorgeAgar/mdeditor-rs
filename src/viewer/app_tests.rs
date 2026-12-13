@@ -3766,7 +3766,7 @@ fn source_preview_save_and_conflict() {
     cx.dispatch_action(CloseTab);
     cx.update(|_, cx| {
         let t = v.read(cx).tabs.active().unwrap();
-        assert!(t.dirty() && t.confirm_close);
+        assert!(t.dirty() && t.confirm_close.is_some());
         assert!(t.warning.is_some());
         assert_eq!(t.editor.as_ref().unwrap().buffer.text, "jkg\nsecond!");
     });
@@ -5558,4 +5558,39 @@ fn confirm_close_shows_centered_floating_dialog_for_unsaved_changes() {
     cx.run_until_parked();
     assert_eq!(cx.update(|_, cx| v.read(cx).tabs.len()), 0);
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
+}
+
+#[test]
+fn discard_resumes_window_close_across_dirty_tabs() {
+    let (v, cx) = open_docs(&["clean.md"]);
+    for input in ["one", "two"] {
+        cx.dispatch_action(NewFile);
+        cx.simulate_input(input);
+    }
+    assert!(!v.update(cx, |v, cx| v.may_close(CloseRequest::Window, cx)));
+    for remaining in [1, 0] {
+        let discard = cx.debug_bounds("discard").unwrap();
+        cx.simulate_click(discard.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), remaining);
+    }
+}
+
+#[test]
+fn save_new_draft_resumes_window_close_only_after_success() {
+    let dir = TempDir::new("save-before-close");
+    let path = dir.join("saved.md");
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("keep");
+    assert!(!v.update(cx, |v, cx| v.may_close(CloseRequest::Window, cx)));
+    settings_click(cx, "save-close");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    settings_click(cx, "save-close");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
 }

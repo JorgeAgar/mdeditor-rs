@@ -76,14 +76,14 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn save(&mut self, as_new: bool, cx: &mut Context<Self>) {
+    pub(super) fn save(&mut self, as_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.active() else {
             return;
         };
         let id = tab.id;
         if !as_new && !tab.path.as_os_str().is_empty() {
             if tab.dirty() {
-                self.write_tab(id, None, cx);
+                self.write_tab(id, None, window, cx);
             }
             return;
         }
@@ -91,10 +91,10 @@ impl Viewer {
             .open_dialog_directory()
             .unwrap_or_else(|| PathBuf::from("."));
         let rx = cx.prompt_for_new_path(&dir, Some(&tab.title));
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = rx.await;
-            this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(path))) => this.write_tab(id, Some(path), cx),
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(Ok(Some(path))) => this.write_tab(id, Some(path), window, cx),
                 Ok(Ok(None)) => {}
                 _ => {
                     if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == id) {
@@ -108,7 +108,13 @@ impl Viewer {
         .detach();
     }
 
-    fn write_tab(&mut self, id: u64, new: Option<PathBuf>, cx: &mut Context<Self>) {
+    fn write_tab(
+        &mut self,
+        id: u64,
+        new: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
             return;
         };
@@ -128,7 +134,6 @@ impl Viewer {
             Err(e) => tab.warning = Some(format!("Save failed: {e}").into()),
             Ok(()) => {
                 tab.warning = None;
-                tab.confirm_close = false;
                 tab.mtime = modified(path);
                 if let Some(path) = new {
                     tab.path = normalize(&path);
@@ -141,14 +146,38 @@ impl Viewer {
                     }
                     self.last_open_dir = parent_dir(&tab.path);
                 }
+                if tab.confirm_close.is_some() {
+                    self.finish_close(id, window, cx);
+                }
             }
         }
         cx.notify();
     }
 
-    pub(super) fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+    fn finish_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ix, request)) = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find(|(_, tab)| tab.id == id)
+            .and_then(|(ix, tab)| Some((ix, tab.confirm_close?)))
+        else {
+            return;
+        };
+        self.remove_tab(ix, cx);
+        match request {
+            CloseRequest::Tab => {}
+            CloseRequest::Window if self.may_close(request, cx) => window.remove_window(),
+            CloseRequest::Quit if self.may_close(request, cx) => cx.quit(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn may_close(&mut self, request: CloseRequest, cx: &mut Context<Self>) -> bool {
         if let Some(ix) = self.tabs.position(Tab::dirty) {
-            self.close_tab(ix, cx);
+            self.tabs.activate(ix);
+            self.tabs.active_mut().unwrap().confirm_close = Some(request);
+            cx.notify();
             false
         } else {
             true
@@ -282,7 +311,7 @@ impl Viewer {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if let Some(t) = this.tabs.active_mut() {
-                        t.confirm_close = false;
+                        t.confirm_close = None;
                         cx.notify();
                     }
                 }),
@@ -354,7 +383,7 @@ impl Viewer {
                                     .child("Cancel")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(t) = this.tabs.active_mut() {
-                                            t.confirm_close = false;
+                                            t.confirm_close = None;
                                             cx.notify();
                                         }
                                     })),
@@ -371,14 +400,8 @@ impl Viewer {
                                     .text_color(theme.caution)
                                     .hover(move |s| s.bg(theme.caution.opacity(0.26)))
                                     .child("Discard")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(ix) = this.tabs.position(|t| t.id == id) {
-                                            this.tabs.close(ix);
-                                            cx.background_executor()
-                                                .spawn(async { crate::platform::trim_heap() })
-                                                .detach();
-                                            cx.notify();
-                                        }
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.finish_close(id, window, cx);
                                     })),
                             )
                             .child(
@@ -393,17 +416,8 @@ impl Viewer {
                                     .text_color(theme.link)
                                     .hover(move |s| s.bg(theme.hover))
                                     .child("Save")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.save(false, cx);
-                                        if let Some(ix) =
-                                            this.tabs.position(|t| t.id == id && !t.dirty())
-                                        {
-                                            this.tabs.close(ix);
-                                            cx.background_executor()
-                                                .spawn(async { crate::platform::trim_heap() })
-                                                .detach();
-                                            cx.notify();
-                                        }
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.save(false, window, cx);
                                     })),
                             ),
                     ),
