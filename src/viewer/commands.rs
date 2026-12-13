@@ -84,7 +84,19 @@ impl Buffer {
                 return;
             }
             if body[p.len..].trim().is_empty() && sel.is_empty() {
-                self.edit(content..line.end, "");
+                let row = self.row(sel.start);
+                let after_content = row > 0 && {
+                    let prev = &self.text[self.line(row - 1)];
+                    !prev[quote_prefix(prev).len()..].trim().is_empty()
+                };
+                // Keep a blank separator after a populated line so following
+                // prose cannot become a lazy continuation of the previous item.
+                let replacement = if after_content {
+                    format!("{nl}{quote}")
+                } else {
+                    String::new()
+                };
+                self.edit(content..line.end, &replacement);
                 return;
             }
             let mut insert = format!("{nl}{quote}{}", p.indent);
@@ -136,14 +148,8 @@ impl Buffer {
         let after = &self.text[sel.end..];
         if text == " "
             && sel.is_empty()
-            && before.ends_with('*')
-            && after.starts_with('*')
-            && before[..before.len() - 1]
-                .rsplit('\n')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .is_empty()
+            && before.bytes().rev().take_while(|&b| b == b'*').count() == 1
+            && should_double(before, after, b'*')
         {
             self.edit(sel.start..sel.start + 1, " ");
             return;
@@ -157,12 +163,8 @@ impl Buffer {
         };
         let skip =
             matches!(text, ")" | "]" | "}" | "*" | "_" | "`" | "\"") && after.starts_with(text);
-        let double = matches!(text, "*" | "_" | "`")
-            && before.ends_with(text)
-            && after.starts_with(text)
-            && !before
-                .trim_end_matches(text)
-                .ends_with(char::is_alphanumeric);
+        let double =
+            matches!(text, "*" | "_" | "`") && should_double(before, after, text.as_bytes()[0]);
         if sel.is_empty() && skip && !double {
             self.goto(sel.start + text.len(), false);
         } else if !close.is_empty()
@@ -199,12 +201,31 @@ impl Buffer {
         let sel = self.selection();
         let start = sel.start;
         let len = sel.len();
-        if len == 0 && self.text[start..].starts_with(close) && !self.text[..start].ends_with(open)
-        {
+        let single_star = open == "*" && close == "*";
+        let left_stars = self.text[..start]
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b'*')
+            .count();
+        let right_stars = self.text[sel.end..]
+            .bytes()
+            .take_while(|&b| b == b'*')
+            .count();
+        let can_skip = if single_star {
+            right_stars % 2 == 1 && left_stars == 0
+        } else {
+            self.text[start..].starts_with(close) && !self.text[..start].ends_with(open)
+        };
+        if len == 0 && can_skip {
             self.goto(start + close.len(), false);
             return;
         }
-        if self.text[..start].ends_with(open) && self.text[sel.end..].starts_with(close) {
+        let wrapped = if single_star {
+            left_stars % 2 == 1 && right_stars % 2 == 1
+        } else {
+            self.text[..start].ends_with(open) && self.text[sel.end..].starts_with(close)
+        };
+        if wrapped {
             let inner = self.text[sel.clone()].to_owned();
             self.edit(start - open.len()..sel.end + close.len(), &inner);
             self.goto(start - open.len(), false);
@@ -215,6 +236,63 @@ impl Buffer {
         }
         self.goto(self.head + len, true);
     }
+}
+
+// Upgrade an empty auto-paired delimiter (`*|*` -> `**|**`, `` `|` `` -> `` ``|`` ``)
+// without mistaking a closing delimiter after punctuation or trailing spaces for a new opener.
+fn should_double(before: &str, after: &str, ch: u8) -> bool {
+    let before_run = before.bytes().rev().take_while(|&b| b == ch).count();
+    let after_run = after.bytes().take_while(|&b| b == ch).count();
+    if before_run == 0 || before_run >= 3 || before_run != after_run {
+        return false;
+    }
+    let prefix = &before[..before.len() - before_run];
+    let line_prefix = prefix.rsplit('\n').next().unwrap_or("");
+    let open_pos = line_prefix
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '>'));
+    if !open_pos {
+        return false;
+    }
+    let bytes = line_prefix.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != ch {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] == ch {
+            i += 1;
+        }
+        let run = i - start;
+        if ch != b'`' {
+            let left_ws = line_prefix[..start]
+                .chars()
+                .next_back()
+                .is_none_or(char::is_whitespace);
+            let right_ws = line_prefix[i..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace);
+            // A standalone `*` bullet or operator surrounded by spaces does not open emphasis.
+            if left_ws && right_ws {
+                continue;
+            }
+            if stack.last() == Some(&run) && !left_ws {
+                stack.pop();
+            } else if !right_ws {
+                stack.push(run);
+            }
+        } else if stack.last() == Some(&run) {
+            stack.pop();
+        } else {
+            stack.push(run);
+        }
+    }
+    stack.is_empty()
 }
 
 #[cfg(test)]
@@ -260,6 +338,11 @@ mod tests {
             ("> - item", true, "> - item\n>   "),
             ("> - ", false, "> "),
             ("> foo\r\n> ", false, "> foo\r\n\r\n"),
+            ("- first\n- ", false, "- first\n\n"),
+            ("- first\r\n- ", false, "- first\r\n\r\n"),
+            ("- first\n\n- ", false, "- first\n\n"),
+            ("> - first\n> - ", false, "> - first\n> \n> "),
+            ("- ", false, ""),
         ] {
             let mut b = Buffer::new(before.into());
             b.goto(before.len(), false);
@@ -268,5 +351,68 @@ mod tests {
             b.history(false);
             assert_eq!(b.text, before);
         }
+    }
+
+    #[test]
+    fn auto_pair_closes_delimiters_after_punctuation_and_spaces() {
+        for input in [
+            "**Note:**",
+            "**Done!**",
+            "**foo()**",
+            "**🎉**",
+            "**trailing **",
+            "__end:__",
+            "``a()``",
+            "``a ``",
+            "***both!***",
+            "* bullet **bold:**",
+            "2 * 3 = **6!**",
+            "(**inside:**)",
+        ] {
+            let mut b = Buffer::new(String::new());
+            for ch in input.chars() {
+                let mut s = [0u8; 4];
+                b.type_text(ch.encode_utf8(&mut s));
+            }
+            assert_eq!(b.text, input, "typed {input:?}");
+            assert_eq!(b.head, input.len(), "caret after {input:?}");
+        }
+        // Opening triple backticks still doubles up to 3.
+        let mut b = Buffer::new(String::new());
+        for _ in 0..3 {
+            b.type_text("`");
+        }
+        assert_eq!(b.text, "``````");
+        assert_eq!(b.head, 3);
+    }
+
+    #[test]
+    fn wrap_combines_bold_and_italic_without_stripping_bold() {
+        let mut b = Buffer::new("hello".into());
+        b.goto(0, false);
+        b.goto(5, true);
+        b.wrap("**", "**");
+        assert_eq!(b.text, "**hello**");
+        b.wrap("*", "*");
+        assert_eq!(b.text, "***hello***");
+        b.wrap("*", "*");
+        assert_eq!(b.text, "**hello**");
+        b.wrap("**", "**");
+        assert_eq!(b.text, "hello");
+
+        // Pressing Ctrl+I right before closing `**` must not split `**`.
+        let mut b = Buffer::new("**hello**".into());
+        b.goto(7, false);
+        b.wrap("*", "*");
+        assert_eq!(b.text, "**hello****");
+        assert_eq!(b.head, 8);
+
+        // Exiting a list item followed by typing prose produces a separate paragraph.
+        let mut b = Buffer::new("- first\n- ".into());
+        b.goto(b.text.len(), false);
+        b.newline(false);
+        b.edit(b.head..b.head, "Next paragraph");
+        let doc = crate::markdown::parse_editor(&b.text);
+        assert_eq!(doc.blocks.len(), 2);
     }
 }

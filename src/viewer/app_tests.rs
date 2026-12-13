@@ -4267,12 +4267,12 @@ fn obsidian_continues_lists_and_exits_empty_items() {
     cx.simulate_keystrokes("enter");
     cx.simulate_input("1. one");
     cx.simulate_keystrokes("enter");
-    assert_eq!(text(cx), "- [x] done\n1. one\n2. ");
+    assert_eq!(text(cx), "- [x] done\n\n1. one\n2. ");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("R");
     assert_eq!(text(cx), "R");
     cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(text(cx), "- [x] done\n1. one\n2. ");
+    assert_eq!(text(cx), "- [x] done\n\n1. one\n2. ");
 }
 
 #[test]
@@ -4750,17 +4750,29 @@ fn quote_drag_replaces_the_correct_repeated_word() {
 fn quote_nested_return_and_list_exit_preserve_outer_quote() {
     for (input, expected) in [
         ("> > Nested", "> > Nested\n> \n> next"),
-        ("> - Item", "> - Item\n> next"),
-        ("> 1. Item", "> 1. Item\n> next"),
+        ("> - Item", "> - Item\n> \n> next"),
+        ("> 1. Item", "> 1. Item\n> \n> next"),
     ] {
         let (v, cx) = open(vec![]);
         cx.dispatch_action(NewFile);
         cx.simulate_input(input);
         cx.simulate_keystrokes("enter enter");
         cx.simulate_input("next");
+        cx.simulate_keystrokes("escape");
         assert_eq!(
             with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
             expected
+        );
+        // Exiting the nested quote or list must leave `next` as its own paragraph
+        // inside the outer quote, not a lazy continuation of the previous item.
+        let blocks = with_tab(&v, cx, |t| t.doc.blocks.clone());
+        assert!(
+            matches!(
+                blocks.as_slice(),
+                [Block::Quote { blocks, .. }]
+                    if blocks.len() == 2 && matches!(blocks[1], Block::Paragraph(_))
+            ),
+            "expected outer quote with separate trailing paragraph for {input:?}, got {blocks:?}"
         );
     }
 }
