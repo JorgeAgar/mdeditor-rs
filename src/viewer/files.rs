@@ -20,6 +20,15 @@ impl Tab {
         true
     }
 
+    pub(super) fn sync_stale(&mut self) -> bool {
+        if self.live().is_none() && self.editor.as_ref().is_some_and(|e| e.buffer.stale) {
+            self.mtime = modified(&self.path);
+            self.preview();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.editor.as_ref().is_some_and(|e| e.source)
     }

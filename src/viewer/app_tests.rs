@@ -5953,3 +5953,122 @@ fn scrollbar_track_click_above_thumb_pages_up_with_warning_banner() {
         "clicking track above thumb with warning banner should page up"
     );
 }
+
+#[test]
+fn table_click_after_external_truncation_refreshes_without_panicking() {
+    let dir = TempDir::new("table-stale");
+    let path = dir.join("doc.md");
+    let table = "| A | B |\n| --- | --- |\n".to_owned() + &"| 1 | 2 |\n".repeat(10);
+    std::fs::write(&path, &table).unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+
+    // Externally truncate the file before the 750ms poll fires.
+    let target_click = text_point(&v, cx, &[0, 6, 0], 0);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&path, "# Short\n").unwrap();
+
+    // Clicking the stale row must reload cleanly instead of panicking in Buffer::line.
+    cx.simulate_click(target_click, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "# Short\n"
+    );
+}
+
+#[test]
+fn table_at_eof_can_exit_below_via_down_or_click() {
+    let dir = TempDir::new("table-eof");
+    let path = dir.join("eof.md");
+    std::fs::write(&path, "| A | B |\n| --- | --- |\n| 1 | 2 |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let last_cell = text_point(&v, cx, &[0, 1, 1], 0);
+    cx.simulate_click(last_cell, Default::default());
+    cx.simulate_keystrokes("down");
+    cx.simulate_input("Below table");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "| A | B |\n| --- | --- |\n| 1 | 2 |\nBelow table"
+    );
+}
+
+#[test]
+fn short_gfm_table_row_supports_clicking_and_tabbing_into_missing_cells() {
+    let dir = TempDir::new("table-short-row");
+    let path = dir.join("short.md");
+    std::fs::write(
+        &path,
+        "| Name | Role | Notes |\n| --- | --- | --- |\n| Alice | Dev |\n| Bob | QA | ok |",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // Tab from `Dev` into the missing 3rd cell and type `hi`.
+    let dev = text_point(&v, cx, &[0, 1, 1], 1);
+    cx.simulate_click(dev, Default::default());
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("hi");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "| Name | Role | Notes |\n| --- | --- | --- |\n| Alice | Dev | hi |\n| Bob | QA | ok |"
+    );
+}
+
+#[test]
+fn table_cell_word_shortcuts_inline_br_escaping_and_ime_stay_intact() {
+    let dir = TempDir::new("table-cell-edge");
+    let path = dir.join("cells.md");
+    std::fs::write(&path, "| A | B |\n| --- | --- |\n| `<br>` |  |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // 1. Inline code `<br>` must not split into two lines while editing.
+    let code_cell = text_point(&v, cx, &[0, 1, 0], 1);
+    cx.simulate_click(code_cell, Default::default());
+    assert!(
+        !with_tab(&v, cx, |t| t.live_row().unwrap().text.contains('\n')),
+        "inline code `<br>` must not be displayed as a newline"
+    );
+
+    // 2. Multiline cell word deletion must delete `<br>` atomically, not corrupt it.
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("world");
+    cx.simulate_keystrokes("ctrl-left ctrl-backspace");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "| A | B |\n| --- | --- |\n| `<br>` | helloworld |"
+    );
+
+    // 3. Typing `\` then `|` in a cell must keep column structure intact,
+    //    and typing `\` before a closing `|` in a compact cell must not merge columns.
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("\\");
+    cx.simulate_input("|");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        with_tab(&v, cx, |t| match &t.doc.blocks[0] {
+            Block::Table { header, rows, .. } => (header.len(), rows[0].len()),
+            other => panic!("expected table, got {other:?}"),
+        }),
+        (2, 2)
+    );
+
+    // 4. Multi-byte IME preedit containing `|` inside a table cell must not panic.
+    let b_cell = text_point(&v, cx, &[0, 1, 1], 0);
+    cx.simulate_click(b_cell, Default::default());
+    cx.update(|window, cx| {
+        v.update(cx, |v, cx| {
+            gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                v,
+                None,
+                "あ|",
+                Some(0..2),
+                window,
+                cx,
+            );
+            let marked = gpui::EntityInputHandler::marked_text_range(v, window, cx);
+            assert!(marked.is_some());
+        });
+    });
+}

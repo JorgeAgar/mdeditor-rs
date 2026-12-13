@@ -170,8 +170,20 @@ impl Editor {
                 .filter(|l| l.cell.is_some())
                 .map_or_else(|| b.line(b.row(at)), |l| l.range.clone());
             let range = if e.click_count == 2 {
-                let word = selection::word_at(&b.text[line.clone()], at.min(line.end) - line.start);
-                word.start + line.start..word.end + line.start
+                if self.live.as_ref().is_some_and(|l| l.cell.is_some()) {
+                    let raw = &b.text[line.clone()];
+                    let display =
+                        super::inline::DisplayText::cell(raw, &markdown::edit_spans(raw), None);
+                    let disp_at = display.display(at.min(line.end) - line.start);
+                    let word = selection::word_at(&display.text, disp_at);
+                    let start = line.start + display.source(word.start).min(raw.len());
+                    let end = line.start + display.source(word.end).min(raw.len());
+                    start..end
+                } else {
+                    let word =
+                        selection::word_at(&b.text[line.clone()], at.min(line.end) - line.start);
+                    word.start + line.start..word.end + line.start
+                }
             } else {
                 line
             };
@@ -564,6 +576,85 @@ impl Viewer {
         cx.stop_propagation();
         cx.notify();
     }
+
+    fn insert_text(
+        &mut self,
+        r: Option<Range<usize>>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        if self.panel.is_some()
+            || self
+                .tabs
+                .active()
+                .is_some_and(|t| t.confirm_close.is_some())
+            || self.vim_normal()
+        {
+            return None;
+        }
+        self.begin_typing(cx);
+        let ed = self.editor()?;
+        if ed.live.as_ref().is_some_and(|l| l.grid.is_some()) {
+            return None;
+        }
+        let b = &mut ed.buffer;
+        let direct = r.is_none() && b.marked.is_none();
+        let range = r
+            .map(|r| Buffer::bytes(&b.text, r.start)..Buffer::bytes(&b.text, r.end))
+            .or_else(|| b.marked.take())
+            .unwrap_or_else(|| b.selection());
+        let start = range.start;
+        let cell_range = ed
+            .live
+            .as_ref()
+            .filter(|l| l.cell.is_some())
+            .map(|l| l.range.clone());
+        let inserted = if let Some(cell_range) = cell_range {
+            let before_bs = b.text[cell_range.start.min(start)..start]
+                .bytes()
+                .rev()
+                .take_while(|&c| c == b'\\')
+                .count();
+            let encoded = if text.contains(['|', '\r', '\n']) {
+                table::encode_at(text, before_bs % 2 == 1)
+            } else {
+                text.to_owned()
+            };
+            let trailing_bs = if encoded.bytes().all(|c| c == b'\\') {
+                before_bs + encoded.len()
+            } else {
+                encoded.bytes().rev().take_while(|&c| c == b'\\').count()
+            };
+            let pad_pipe = trailing_bs % 2 == 1 && b.text[range.end..].starts_with('|');
+            if pad_pipe {
+                b.edit(range, &format!("{encoded} "));
+                b.goto(start + encoded.len(), false);
+            } else if direct && ed.vim.replacing() && encoded == text {
+                b.edit(vim::overwrite(b, text, true), text);
+            } else if direct && b.virtual_line.is_none() && encoded == text && !text.contains('\\')
+            {
+                b.type_text(text);
+            } else {
+                b.edit(range, &encoded);
+            }
+            start..start + encoded.len()
+        } else if direct && ed.vim.replacing() {
+            b.edit(vim::overwrite(b, text, true), text);
+            start..b.head
+        } else if direct
+            && b.virtual_line.is_none()
+            && !ed.live.as_ref().is_some_and(|l| l.code.is_some())
+        {
+            b.type_text(text);
+            start..b.head
+        } else {
+            b.edit(range, text);
+            start..b.head
+        };
+        self.reveal_caret();
+        cx.notify();
+        Some(inserted)
+    }
 }
 
 fn delete_key(b: &mut Buffer, live: Option<&super::live::Live>, key: &str, word: bool) {
@@ -656,50 +747,14 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel.is_some()
-            || self
-                .tabs
-                .active()
-                .is_some_and(|t| t.confirm_close.is_some())
-            || self.vim_normal()
-        {
-            return;
-        }
-        self.begin_typing(cx);
-        if let Some(ed) = self.editor() {
-            if ed.live.as_ref().is_some_and(|l| l.grid.is_some()) {
-                return;
-            }
-            let b = &mut ed.buffer;
-            let direct = r.is_none() && b.marked.is_none();
-            let range = r
-                .map(|r| Buffer::bytes(&b.text, r.start)..Buffer::bytes(&b.text, r.end))
-                .or_else(|| b.marked.take())
-                .unwrap_or_else(|| b.selection());
-            if ed.live.as_ref().is_some_and(|l| l.cell.is_some())
-                && text.contains(['|', '\r', '\n'])
-            {
-                b.edit(range, &table::encode(text));
-            } else if direct && ed.vim.replacing() {
-                b.edit(vim::overwrite(b, text, true), text);
-            } else if direct
-                && b.virtual_line.is_none()
-                && !ed.live.as_ref().is_some_and(|l| l.code.is_some())
-            {
-                b.type_text(text);
-            } else {
-                b.edit(range, text);
-            }
-            self.reveal_caret();
-            cx.notify();
-        }
+        self.insert_text(r, text, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
         r: Option<Range<usize>>,
         text: &str,
         sel: Option<Range<usize>>,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.panel.is_some()
@@ -725,16 +780,16 @@ impl EntityInputHandler for Viewer {
             let sel = b.marked.clone().unwrap_or_else(|| b.selection());
             Some(b.utf16(sel.start)..b.utf16(sel.end))
         });
-        self.replace_text_in_range(r, text, window, cx);
-        if !text.is_empty()
+        if let Some(inserted) = self.insert_text(r, text, cx)
+            && !inserted.is_empty()
             && let Some(ed) = self.editor()
         {
             let b = &mut ed.buffer;
-            let start = b.head - text.len();
-            b.marked = Some(start..b.head);
+            b.marked = Some(inserted.clone());
             if let Some(sel) = sel {
-                b.anchor = start + Buffer::bytes(text, sel.start);
-                b.head = start + Buffer::bytes(text, sel.end);
+                let chunk = &b.text[inserted.clone()];
+                b.anchor = inserted.start + Buffer::bytes(chunk, sel.start);
+                b.head = inserted.start + Buffer::bytes(chunk, sel.end);
             }
         }
     }

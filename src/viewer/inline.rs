@@ -17,6 +17,39 @@ pub(super) struct DisplayText {
 
 const MARKER: u8 = 1 << 5;
 const HIDDEN_QUOTE: u8 = 1 << 6;
+pub(super) fn cell_br_ranges(raw: &str, spans: &[markdown::EditSpan]) -> Vec<Range<usize>> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        if bytes[i] == b'<'
+            && bytes[i + 1].eq_ignore_ascii_case(&b'b')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'r')
+        {
+            let mut j = i + 3;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'/' {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'>' {
+                let end = j + 1;
+                let in_code = spans
+                    .iter()
+                    .any(|s| s.style == markdown::CODE && s.outer.start <= i && end <= s.outer.end);
+                if !in_code {
+                    out.push(i..end);
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 impl DisplayText {
     pub fn code(raw: &str) -> Self {
         let mut out = Self::default();
@@ -51,9 +84,14 @@ impl DisplayText {
             out.hidden.push(0..prefix);
         }
         let mut bars = Vec::new();
+        let brs = if cell {
+            cell_br_ranges(raw, spans)
+        } else {
+            Vec::new()
+        };
         if cell {
-            for (i, _) in raw.match_indices("<br>") {
-                out.hidden.push(i + 1..i + 4);
+            for r in &brs {
+                out.hidden.push(r.start + 1..r.end);
             }
             for (i, _) in raw.match_indices(r"\|") {
                 out.hidden.push(i..i + 1);
@@ -134,8 +172,8 @@ impl DisplayText {
             out.text = out.text.replace('\r', "\n").replace('\t', " ");
         }
         if cell {
-            for (i, _) in raw.match_indices("<br>") {
-                let pos = out.display(i);
+            for r in &brs {
+                let pos = out.display(r.start);
                 if out.text[pos..].starts_with('<') {
                     out.text.replace_range(pos..pos + 1, "\n");
                 }

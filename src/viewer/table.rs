@@ -1,7 +1,12 @@
 //! Source positions for editing one cell of a virtualized top-level table.
 pub(super) mod grid;
-use super::{buffer::Buffer, *};
+use super::{
+    buffer::Buffer,
+    inline::{DisplayText, cell_br_ranges},
+    *,
+};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy)]
 pub(super) struct Cell {
@@ -27,9 +32,14 @@ impl Tab {
             return None;
         };
         let b = &self.editor.as_ref()?.buffer;
+        let first = self.source_line(b, ix - row);
+        let last = rows.len();
+        if first + last + 1 >= b.lines.len() {
+            return None;
+        }
         Some(Cell {
-            first: self.source_line(b, ix - row),
-            last: rows.len(),
+            first,
+            last,
             cols: header.len(),
             row,
             col: 0,
@@ -51,6 +61,30 @@ impl Cell {
             .collect()
     }
 
+    pub fn ensure_col(self, b: &mut Buffer, col: usize) -> Option<Range<usize>> {
+        if col >= self.cols {
+            return None;
+        }
+        let ranges = self.ranges(b);
+        if let Some(r) = ranges.get(col) {
+            return Some(r.clone());
+        }
+        let line = b.line(self.line());
+        let raw = &b.text[line.clone()];
+        let missing = self.cols - ranges.len();
+        let trimmed = raw.trim_end();
+        let mut suffix = String::new();
+        if !trimmed.ends_with('|') {
+            suffix.push_str(" |");
+        }
+        for _ in 0..missing {
+            suffix.push_str("  |");
+        }
+        let insert_at = line.start + trimmed.len();
+        b.edit(insert_at..line.end, &suffix);
+        self.ranges(b).get(col).cloned()
+    }
+
     pub fn locate(&mut self, b: &Buffer, at: usize) -> Range<usize> {
         let ranges = self.ranges(b);
         self.col = ranges.iter().rposition(|r| r.start <= at).unwrap_or(0);
@@ -64,15 +98,51 @@ impl Cell {
 
     // One displayed character may occupy several Markdown bytes.
     fn token(b: &Buffer, range: &Range<usize>, back: bool) -> Option<Range<usize>> {
-        for token in ["<br>", r"\|"] {
-            if back && b.text[range.start..b.head].ends_with(token) {
-                return Some(b.head - token.len()..b.head);
+        let raw = &b.text[range.clone()];
+        let local = b.head.saturating_sub(range.start);
+        let spans = markdown::edit_spans(raw);
+        for br in cell_br_ranges(raw, &spans) {
+            if back && br.end == local {
+                return Some(range.start + br.start..range.start + br.end);
             }
-            if !back && b.text[b.head..range.end].starts_with(token) {
-                return Some(b.head..b.head + token.len());
+            if !back && br.start == local {
+                return Some(range.start + br.start..range.start + br.end);
             }
         }
+        if back && b.text[range.start..b.head].ends_with(r"\|") {
+            return Some(b.head - 2..b.head);
+        }
+        if !back && b.text[b.head..range.end].starts_with(r"\|") {
+            return Some(b.head..b.head + 2);
+        }
         None
+    }
+
+    fn word_target(b: &Buffer, range: &Range<usize>, back: bool, clamp_line: bool) -> usize {
+        let raw = &b.text[range.clone()];
+        let spans = markdown::edit_spans(raw);
+        let display = DisplayText::cell(raw, &spans, None);
+        let disp = display.display(b.head.saturating_sub(range.start).min(raw.len()));
+        let target = if back {
+            let mut at = display.text[..disp]
+                .unicode_word_indices()
+                .next_back()
+                .map_or(0, |(i, _)| i);
+            if clamp_line && let Some(nl) = display.text[..disp].rfind('\n') {
+                at = at.max(nl + 1);
+            }
+            at
+        } else {
+            let mut at = display.text[disp..]
+                .unicode_word_indices()
+                .next()
+                .map_or(display.text.len(), |(i, w)| disp + i + w.len());
+            if clamp_line && let Some(nl) = display.text[disp..].find('\n') {
+                at = at.min(disp + nl);
+            }
+            at
+        };
+        range.start + display.source(target).min(raw.len())
     }
 
     fn append(self, b: &mut Buffer) {
@@ -112,20 +182,23 @@ impl Cell {
                 b.goto(range.end, true);
             }
             (true, "left") => {
-                let at = b.word_left().max(range.start);
+                let at = Self::word_target(b, &range, true, false);
                 b.goto(at, shift);
             }
             (true, "right") => {
-                let at = b.word_right().min(range.end);
+                let at = Self::word_target(b, &range, false, false);
                 b.goto(at, shift);
             }
             (true, "backspace" | "delete") if selection.is_empty() => {
-                let range = if key == "backspace" {
-                    b.word_left().max(range.start)..b.head
+                let back = key == "backspace";
+                let edit_range = if let Some(tok) = Self::token(b, &range, back) {
+                    tok
+                } else if back {
+                    Self::word_target(b, &range, true, true)..b.head
                 } else {
-                    b.head..b.word_right().min(range.end)
+                    b.head..Self::word_target(b, &range, false, true)
                 };
-                b.edit(range, "");
+                b.edit(edit_range, "");
             }
             (false, "home") => go(range.start),
             (false, "end") => go(range.end),
@@ -187,6 +260,11 @@ impl Cell {
                             } else {
                                 if let Some(&at) = b.lines.get(self.first + self.last + 2) {
                                     b.goto(at, false)
+                                } else {
+                                    let end = b.text.len();
+                                    b.goto(end, false);
+                                    b.virtual_line =
+                                        Some(super::buffer::VirtualLine::AfterFence(end));
                                 }
                                 return true;
                             }
@@ -194,7 +272,7 @@ impl Cell {
                         self.row += 1;
                     }
                 }
-                if let Some(dest) = self.ranges(b).get(self.col) {
+                if let Some(dest) = self.ensure_col(b, self.col) {
                     if select {
                         b.goto(dest.start, false);
                         b.goto(dest.end, true)
@@ -216,11 +294,20 @@ impl Cell {
 }
 
 pub(super) fn encode(text: &str) -> String {
+    encode_at(text, false)
+}
+
+pub(super) fn encode_at(text: &str, odd_backslashes_before: bool) -> String {
     let mut value = String::new();
     let mut escaped = false;
-    for c in text.replace("\r\n", "\n").chars() {
+    for (i, c) in text.replace("\r\n", "\n").chars().enumerate() {
         match c {
             '\n' | '\r' => value.push_str("<br>"),
+            '|' if i == 0 && odd_backslashes_before => {
+                // Preceding buffer ends in an unpaired `\`: pair it so it stays
+                // literal and escape `|` so the pipe stays inside the cell.
+                value.push_str(r"\\|");
+            }
             '|' if !escaped => value.push_str(r"\|"),
             _ => value.push(c),
         }
@@ -321,20 +408,25 @@ impl Viewer {
     pub(crate) fn extend_table(&mut self, ix: usize, column: bool, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.active_mut()
             && tab.ensure_editor()
-            && let Some(mut cell) = tab.table(ix)
         {
-            cell.col = if column { cell.cols - 1 } else { 0 };
-            let b = &mut tab.editor.as_mut().unwrap().buffer;
-            if column {
-                cell.change(b, Action::Right);
-            } else {
-                cell.append(b);
-                cell.row += 1;
-                b.goto(cell.ranges(b)[0].start, false);
+            if tab.sync_stale() {
+                cx.notify();
+                return;
             }
-            let at = b.head;
-            tab.activate(at, true);
-            cx.notify();
+            if let Some(mut cell) = tab.table(ix) {
+                cell.col = if column { cell.cols - 1 } else { 0 };
+                let b = &mut tab.editor.as_mut().unwrap().buffer;
+                if column {
+                    cell.change(b, Action::Right);
+                } else {
+                    cell.append(b);
+                    cell.row += 1;
+                    b.goto(cell.ranges(b)[0].start, false);
+                }
+                let at = b.head;
+                tab.activate(at, true);
+                cx.notify();
+            }
         }
     }
 
