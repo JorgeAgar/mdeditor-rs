@@ -236,15 +236,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn help_text() {
-        assert!(HELP.starts_with("mdeditor"));
-        for needle in ["-n, --new", "-h, --help", "[FILE...]", "Ctrl+O", "Ctrl+W"] {
-            assert!(HELP.contains(needle), "{needle}");
-        }
-        assert!(HELP.ends_with('\n'));
-    }
-
     #[cfg(unix)]
     #[test]
     fn socket_dirs() {

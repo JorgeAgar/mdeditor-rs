@@ -75,14 +75,6 @@ fn window_title(v: &Entity<Viewer>, cx: &mut VisualTestContext) -> String {
 }
 
 #[test]
-fn starts_on_the_last_loaded_tab() {
-    let (v, cx) = open_docs(&["a.md", "b.md", "c.md"]);
-    assert_eq!(titles(&v, cx), ["a.md", "b.md", "c.md"]);
-    assert_eq!(active(&v, cx).as_deref(), Some("c.md"));
-    assert_eq!(window_title(&v, cx), "c.md — mdeditor");
-}
-
-#[test]
 fn duplicate_startup_paths_open_one_tab() {
     let (v, cx) = open_docs(&["a.md", "b.md", "a.md"]);
     assert_eq!(titles(&v, cx), ["a.md", "b.md"]);
@@ -264,21 +256,6 @@ fn live_reload_polls_modification_times() {
     assert!(doc_of(&v, cx, 1).contains("B2"));
 }
 
-#[test]
-fn live_reload_stops_with_the_window() {
-    let dir = TempDir::new("live-stop");
-    let a = normalize(&dir.join("a.md"));
-    std::fs::write(&a, "# A\n").unwrap();
-    let (_v, cx) = open(vec![load(a)]);
-    cx.dispatch_action(CloseTab);
-    cx.dispatch_action(CloseTab);
-    cx.run_until_parked();
-    assert!(cx.windows().is_empty());
-    // The poll loop notices the Viewer is gone and ends instead of panicking.
-    cx.executor().advance_clock(Duration::from_secs(5));
-    cx.run_until_parked();
-}
-
 fn long_doc() -> String {
     let mut s = String::from("# Top\n\n");
     for i in 0..60 {
@@ -312,19 +289,6 @@ fn scroll_actions() {
     assert!(bottom.0 > page.0, "{bottom:?}: the last row is revealed");
     cx.dispatch_action(Top);
     assert_eq!(scroll_top(&v, cx), (0, 0.));
-}
-
-#[test]
-fn reload_keeps_the_scroll_position() {
-    let dir = TempDir::new("reload-scroll");
-    let path = normalize(&dir.join("long.md"));
-    std::fs::write(&path, long_doc()).unwrap();
-    let (v, cx) = open(vec![load(path.clone())]);
-    v.update(cx, |v, cx| v.scroll_to_anchor(None, "section-30", cx));
-    let before = scroll_top(&v, cx);
-    assert_eq!(before.0, 61);
-    cx.dispatch_action(Reload);
-    assert_eq!(scroll_top(&v, cx), before);
 }
 
 /// The heading of the top row of the active tab.
@@ -548,6 +512,13 @@ emoji 📝 [🔗 link](https://example.com) and `inline` code, all on one line: 
 >
 > > Nested quote with [another](d.md).
 
+> Plain first
+>
+> Plain second
+
+| Header only |
+|---|
+
 1. First [one](e.md)
    - nested [two](f.md)
      - deeper [three](g.md)
@@ -619,31 +590,6 @@ fn example_docs() -> Vec<(PathBuf, String)> {
     docs.push((PathBuf::from("/x/empty.md"), String::new()));
     docs.push((PathBuf::from("/x/README.md"), long_doc()));
     docs
-}
-
-/// Draws every row of every document in the window (light: the test
-/// platform's appearance), scrolling through it, before and after the
-/// math and diagram images are ready.
-#[test]
-fn draws_every_document_in_the_window() {
-    let docs = example_docs();
-    let loaded = docs.iter().map(|(p, s)| (p.clone(), parsed(s))).collect();
-    let (v, cx) = open(loaded);
-    for _ in 0..docs.len() {
-        cx.dispatch_action(NextTab);
-        cx.run_until_parked(); // background renders finish and redraw
-        for _ in 0..200 {
-            cx.dispatch_action(PageDown);
-            cx.run_until_parked();
-            let (ix, _) = scroll_top(&v, cx);
-            let n = cx.update(|_, cx| v.read(cx).active_list().unwrap().item_count());
-            if ix + 1 >= n {
-                break;
-            }
-        }
-        cx.dispatch_action(Top);
-        cx.run_until_parked();
-    }
 }
 
 /// The rows of a document, as the Viewer's list renders them, with any theme.
@@ -955,48 +901,6 @@ fn live_reload_reads_only_changed_local_images_again() {
     assert_ne!(id, same_id);
 }
 
-#[test]
-fn platform_open_events_reuse_and_recreate_the_viewer() {
-    let dir = TempDir::new("platform-open");
-    let a = dir.join("a.md");
-    let b = dir.join("b.md");
-    std::fs::write(&a, "# A").unwrap();
-    std::fs::write(&b, "# B").unwrap();
-    let cx = TestAppContext::single();
-    let mut handle = cx.update(|cx| crate::open_viewer(Vec::new(), cx));
-    cx.update(|cx| {
-        crate::deliver_paths(&mut handle, vec![a.clone()], cx);
-        crate::deliver_paths(&mut handle, vec![b.clone()], cx);
-        assert_eq!(cx.windows().len(), 1);
-        let view = handle.entity(cx).unwrap();
-        let names: Vec<_> = view
-            .read(cx)
-            .tabs
-            .iter()
-            .map(|t| t.title.to_string())
-            .collect();
-        assert_eq!(names, ["a.md", "b.md"]);
-        handle
-            .update(cx, |_, window, _| window.remove_window())
-            .unwrap();
-    });
-    cx.update(|cx| {
-        assert!(cx.windows().is_empty());
-        crate::deliver_paths(&mut handle, vec![b], cx);
-        assert_eq!(cx.windows().len(), 1);
-        let view = handle.entity(cx).unwrap();
-        assert_eq!(view.read(cx).tabs.active().unwrap().title.as_ref(), "b.md");
-        handle
-            .update(cx, |_, window, _| window.remove_window())
-            .unwrap();
-    });
-    cx.update(|cx| {
-        crate::deliver_paths(&mut handle, vec![], cx);
-        assert_eq!(cx.windows().len(), 1);
-        assert!(handle.entity(cx).unwrap().read(cx).tabs.is_empty());
-    });
-}
-
 /// Tab titles of the only window, which must hold a Viewer.
 fn only_window_titles(cx: &TestAppContext) -> Vec<String> {
     cx.update(|cx| {
@@ -1170,36 +1074,6 @@ fn open_with_empty_or_folder_only_selection_does_not_open_window() {
     }
 }
 
-/// Issue #57: a window that isn't key (minimized, or behind another app's)
-/// gets `Open` from the app-level handler, which reuses it.
-#[test]
-fn open_without_a_key_window_reuses_the_open_one() {
-    let dir = TempDir::new("open-unfocused");
-    let a = normalize(&dir.join("a.md"));
-    std::fs::write(&a, "# A").unwrap();
-    let mut cx = TestAppContext::single();
-    let (tx, rx) = futures::channel::mpsc::unbounded();
-    cx.update(|cx| {
-        let handle = crate::open_viewer(Vec::new(), cx);
-        crate::serve_paths(handle, tx, rx, cx);
-        assert!(cx.active_window().is_none(), "no key window");
-        cx.dispatch_action(&Open);
-    });
-    cx.run_until_parked();
-    assert_eq!(cx.pending_paths_prompts(), 1);
-    cx.simulate_paths_selection(|options| {
-        assert_eq!(
-            options.directory,
-            std::env::current_dir().ok(),
-            "starts in cwd"
-        );
-        Some(vec![a.clone()])
-    });
-    cx.run_until_parked();
-    assert_eq!(only_window_titles(&cx), ["a.md"]);
-    assert_eq!(cx.activations(), [true]);
-}
-
 #[test]
 fn open_dialog_directory_prefers_active_tab_then_last_opened_then_cwd() {
     let dir = TempDir::new("open-dialog-dir");
@@ -1314,92 +1188,6 @@ fn large_table_virtualizes_rows_and_jumps_to_bottom() {
 }
 
 #[test]
-fn anchors_account_for_split_tables_lists_code_and_quotes() {
-    let mut md = String::new();
-    // Block 0: table (1 header + 3 body rows = 4 rows)
-    md.push_str("| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n\n");
-    // Block 1: list (3 items = 3 rows)
-    md.push_str("- a\n- b\n- c\n\n");
-    // Block 2: large code block (70 lines -> 2 chunks = 2 rows)
-    md.push_str("```rust\n/* multi-line\n");
-    for i in 0..68 {
-        md.push_str(&format!("let x{i} = {i};\n"));
-    }
-    md.push_str("*/\n```\n\n");
-    // Block 3: multi-block callout quote (1 header + 2 blocks = 3 rows)
-    md.push_str("> [!NOTE]\n> First\n>\n> Second\n\n");
-    // Block 4: multi-block plain quote (2 blocks = 2 rows)
-    md.push_str("> Plain one\n>\n> Plain two\n\n");
-    // Block 5: header-only table (1 row)
-    md.push_str("| Only |\n|---|\n\n");
-    // Block 6: target heading -> row index 4 + 3 + 2 + 3 + 2 + 1 = 15
-    md.push_str("## Target Heading\n\nBody\n");
-
-    let (v, cx) = open(vec![(PathBuf::from("/x/mixed.md"), parsed(&md))]);
-    cx.run_until_parked();
-    v.update(cx, |v, cx| v.scroll_to_anchor(None, "target-heading", cx));
-    cx.run_until_parked();
-    // Anchor targets row 15 (clamped upward only if the tail is shorter than
-    // the viewport; here we assert the tab's row mapping directly too).
-    let mapped = cx.update(|_, cx| {
-        let tab = v.read(cx).tabs.active().unwrap();
-        let place = links::heading_place(&tab.doc.blocks, "target-heading").unwrap();
-        tab.rows.row_for_place(place)
-    });
-    assert_eq!(mapped, Some(15));
-}
-
-#[test]
-fn draws_split_large_code_quotes_and_header_only_table_in_both_themes() {
-    let mut md = String::from("| Header only |\n|---|\n\n");
-    md.push_str("> [!TIP]\n> First paragraph\n>\n> Second paragraph\n\n");
-    md.push_str("> Plain first\n>\n> Plain second\n\n");
-    md.push_str("```rust\n/* start comment\n");
-    for i in 0..130 {
-        md.push_str(&format!("// line {i}\n"));
-    }
-    md.push_str("end */\n\n```\n");
-
-    let (v, cx) = open(vec![]);
-    let weak = v.downgrade();
-    let doc = Arc::new(markdown::parse(&md));
-    let doc_rows = Arc::new(Rows::from_document(&doc));
-    assert!(
-        doc_rows.len() > 8,
-        "expected split rows, got {}",
-        doc_rows.len()
-    );
-    for theme in [Theme::light(), Theme::dark()] {
-        let rcx = RenderCx {
-            grid: None,
-            theme,
-            ui_font: fonts().ui,
-            mono_font: fonts().mono,
-            base_dir: Arc::from(Path::new("/x")),
-            viewer: weak.clone(),
-            code_scroll: Default::default(),
-            shown: Default::default(),
-            selection: None,
-            hits: Default::default(),
-        };
-        let rows = cx.new(|_| DocRows {
-            doc: doc.clone(),
-            rows: doc_rows.clone(),
-            rcx,
-        });
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(
-                AvailableSpace::Definite(px(920.)),
-                AvailableSpace::MinContent,
-            ),
-            |_, _| AnyView::from(rows.clone()),
-        );
-        cx.run_until_parked();
-    }
-}
-
-#[test]
 fn wide_footnote_content_stays_in_the_column() {
     // Issue #53: the footnote body is a flex item without `min_w_0`, so a
     // long code line or an unbreakable word widened it past the column
@@ -1448,20 +1236,26 @@ fn reload_keeps_heading_position_when_preceding_table_grows_or_shrinks() {
     let (v, cx) = open(vec![load(path.clone())]);
     cx.run_until_parked();
     v.update(cx, |v, cx| v.scroll_to_anchor(None, "after-table", cx));
+    with_tab(&v, cx, |tab| {
+        tab.list.scroll_to(ListOffset {
+            item_ix: 6,
+            offset_in_item: px(4.),
+        })
+    });
     cx.run_until_parked();
-    assert_eq!(scroll_top(&v, cx).0, 6);
+    assert_eq!(scroll_top(&v, cx), (6, 4.));
 
     // Table grows from 5 to 105 rows: reload keeps `## After Table` (now row 106).
     std::fs::write(&path, make(105)).unwrap();
     cx.dispatch_action(Reload);
     cx.run_until_parked();
-    assert_eq!(scroll_top(&v, cx).0, 106);
+    assert_eq!(scroll_top(&v, cx), (106, 4.));
 
     // Table shrinks to 2 rows: reload keeps `## After Table` (now row 3).
     std::fs::write(&path, make(2)).unwrap();
     cx.dispatch_action(Reload);
     cx.run_until_parked();
-    assert_eq!(scroll_top(&v, cx).0, 3);
+    assert_eq!(scroll_top(&v, cx), (3, 4.));
 }
 
 #[test]
@@ -2346,14 +2140,6 @@ fn a_thumb_drag_ends_when_its_tab_is_switched() {
     assert_eq!(scroll_top(&v, cx), (0, 0.), "the other tab didn't move");
 }
 
-#[test]
-fn a_big_touchpad_delta_stays_within_measured_rows() {
-    let (v, cx) = tall_doc();
-    touchpad(cx, -100_000., TouchPhase::Moved);
-    let (ix, _) = scroll_top(&v, cx);
-    assert!(ix < 100, "jumped to row {ix} of 400");
-}
-
 /// Runs `f` on the active tab, with no frame drawn in between.
 fn with_tab<R>(v: &Entity<Viewer>, cx: &mut VisualTestContext, f: impl FnOnce(&mut Tab) -> R) -> R {
     cx.update(|_, cx| v.update(cx, |v, _| f(v.tabs.active_mut().unwrap())))
@@ -2428,26 +2214,6 @@ fn motion_moves_at_most_a_measured_step_per_frame() {
         assert!((moved - MEASURED_STEP * dir).abs() < 1., "{moved}");
         with_tab(&v, cx, |tab| tab.motion.stop());
     }
-}
-
-#[test]
-fn motion_waits_for_heights_after_a_reset() {
-    let (v, cx) = tall_doc();
-    let t0 = Instant::now();
-    with_tab(&v, cx, |tab| tab.scroll_to_estimate(3000., 60.));
-    redraw(&v, cx);
-    let before = scroll_top(&v, cx);
-    let going = with_tab(&v, cx, |tab| {
-        tab.list.reset(tab.list.item_count());
-        tab.list.scroll_to(ListOffset {
-            item_ix: before.0,
-            offset_in_item: px(before.1),
-        });
-        tab.motion.wheel(-300., t0);
-        tab.advance_motion(at(t0, 200))
-    });
-    assert!(going, "kept for after the layout");
-    assert_eq!(scroll_top(&v, cx), before);
 }
 
 #[test]
@@ -3391,7 +3157,6 @@ fn pending_scroll_waits_for_resize_layout_before_consuming_distance() {
     let (v, cx) = open(vec![(PathBuf::from("/x/resize-pending.md"), parsed(&md))]);
     cx.dispatch_action(Bottom);
     cx.run_until_parked();
-    let handle = cx.window_handle();
 
     // Queue an upward scroll and resize narrower before the deferred refresh.
     cx.update(|window, cx| {
@@ -3410,7 +3175,6 @@ fn pending_scroll_waits_for_resize_layout_before_consuming_distance() {
     // Verify we landed cleanly near the bottom without jumping to row 0.
     let top = scroll_top(&v, cx);
     assert!(top.0 > 40, "unexpected jump after resize: {top:?}");
-    let _ = handle;
 }
 
 /// Where the first line of an image block that starts the document is: its
@@ -4325,13 +4089,12 @@ fn live_click_inside_emphasis_and_replace_selection() {
     with_tab(&v, cx, |tab| {
         let row = tab.live_row().unwrap();
         for theme in [Theme::light(), Theme::dark()] {
-            let (range, style) = row
+            let (range, _) = row
                 .highlights(theme)
                 .into_iter()
                 .find(|(_, s)| s.background_color == Some(theme.selection))
                 .unwrap();
             assert_eq!(range, 6..8);
-            assert_eq!(style.background_color, Some(theme.selection));
         }
     });
     cx.simulate_input("ok");

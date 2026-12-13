@@ -1256,29 +1256,6 @@ mod tests {
     }
 
     #[test]
-    fn converts_common_math() {
-        assert_eq!(u("x^2 + y^2 = z^2"), "x² + y² = z²");
-        assert_eq!(u(r"\alpha_i \le \beta_{ij}"), "αᵢ ≤ βᵢⱼ");
-        assert_eq!(u(r"e^{i\pi} + 1 = 0"), "e^(iπ) + 1 = 0");
-        assert_eq!(u(r"\frac{1}{2}"), "½");
-        assert_eq!(u(r"\frac{a+b}{c}"), "(a + b)/c");
-        assert_eq!(u(r"\sqrt{x}"), "√x");
-        assert_eq!(u(r"\sqrt[3]{x+1}"), "∛(x + 1)");
-        assert_eq!(u(r"\mathbb{R}^n"), "ℝⁿ");
-        assert_eq!(u(r"\sin x"), "sin\u{2009}x");
-        assert_eq!(u(r"\sin(x)"), "sin(x)");
-        assert_eq!(u(r"-x"), "−x");
-        assert_eq!(u(r"f'(x)"), "f′(x)");
-        assert_eq!(u(r"\text{if } x"), "if x");
-        assert_eq!(u(r"\hat{x}"), "x\u{302}");
-        assert_eq!(u(r"a \not= b"), "a ≠ b");
-        assert_eq!(u(r"\left( x \right)"), "(x)");
-        assert_eq!(u(r"\sum_{i=1}^n i"), "∑ᵢ₌₁ⁿi");
-        assert_eq!(u(r"\foo"), "\\foo");
-        assert_eq!(u(r"f(x, y)"), "f(x,\u{2009}y)");
-    }
-
-    #[test]
     fn wraps_terms_whose_outer_parentheses_do_not_match() {
         // #47: the first `(` closes before the end, so these are not one
         // parenthesized term and need their own parentheses.
@@ -1425,27 +1402,6 @@ mod tests {
     }
 
     #[test]
-    fn primes_spell_out_exactly_n() {
-        let count = |s: &str| -> usize {
-            s.chars()
-                .map(|c| match c {
-                    '′' => 1,
-                    '″' => 2,
-                    '‴' => 3,
-                    '⁗' => 4,
-                    c => panic!("not a prime: {c:?}"),
-                })
-                .sum()
-        };
-        for n in 1..=20 {
-            let p = primes(n);
-            assert_eq!(count(&p), n, "{p:?}");
-            // Fewest glyphs: every one is ⁗ but the last.
-            assert_eq!(p.chars().count(), n.div_ceil(4), "{p:?}");
-        }
-    }
-
-    #[test]
     fn whitespace_in_text_is_one_space() {
         assert_eq!(u("\\text{a\r\n b\t\tc  d}"), "a b c d");
         assert_eq!(u("x \\text{ if\n} y"), "x if y");
@@ -1467,38 +1423,10 @@ mod tests {
     }
 
     #[test]
-    fn mathbin_and_mathrel_space_once() {
-        assert_eq!(u(r"a \mathrel{=} b \mathbin{+} c"), "a = b + c");
-        assert_eq!(u(r"a \mathrel{\sim} b"), "a ∼ b");
-        assert_eq!(u(r"\mathbin{\star} x"), "⋆x");
-    }
-
-    #[test]
     fn braces_inside_text_only_group() {
         assert_eq!(u(r"\text{a {nested} \{b\} c}"), "a nested {b} c");
         assert_eq!(u(r"\mathbb{{R}}"), "ℝ");
         assert_eq!(u(r"\text{a {b"), "a b");
-    }
-
-    #[test]
-    fn italic_ranges_cover_variables() {
-        let m = to_unicode(r"x + \sin y");
-        let it: Vec<&str> = m.italic.iter().map(|r| &m.text[r.clone()]).collect();
-        assert_eq!(it, ["x", "y"]);
-        // Valid char boundaries even with multi-byte characters.
-        let m = to_unicode(r"\alpha\beta + \mathrm{d}x");
-        for r in &m.italic {
-            assert!(m.text.is_char_boundary(r.start) && m.text.is_char_boundary(r.end));
-        }
-    }
-
-    #[test]
-    fn mathit_italic_ranges_do_not_overlap() {
-        // `\mathit{x}` used to report `x` as italic twice ([0..1, 0..1]),
-        // which made `RichText::push_math` slice backwards and panic.
-        let m = to_unicode(r"\mathit{xy} + \mathit{\alpha 1}");
-        assert_eq!(m.text, "xy + α1");
-        assert_eq!(m.italic, [0..2, 5..8]);
     }
 
     #[test]

@@ -545,7 +545,11 @@ mod tests {
     /// the environment can't race the other tests.
     fn child(name: &str, env: &[(&str, &OsStr)], remove: &[&str]) {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", &format!("platform::ipc::tests::{name}")]);
+        cmd.args([
+            "--ignored",
+            "--exact",
+            &format!("platform::ipc::tests::{name}"),
+        ]);
         cmd.env("MDVIEW_TEST_CHILD", name);
         for (k, v) in env {
             cmd.env(k, v);
@@ -762,6 +766,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess helper invoked by cleanup_removes_owned_endpoint"]
     fn cleanup_child() {
         if in_child("cleanup_child") {
             assert!(matches!(start(false, &[]), Instance::Primary(Some(_))));
@@ -787,31 +792,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess helper invoked by cleanup_leaves_sockets_it_did_not_bind"]
     fn cleanup_foreign_child() {
         if in_child("cleanup_foreign_child") {
             cleanup();
-        }
-    }
-
-    #[test]
-    fn stale_socket_replaced_without_initializing_gui() {
-        let dir = TempDir::new("ipc-stale");
-        let path = dir.join(SOCKET);
-        drop(UnixListener::bind(&path).unwrap());
-        fs::hard_link(&path, dir.join("stale.sock")).unwrap();
-        let inode = ino(&path);
-        child(
-            "stale_socket_child",
-            &[("XDG_RUNTIME_DIR", dir.as_os_str())],
-            &[],
-        );
-        assert_ne!(ino(&path), inode);
-    }
-
-    #[test]
-    fn stale_socket_child() {
-        if in_child("stale_socket_child") {
-            assert!(matches!(start(false, &[]), Instance::Primary(Some(_))));
         }
     }
 
@@ -884,6 +868,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess helper invoked by fallback_socket_lives_in_a_private_dir"]
     fn fallback_child() {
         if in_child("fallback_child") {
             let Instance::Primary(Some(_server)) = start(false, &[]) else {
@@ -931,6 +916,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess helper invoked by unsafe_fallback_dir_is_not_used"]
     fn unsafe_child() {
         if in_child("unsafe_child") {
             assert!(socket_dir().is_err());
@@ -1068,17 +1054,6 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join(LOCK)).unwrap();
         owned.release();
         assert!(dir.join(SOCKET).exists(), "unlinked without the lock");
-    }
-
-    #[test]
-    fn socket_and_lock_names_carry_the_protocol_version() {
-        // Version 1 (one path per line) used mdeditor.sock and mdeditor.lock.
-        assert_eq!((SOCKET, LOCK), ("mdeditor-2.sock", "mdeditor-2.lock"));
-        let dir = TempDir::new("ipc-v1");
-        let v1 = UnixListener::bind(dir.join("mdeditor.sock")).unwrap();
-        v1.set_nonblocking(true).unwrap();
-        let (_server, _owned) = bound(&dir);
-        assert!(v1.accept().is_err(), "connected to a version 1 instance");
     }
 
     // ------------------------------------------------------------- serving

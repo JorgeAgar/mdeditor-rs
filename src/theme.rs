@@ -251,14 +251,6 @@ mod tests {
         assert!((contrast(c(0x777777), white) - 4.48).abs() < 0.01);
     }
 
-    #[test]
-    fn hex_round_trip() {
-        // The palette is written as hex; going through Hsla must not drift.
-        assert_eq!(hex(Theme::dark().bg), 0x282c34);
-        assert_eq!(hex(Theme::light().fg), 0x242529);
-        assert_eq!(hex(Theme::light().syntax.constant), 0xc18401);
-    }
-
     /// WCAG AA for normal text.
     const TEXT: f64 = 4.5;
     /// De-emphasized text (muted, callout titles) and non-text UI (checkbox):

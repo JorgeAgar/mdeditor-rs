@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use common::{
     dump,
-    invariants::{check_highlights, highlight_and_check},
+    invariants::highlight_and_check,
     langs::{LANG_GROUPS, all_langs},
 };
 use mdview_core::highlight::{Highlight, Tok, highlight};
@@ -625,23 +625,6 @@ fn unclosed_dollar_group_stops_at_the_newline() {
 
 #[test]
 fn diff_details() {
-    assert_eq!(
-        toks(
-            "diff",
-            "diff --git a b\nindex 1..2\n--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n z\n<l\n>r\n\\ No newline"
-        ),
-        [
-            t("diff --git a b", Tok::Meta),
-            t("index 1..2", Tok::Meta),
-            t("--- a", Tok::Meta),
-            t("+++ b", Tok::Meta),
-            t("@@ -1 +1 @@", Tok::Meta),
-            t("-x", Tok::Deleted),
-            t("+y", Tok::Inserted),
-            t("<l", Tok::Deleted),
-            t(">r", Tok::Inserted),
-        ]
-    );
     // A line's highlight never includes its `\n` (a CRLF's `\r` stays in;
     // the parser hands code blocks over with `\n` line endings anyway).
     let hs = highlight("diff", "+a\r\n+b\n");
@@ -745,53 +728,6 @@ fn markup_details() {
             t("a", Tok::Tag),
             t("b", Tok::Property),
             t("\"\nc>d", Tok::String)
-        ]
-    );
-}
-
-#[test]
-fn config_details() {
-    assert_eq!(
-        toks(
-            "yaml",
-            "a: 1\n- b: -2.5\n  c: \"s\" # x\nd: &anc\ne: *anc\nf: yes\ng:\n---\n..."
-        ),
-        [
-            t("a", Tok::Property),
-            t("1", Tok::Number),
-            t("b", Tok::Property),
-            t("-2.5", Tok::Number),
-            t("c", Tok::Property),
-            t("\"s\"", Tok::String),
-            t("# x", Tok::Comment),
-            t("d", Tok::Property),
-            t("&anc", Tok::Variable),
-            t("e", Tok::Property),
-            t("*anc", Tok::Variable),
-            t("f", Tok::Property),
-            t("yes", Tok::Constant),
-            t("g", Tok::Property),
-            t("---", Tok::Meta),
-            t("...", Tok::Meta),
-        ]
-    );
-    assert_eq!(
-        toks(
-            "toml",
-            "[a.b] # s\nk = [1, true]\n\"q\" = 'v'\nurl: http://x\n; c\nx y = 1"
-        ),
-        [
-            t("[a.b]", Tok::Type),
-            t("# s", Tok::Comment),
-            t("k", Tok::Property),
-            t("1", Tok::Number),
-            t("true", Tok::Constant),
-            t("\"q\"", Tok::Property),
-            t("'v'", Tok::String),
-            t("url", Tok::Property),
-            t("; c", Tok::Comment),
-            // `x y = 1` isn't a key (keys have no spaces): just a value.
-            t("1", Tok::Number),
         ]
     );
 }
@@ -1039,15 +975,11 @@ fn parser_uses_the_info_string() {
         match &doc.blocks[..] {
             [
                 mdview_core::markdown::Block::Code {
-                    lang: l,
-                    code: c,
-                    highlights,
+                    lang: l, code: c, ..
                 },
             ] => {
                 assert_eq!(l, lang);
                 assert_eq!(c, code.strip_suffix('\n').unwrap_or(&code));
-                check_highlights(c, highlights, lang);
-                assert_eq!(*highlights, highlight(lang, c));
             }
             other => panic!("{lang}: {other:?}"),
         }

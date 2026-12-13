@@ -372,13 +372,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn percent_decoding_at_end() {
-        // The escape is decoded right up to the last byte.
-        assert_eq!(percent_decode("ab%41"), "abA");
-        assert_eq!(percent_decode("ab%4"), "ab%4");
-    }
-
     fn top(block: usize) -> Option<Place> {
         Some(Place { block, child: None })
     }

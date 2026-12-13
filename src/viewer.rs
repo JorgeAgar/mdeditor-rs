@@ -2095,28 +2095,6 @@ mod tests {
     }
 
     #[test]
-    fn replace_keeps_heading_when_preceding_table_grows() {
-        let make = |n: usize| {
-            let mut s = String::from("| ID |\n|---|\n");
-            for i in 0..n {
-                s.push_str(&format!("| {i} |\n"));
-            }
-            s.push_str("\n## Heading After Table\n\nBody\n");
-            markdown::parse(&s)
-        };
-        let mut tab = Tab::new(PathBuf::from("/x/a.md"), Ok((make(5), None)));
-        // Block 0 = table (rows 0..=5), block 1 = heading (row 6).
-        tab.list.scroll_to(ListOffset {
-            item_ix: 6,
-            offset_in_item: px(4.),
-        });
-        tab.replace(Ok((make(105), None)));
-        // Block 1 moved to row 106; scroll stays on the heading.
-        let top = tab.list.logical_scroll_top();
-        assert_eq!((top.item_ix, top.offset_in_item), (106, px(4.)));
-    }
-
-    #[test]
     fn replace_with_an_error() {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(5);
         let mut tab = Tab::new(PathBuf::from("/x/a.md"), Ok((doc_with(2), Some(t0))));

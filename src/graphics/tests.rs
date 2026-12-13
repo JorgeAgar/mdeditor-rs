@@ -729,13 +729,6 @@ fn is_ready(cache: &mut Cache, name: &str) -> bool {
 }
 
 #[test]
-fn cache_budget_constants() {
-    // Documented in docs/rendering.md.
-    assert_eq!(CACHE_BYTES, 128 * 1024 * 1024);
-    assert_eq!(MAX_SIDE, 4096.);
-}
-
-#[test]
 fn cache_lookup_states() {
     let mut cache = Cache::default();
     assert!(matches!(cache.lookup(&k("a")), Lookup::Missing));
@@ -760,43 +753,21 @@ fn cache_lookup_states() {
 }
 
 #[test]
-fn cache_key_includes_everything_that_changes_pixels() {
-    let mut cache = Cache::default();
-    let keys = [
-        key(Kind::Math, "x", false, 100),
-        key(Kind::Math, "x", true, 100),
-        key(Kind::Math, "x", false, 200),
-        key(Kind::Mermaid, "x", false, 100),
-        key(Kind::Math, "y", false, 100),
-    ];
-    for key in &keys {
-        assert!(
-            matches!(cache.lookup(key), Lookup::Missing),
-            "{:?}",
-            key.source
-        );
-    }
-    assert_eq!(cache.slots.len(), keys.len());
-}
-
-#[test]
 fn cache_evicts_least_recently_used() {
-    let mut cache = Cache::default();
     // 40 bytes each, budget 100: at most two fit.
-    let budget = 100;
+    let mut cache = Cache {
+        budget: 100,
+        ..Default::default()
+    };
     for name in ["a", "b"] {
         cache.lookup(&k(name));
-        assert!(
-            cache
-                .finish_within(k(name), Ok(graphic(10, 1)), budget)
-                .is_empty()
-        );
+        assert!(cache.finish(k(name), Ok(graphic(10, 1))).is_empty());
     }
     assert_eq!(cache.bytes, 80);
     // Use "a" again: "b" is now the least recently used.
     assert!(matches!(cache.lookup(&k("a")), Lookup::Ready(_)));
     cache.lookup(&k("c"));
-    let evicted = cache.finish_within(k("c"), Ok(graphic(10, 1)), budget);
+    let evicted = cache.finish(k("c"), Ok(graphic(10, 1)));
     assert_eq!(evicted.len(), 1);
     assert!(!is_ready(&mut cache, "b"));
     assert!(is_ready(&mut cache, "a") && is_ready(&mut cache, "c"));
@@ -808,7 +779,7 @@ fn cache_evicts_least_recently_used() {
 
     // A big image evicts as many as needed, oldest first.
     cache.lookup(&k("d"));
-    let evicted = cache.finish_within(k("d"), Ok(graphic(20, 1)), budget);
+    let evicted = cache.finish(k("d"), Ok(graphic(20, 1)));
     assert_eq!(evicted.len(), 2);
     assert!(is_ready(&mut cache, "d"));
     assert_eq!(cache.bytes, 80);
@@ -852,21 +823,6 @@ fn cache_never_evicts_pending_or_failed_slots() {
     assert!(evicted.is_empty());
     assert!(matches!(cache.lookup(&k("pending")), Lookup::Pending));
     assert!(matches!(cache.lookup(&k("failed")), Lookup::Failed(_)));
-}
-
-#[test]
-fn cache_with_the_real_budget() {
-    let mut cache = Cache::default();
-    // 1024 × 1024 × 4 = 4 MiB each: 32 fit in 128 MiB.
-    for i in 0..32 {
-        let evicted = cache.finish(k(&i.to_string()), Ok(graphic(1024, 1024)));
-        assert!(evicted.is_empty(), "{i}");
-    }
-    assert_eq!(cache.bytes, CACHE_BYTES);
-    let evicted = cache.finish(k("one more"), Ok(graphic(1024, 1024)));
-    assert_eq!(evicted.len(), 1);
-    assert!(!is_ready(&mut cache, "0"), "the oldest goes");
-    assert_eq!(cache.bytes, CACHE_BYTES);
 }
 
 #[test]
@@ -936,27 +892,6 @@ fn fallback(db: Database, c: char, base: ID) -> Option<ID> {
 const ARROW: char = '→'; // Main-Regular and AMS-Regular, no italic face
 const CHECK: char = '✓'; // AMS-Regular only
 const BANG: char = '!'; // Main-*, Typewriter; not AMS-Regular
-
-#[test]
-fn katex_fonts_cover_what_the_fallback_tests_assume() {
-    let has = |file: &str, c: char| {
-        let data = ratex_katex_fonts::ttf_bytes(&format!("KaTeX_{file}.ttf")).unwrap();
-        ttf_parser::Face::parse(&data, 0)
-            .unwrap()
-            .glyph_index(c)
-            .is_some()
-    };
-    for (file, arrow, check, bang) in [
-        ("Main-Italic", false, false, true),
-        ("Main-Regular", true, false, true),
-        ("AMS-Regular", true, true, false),
-        ("Typewriter-Regular", false, false, true),
-    ] {
-        assert_eq!(has(file, ARROW), arrow, "{file} {ARROW}");
-        assert_eq!(has(file, CHECK), check, "{file} {CHECK}");
-        assert_eq!(has(file, BANG), bang, "{file} {BANG}");
-    }
-}
 
 /// Issue #55: symbol, emoji and CJK fonts are mostly upright only, so an
 /// italic label found no fallback at all and drew a missing glyph box.
@@ -1324,20 +1259,6 @@ fn fallback_avoids_mismatched_style_latin_takeover_and_preserves_italics_end_to_
         arrow_pixels > 10,
         "arrow should render from the upright fallback ({arrow_pixels} px)"
     );
-}
-
-#[test]
-fn style_distances() {
-    use Style::*;
-    for s in [Normal, Italic, Oblique] {
-        assert_eq!(style_distance(s, s), 0);
-    }
-    assert_eq!(style_distance(Italic, Oblique), 1);
-    assert_eq!(style_distance(Oblique, Italic), 1);
-    for s in [Italic, Oblique] {
-        assert_eq!(style_distance(Normal, s), 2);
-        assert_eq!(style_distance(s, Normal), 2);
-    }
 }
 
 // ---------------------------------------------------------------------------

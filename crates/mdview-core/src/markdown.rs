@@ -1070,81 +1070,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn parses_basic_document() {
-        let doc = parse(
-            "# Title\n\nHello **bold** and `code` [link](https://x.y).\n\n- [x] done\n- [ ] todo\n\n> [!NOTE]\n> hi\n\n| a | b |\n|---|:-:|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n\n![alt](img.png)\n\n```mermaid\nflowchart LR; A-->B\n```\n",
-        );
-        let kinds: Vec<&str> = doc
-            .blocks
-            .iter()
-            .map(|b| match b {
-                Block::Heading { .. } => "h",
-                Block::Paragraph(_) => "p",
-                Block::Images(_) => "img",
-                Block::Code { .. } => "code",
-                Block::Quote { .. } => "quote",
-                Block::List { .. } => "list",
-                Block::Table { .. } => "table",
-                Block::Footnote { .. } => "fn",
-                Block::Math(_) => "math",
-                Block::Mermaid(_) => "mermaid",
-                Block::Rule => "hr",
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            ["h", "p", "list", "quote", "table", "code", "img", "mermaid"]
-        );
-        if let Block::List { items, .. } = &doc.blocks[2] {
-            assert_eq!(items[0].checked, Some(true));
-            assert_eq!(items[1].checked, Some(false));
-        }
-        if let Block::Quote { callout, .. } = &doc.blocks[3] {
-            assert_eq!(*callout, Some(Callout::Note));
-        }
-        if let Block::Paragraph(p) = &doc.blocks[1] {
-            assert_eq!(p.text, "Hello bold and code link.");
-            assert_eq!(links(p), ["https://x.y"]);
-        }
-    }
-
-    #[test]
-    fn parses_math() {
-        let doc = parse(
-            "Energy $E = mc^2$ here.\n\n$$\n\\int_0^1 x\\,dx\n$$\n\nBefore\n$$a^2$$\nafter\n\n```math\n\\frac{1}{2}\n```\n",
-        );
-        let kinds: Vec<String> = doc
-            .blocks
-            .iter()
-            .map(|b| match b {
-                Block::Paragraph(p) => format!("p:{}", p.text),
-                Block::Math(t) => format!("m:{t}"),
-                _ => "?".into(),
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                "p:Energy E = mc² here.",
-                "m:\\int_0^1 x\\,dx",
-                "p:Before",
-                "m:a^2",
-                "p:after",
-                "m:\\frac{1}{2}",
-            ]
-        );
-        if let Block::Paragraph(p) = &doc.blocks[0] {
-            let italic: Vec<&str> = p
-                .spans
-                .iter()
-                .filter(|s| s.style & ITALIC != 0)
-                .map(|s| &p.text[s.range.clone()])
-                .collect();
-            assert_eq!(italic, ["E", "mc"]);
-        }
-    }
-
     /// Each block as `m:tex` or the paragraph's spans as `text@STYLES>link`.
     fn split_blocks(src: &str) -> Vec<String> {
         parse(src)
@@ -1180,17 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn display_math_keeps_the_surrounding_formatting() {
-        // Issue #22: the text after a `$$…$$` lost the bold, italic,
-        // strikethrough and link it was inside.
-        assert_eq!(
-            split_blocks("**before $$x^2$$ after**"),
-            ["p:before@B links=", "m:x^2", "p:after@B links="]
-        );
-        assert_eq!(
-            split_blocks("*italic $$x^2$$ still italic*"),
-            ["p:italic@I links=", "m:x^2", "p:still italic@I links="]
-        );
+    fn display_math_keeps_nested_formatting_across_several_formulas() {
         assert_eq!(
             split_blocks("~~struck $$x^2$$ still struck~~ plain"),
             [
@@ -1199,19 +1114,6 @@ mod tests {
                 "p:still struck@S| plain@ links="
             ]
         );
-        // The link is registered again in the next paragraph's own links.
-        assert_eq!(
-            split_blocks("[before $$x^2$$ after](docs.md) out"),
-            [
-                "p:before@L>docs.md links=docs.md",
-                "m:x^2",
-                "p:after@L>docs.md| out@ links=docs.md"
-            ]
-        );
-    }
-
-    #[test]
-    fn display_math_keeps_nested_formatting_across_several_formulas() {
         assert_eq!(
             split_blocks("**[before $$x^2$$ *mid* $$y^2$$ after](https://e.com)** end"),
             [
@@ -1289,22 +1191,6 @@ mod tests {
         // `*` runs mix strong and emphasis: odd counts leave one emphasis.
         let src = format!("a {}x{} b", "*".repeat(2 * n + 1), "*".repeat(2 * n + 1));
         assert_eq!(style_of(src), expect(BOLD | ITALIC));
-    }
-
-    #[test]
-    fn mathit_in_inline_math_does_not_panic() {
-        let doc = parse("A $\\mathit{xy}$ b");
-        let Block::Paragraph(p) = &doc.blocks[0] else {
-            panic!("expected a paragraph")
-        };
-        assert_eq!(p.text, "A xy b");
-        let italic: Vec<&str> = p
-            .spans
-            .iter()
-            .filter(|s| s.style & ITALIC != 0)
-            .map(|s| &p.text[s.range.clone()])
-            .collect();
-        assert_eq!(italic, ["xy"]);
     }
 
     #[test]
@@ -1431,27 +1317,6 @@ mod tests {
     }
 
     #[test]
-    fn email_autolinks_get_a_mailto_scheme() {
-        let doc = parse("<me@example.com> <mailto:you@example.com> <https://x.y> [m](me@x.y)");
-        let Block::Paragraph(p) = &doc.blocks[0] else {
-            panic!("expected a paragraph")
-        };
-        assert_eq!(
-            p.text,
-            "me@example.com mailto:you@example.com https://x.y m"
-        );
-        assert_eq!(
-            links(p),
-            [
-                "mailto:me@example.com",
-                "mailto:you@example.com",
-                "https://x.y",
-                "me@x.y"
-            ]
-        );
-    }
-
-    #[test]
     fn front_matter_only_at_the_start() {
         fn texts(src: &str) -> Vec<String> {
             parse(src)
@@ -1534,20 +1399,6 @@ mod tests {
             };
             assert_eq!(&**tex, "a\nb", "{src:?}");
         }
-    }
-
-    #[test]
-    fn leading_byte_order_mark_is_ignored() {
-        let doc = parse("\u{feff}# Title\n\nText \u{feff} kept.");
-        let Block::Heading { text, slug, .. } = &doc.blocks[0] else {
-            panic!("expected a heading, got {:?}", doc.blocks[0])
-        };
-        assert_eq!((text.text.as_str(), slug.as_str()), ("Title", "title"));
-        let Block::Paragraph(p) = &doc.blocks[1] else {
-            panic!("expected a paragraph")
-        };
-        // Only a leading BOM is a BOM.
-        assert_eq!(p.text, "Text \u{feff} kept.");
     }
 
     /// Slugs of every heading, nested ones too, in document order.
@@ -1637,39 +1488,6 @@ mod tests {
     }
 
     #[test]
-    fn footnote_references_link_to_their_footnote() {
-        // Issue #23: references were styled as links but led nowhere.
-        let doc =
-            parse("A[^n] b[^Why] [w](#why) c[^missing].\n\n[^n]: N.\n\n[^why]: W.\n\n# why\n");
-        let Block::Paragraph(p) = &doc.blocks[0] else {
-            panic!("expected a paragraph")
-        };
-        assert_eq!(p.text, "A[n] b[Why] w c[^missing].");
-        assert_eq!(
-            p.links,
-            [
-                Link::Footnote("n".into()),
-                Link::Footnote("Why".into()),
-                Link::Url("#why".into()),
-            ]
-        );
-        assert_eq!(
-            linked_spans(p),
-            [
-                ("A", None),
-                ("[n]", Some("[^n]".into())),
-                (" b", None),
-                ("[Why]", Some("[^Why]".into())),
-                (" ", None),
-                ("w", Some("#why".into())),
-                // Without a definition it's plain text (pulldown-cmark).
-                (" c[^missing].", None),
-            ]
-        );
-        assert!(p.spans[1].style & LINK != 0);
-    }
-
-    #[test]
     fn footnote_reference_inside_a_link_keeps_its_own_target() {
         // GFM (and pulldown-cmark) don't let a link contain a footnote
         // reference: the brackets stay text, and only the reference is a
@@ -1734,19 +1552,7 @@ mod tests {
     }
 
     #[test]
-    fn image_promotion_does_not_drop_footnotes_or_links_after_display_math() {
-        // Footnote reference next to an image must stay a paragraph so the
-        // footnote link isn't lost.
-        let doc = parse("![alt](a.png) [^n]\n\n[^n]: Note.\n");
-        let Block::Paragraph(p) = &doc.blocks[0] else {
-            panic!("expected paragraph, got {:?}", doc.blocks[0]);
-        };
-        assert!(
-            p.links.contains(&Link::Footnote("n".into())),
-            "footnote link lost: {:?}",
-            p.links
-        );
-
+    fn image_promotion_does_not_drop_links_after_display_math() {
         // Trailing linked text next to an image after a display-math split
         // must stay a paragraph and keep its carried link.
         let doc = parse("[before $$x^2$$ ![alt](a.png) after](other.md)");

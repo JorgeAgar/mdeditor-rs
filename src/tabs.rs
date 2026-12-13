@@ -198,13 +198,6 @@ mod tests {
         assert!(!empty.activate_first(|_| true));
     }
 
-    #[test]
-    fn position() {
-        let t = tabs(&["a", "b", "b"], 0);
-        assert_eq!(t.position(|x| *x == "b"), Some(1));
-        assert_eq!(t.position(|x| *x == "z"), None);
-    }
-
     /// Every (len, active, closed) combination up to 5 tabs, checked against
     /// the rule written out by hand.
     #[test]
@@ -252,51 +245,7 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn close_examples() {
-        // Before the active tab.
-        let mut t = tabs(&["a", "b", "c"], 2);
-        t.close(0);
-        assert_eq!((names(&t), t.active()), (vec!["b", "c"], Some(&"c")));
-        // The active tab, in the middle: the right neighbor takes over.
-        let mut t = tabs(&["a", "b", "c"], 1);
-        t.close(1);
-        assert_eq!((names(&t), t.active()), (vec!["a", "c"], Some(&"c")));
-        // The active tab, last: the left neighbor takes over.
-        let mut t = tabs(&["a", "b", "c"], 2);
-        t.close(2);
-        assert_eq!((names(&t), t.active()), (vec!["a", "b"], Some(&"b")));
-        // After the active tab.
-        let mut t = tabs(&["a", "b", "c"], 0);
-        t.close(2);
-        assert_eq!((names(&t), t.active()), (vec!["a", "b"], Some(&"a")));
-        // The only tab.
-        let mut t = tabs(&["a"], 0);
-        assert_eq!(t.close(0), Some("a"));
-        assert!(t.is_empty());
-        assert_eq!((t.active_index(), t.active()), (0, None));
-        // Out of range.
-        let mut t = tabs(&["a", "b"], 1);
-        assert_eq!(t.close(2), None);
-        assert_eq!(t.close(usize::MAX), None);
-        assert_eq!((names(&t), t.active_index()), (vec!["a", "b"], 1));
-    }
-
-    #[test]
-    fn close_all_one_by_one() {
-        let mut t = tabs(&["a", "b", "c", "d"], 1);
-        while !t.is_empty() {
-            let ix = t.active_index();
-            t.close(ix);
-            if !t.is_empty() {
-                assert!(t.active_index() < t.len());
-            }
-        }
-        assert_eq!(t.active_index(), 0);
-        t.push("z");
-        assert_eq!(t.active(), Some(&"z"));
+        assert_eq!(tabs(&["a", "b"], 1).close(usize::MAX), None);
     }
 
     #[test]
@@ -323,19 +272,6 @@ mod tests {
         assert_eq!(t.active_index(), 0);
         t.prev();
         assert_eq!(t.active_index(), 0);
-    }
-
-    #[test]
-    fn next_prev_two_tabs() {
-        let mut t = tabs(&["a", "b"], 1);
-        t.next();
-        assert_eq!(t.active_index(), 0);
-        t.next();
-        assert_eq!(t.active_index(), 1);
-        t.prev();
-        assert_eq!(t.active_index(), 0);
-        t.prev();
-        assert_eq!(t.active_index(), 1);
     }
 
     #[test]

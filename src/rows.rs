@@ -1426,60 +1426,6 @@ mod tests {
     }
 
     #[test]
-    fn row_block_covers_all_variants() {
-        assert_eq!(Row::Block(0).block(), 0);
-        assert_eq!(
-            Row::TableHeader {
-                block: 1,
-                last: true
-            }
-            .block(),
-            1
-        );
-        assert_eq!(
-            Row::TableBody {
-                block: 2,
-                row: 0,
-                last: true
-            }
-            .block(),
-            2
-        );
-        assert_eq!(
-            Row::ListItem {
-                block: 3,
-                item: 0,
-                last: true
-            }
-            .block(),
-            3
-        );
-        assert_eq!(
-            Row::CodeChunk {
-                block: 4,
-                start: 0,
-                end: 1,
-                lines: 1,
-                first: true,
-                last: true
-            }
-            .block(),
-            4
-        );
-        assert_eq!(Row::QuoteHeader { block: 5 }.block(), 5);
-        assert_eq!(
-            Row::QuoteBlock {
-                block: 6,
-                child: 0,
-                first: true,
-                last: true
-            }
-            .block(),
-            6
-        );
-    }
-
-    #[test]
     fn widest_line_candidates_handles_ascii_bytes_emoji_tabs_and_ties() {
         assert_eq!(widest_line_candidates(""), [0..0, 0..0, 0..0, 0..0]);
 

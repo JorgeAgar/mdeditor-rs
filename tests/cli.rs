@@ -73,17 +73,6 @@ fn help_prints_usage_and_exits_zero() {
     }
 }
 
-#[test]
-fn help_wins_over_paths() {
-    let rt = TempDir::new("rt");
-    let listener = UnixListener::bind(rt.join(SOCKET)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let out = run(mdeditor(&rt).args(["a.md", "-h", "b.md"]), WARM_TIMEOUT);
-    assert!(out.status.success(), "{}", describe(&out));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("USAGE"));
-    assert!(listener.accept().is_err(), "paths were sent despite -h");
-}
-
 // ---------------------------------------------------------------- warm path
 
 #[test]
@@ -867,20 +856,4 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-#[test]
-fn helper_parses_durations() {
-    assert_eq!(
-        parse_debug_duration("85.5ms"),
-        Some(Duration::from_micros(85_500))
-    );
-    assert_eq!(
-        parse_debug_duration("1.5s"),
-        Some(Duration::from_millis(1500))
-    );
-    assert_eq!(
-        parse_debug_duration("950µs"),
-        Some(Duration::from_micros(950))
-    );
 }

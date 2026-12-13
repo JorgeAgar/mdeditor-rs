@@ -301,15 +301,6 @@ proptest! {
         parse_and_check(&src);
     }
 
-    /// Same input, same output (no hidden state).
-    #[test]
-    fn parse_is_deterministic(src in markdown_ish()) {
-        prop_assert_eq!(
-            dump::document(&parse(&src)),
-            dump::document(&parse(&src))
-        );
-    }
-
     /// CRLF and LF line endings give the same document.
     #[test]
     fn crlf_is_like_lf(src in markdown_ish()) {

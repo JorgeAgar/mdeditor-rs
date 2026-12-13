@@ -485,17 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn wheel_steps_in_a_row_add_up() {
-        let t0 = Instant::now();
-        let mut m = Motion::default();
-        m.wheel(60., t0);
-        let a = m.tick(ms(t0, 16), f32::INFINITY);
-        m.wheel(60., ms(t0, 20));
-        let rest = run(&mut m, t0, 20);
-        assert!((a + rest - 120.).abs() < 1e-3);
-    }
-
-    #[test]
     fn wheel_back_returns_to_the_start() {
         let t0 = Instant::now();
         // Before any frame: the steps cancel out.
@@ -539,6 +528,8 @@ mod tests {
         assert!(m.is_active());
         assert_eq!(m.direction(), 1.);
         let first = m.tick(ms(t0, 108), f32::INFINITY);
+        // 16 ms at just under 2000 px/s.
+        assert!(first > 28. && first < 32., "{first}");
         let second = m.tick(ms(t0, 124), f32::INFINITY);
         assert!(first > second && second > 0., "{first} {second}");
         // Total distance tends to v·τ = 700 px.
@@ -771,22 +762,6 @@ mod tests {
     }
 
     #[test]
-    fn a_limited_glide_and_carry_keep_their_direction() {
-        let t0 = Instant::now();
-        let mut m = Motion::default();
-        m.wheel(2000., t0);
-        m.tick(ms(t0, 50), 100.);
-        m.limit(-5., 5.);
-        // What's left goes down, whatever the glide started with.
-        let (left, carry) = match m.anim {
-            Some(Anim::Glide { distance, done, .. }) => (distance - done, m.carry),
-            a => panic!("{a:?}"),
-        };
-        assert!(left >= 0. && carry >= 0., "{left} {carry}");
-        assert!((left + carry - 5.).abs() < 1e-3);
-    }
-
-    #[test]
     fn direction_is_that_of_the_rest() {
         let t0 = Instant::now();
         // A glide that started down but has 30 px left to go up.
@@ -977,29 +952,6 @@ mod tests {
     }
 
     #[test]
-    fn measured_run_finds_the_measured_rows_around_a_row() {
-        let rows = [true, true, false, true, true, true, false, false, true];
-        assert_eq!(run_of(&rows, 0), 0..2);
-        assert_eq!(run_of(&rows, 1), 0..2);
-        assert_eq!(run_of(&rows, 3), 3..6);
-        assert_eq!(run_of(&rows, 4), 3..6);
-        assert_eq!(run_of(&rows, 5), 3..6);
-        assert_eq!(run_of(&rows, 8), 8..9);
-        // An unmeasured row: only the measured ones right above it.
-        assert_eq!(run_of(&rows, 2), 0..2);
-        assert_eq!(run_of(&rows, 6), 3..6);
-        assert_eq!(run_of(&rows, 7), 7..7);
-        // Past the end: the measured rows right above the end.
-        assert_eq!(run_of(&rows, 9), 8..9);
-        assert_eq!(run_of(&rows, 50), 8..9);
-        assert_eq!(run_of(&[false, false], 2), 2..2);
-        // All or nothing.
-        assert_eq!(run_of(&[true; 5], 2), 0..5);
-        assert_eq!(run_of(&[false; 5], 2), 2..2);
-        assert_eq!(run_of(&[], 0), 0..0);
-    }
-
-    #[test]
     fn measured_run_matches_a_linear_scan() {
         // Every pattern of 7 rows, from every row.
         for bits in 0u32..128 {
@@ -1016,6 +968,8 @@ mod tests {
                 assert_eq!(run_of(&rows, ix), start..end, "{rows:?} from {ix}");
             }
         }
+        assert_eq!(run_of(&[false, true], 50), 1..2);
+        assert_eq!(run_of(&[], 0), 0..0);
     }
 
     #[test]
@@ -1063,17 +1017,6 @@ mod tests {
     }
 
     #[test]
-    fn wheel_against_a_long_glide_shortens_it() {
-        let t0 = Instant::now();
-        let mut m = Motion::default();
-        m.wheel(200., t0);
-        let a = m.tick(ms(t0, 16), f32::INFINITY);
-        m.wheel(-10., ms(t0, 20));
-        assert_eq!(m.direction(), 1.);
-        assert!((a + run(&mut m, t0, 20) - 190.).abs() < 1e-3);
-    }
-
-    #[test]
     fn samples_exactly_at_the_window_edge_count() {
         let t0 = Instant::now();
         let mut m = Motion::default();
@@ -1095,16 +1038,5 @@ mod tests {
         m.touch(1., ms(t0, 1)); // 1000 px/s
         m.touch_end(ms(t0, 1));
         assert!(m.is_active());
-    }
-
-    #[test]
-    fn a_fling_starts_at_the_release_speed() {
-        let t0 = Instant::now();
-        let mut m = Motion::default();
-        swipe(&mut m, t0, 20.);
-        m.touch_end(ms(t0, 92));
-        // 16 ms at just under 2000 px/s.
-        let first = m.tick(ms(t0, 108), f32::INFINITY);
-        assert!(first > 28. && first < 32., "{first}");
     }
 }

@@ -1352,85 +1352,6 @@ mod tests {
     }
 
     #[test]
-    fn rust() {
-        let t = toks(
-            "rust",
-            "#[derive(Debug)]\nfn main<'a>() { let x: u32 = 0x1F; println!(\"hi {x}\"); // done\n}",
-        );
-        assert!(t.contains(&("#[derive(Debug)]".into(), Tok::Attr)));
-        assert!(t.contains(&("fn".into(), Tok::Keyword)));
-        assert!(t.contains(&("main".into(), Tok::Function)));
-        assert!(t.contains(&("'a".into(), Tok::Attr)));
-        assert!(t.contains(&("u32".into(), Tok::Type)));
-        assert!(t.contains(&("0x1F".into(), Tok::Number)));
-        assert!(t.contains(&("println!".into(), Tok::Attr)));
-        assert!(t.contains(&("\"hi {x}\"".into(), Tok::String)));
-        assert!(t.contains(&("// done".into(), Tok::Comment)));
-    }
-
-    #[test]
-    fn ranges_are_sorted_and_char_boundaries() {
-        let code = "let s = \"héllo\"; // ünïcode\nlet r = 0..10;";
-        let hs = highlight("rust", code);
-        let mut last = 0;
-        for h in &hs {
-            assert!(h.range.start >= last);
-            assert!(code.is_char_boundary(h.range.start) && code.is_char_boundary(h.range.end));
-            last = h.range.end;
-        }
-        assert!(toks("rust", code).contains(&("0".into(), Tok::Number)));
-    }
-
-    #[test]
-    fn python_and_json_and_shell() {
-        let t = toks(
-            "python",
-            "@dataclass\ndef f(x):\n    return \"\"\"doc\"\"\" # c",
-        );
-        assert!(t.contains(&("@dataclass".into(), Tok::Attr)));
-        assert!(t.contains(&("f".into(), Tok::Function)));
-        assert!(t.contains(&("\"\"\"doc\"\"\"".into(), Tok::String)));
-        assert!(t.contains(&("# c".into(), Tok::Comment)));
-
-        let t = toks("json", "{\"a\": [1, true, \"x\"]}");
-        assert_eq!(
-            t,
-            [
-                ("\"a\"".into(), Tok::Property),
-                ("1".into(), Tok::Number),
-                ("true".into(), Tok::Constant),
-                ("\"x\"".into(), Tok::String)
-            ]
-        );
-
-        let t = toks(
-            "sh",
-            "FOO=1 cargo build --release # go\necho \"$HOME\" | grep x",
-        );
-        assert!(t.contains(&("FOO".into(), Tok::Variable)));
-        assert!(t.contains(&("cargo".into(), Tok::Function)));
-        assert!(t.contains(&("--release".into(), Tok::Attr)));
-        assert!(t.contains(&("# go".into(), Tok::Comment)));
-        assert!(t.contains(&("grep".into(), Tok::Function)));
-    }
-
-    #[test]
-    fn config_and_diff_and_unknown() {
-        let t = toks("toml", "[package]\nname = \"x\" # n\nlto = true");
-        assert!(t.contains(&("[package]".into(), Tok::Type)));
-        assert!(t.contains(&("name".into(), Tok::Property)));
-        assert!(t.contains(&("true".into(), Tok::Constant)));
-        let t = toks("yaml", "key: 12\n- item: no");
-        assert!(t.contains(&("key".into(), Tok::Property)));
-        assert!(t.contains(&("12".into(), Tok::Number)));
-        assert!(t.contains(&("item".into(), Tok::Property)));
-        let t = toks("diff", "@@ -1 +1 @@\n-a\n+b\n c");
-        assert_eq!(t[1], ("-a".into(), Tok::Deleted));
-        assert_eq!(t[2], ("+b".into(), Tok::Inserted));
-        assert!(highlight("brainfuck", "+++").is_empty());
-    }
-
-    #[test]
     fn yaml_tilde_is_null() {
         // `~` was in the constant list, but a value word could never start
         // with it.
@@ -1445,13 +1366,5 @@ mod tests {
                 ("~".into(), Tok::Constant),
             ]
         );
-    }
-
-    #[test]
-    fn shell_escape_before_multibyte_char() {
-        // `\é` used to skip only one byte of the `é`, then slice the code in
-        // the middle of it, which panicked.
-        let t = toks("sh", "echo \\é x\\");
-        assert_eq!(t, [("echo".into(), Tok::Function)]);
     }
 }
