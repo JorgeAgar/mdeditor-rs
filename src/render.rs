@@ -174,6 +174,7 @@ pub fn render_row(
     rcx: &RenderCx,
     window: &mut Window,
     app: &mut App,
+    active: Option<(usize, AnyElement)>,
 ) -> AnyElement {
     let path = row_path(row);
     let mut c = Cx {
@@ -194,27 +195,28 @@ pub fn render_row(
             let Block::Table { aligns, header, .. } = &doc.blocks[*block] else {
                 unreachable!("TableHeader row points to a Table block");
             };
-            let el = table_row(aligns, header, true, rcx, &mut c)
+            let el = table_row(aligns, header, true, rcx, &mut c, active)
                 .border_t_1()
                 .border_l_1()
                 .border_r_1()
                 .border_color(t.border)
-                .rounded_t_md()
-                .when(*last, |d| d.border_b_1().rounded_b_md())
-                .into_any_element();
+                .max_w(px(table_width(&doc.blocks[*block])))
+                .when(*last, |d| d.border_b_1());
+            let el = table_controls(el, ix, *last, rcx);
             row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
         }
         Row::TableBody { block, row, last } => {
             let Block::Table { aligns, rows, .. } = &doc.blocks[*block] else {
                 unreachable!("TableBody row points to a Table block");
             };
-            let el = table_row(aligns, &rows[*row], false, rcx, &mut c)
+            let el = table_row(aligns, &rows[*row], false, rcx, &mut c, active)
                 .border_t_1()
                 .border_l_1()
                 .border_r_1()
                 .border_color(t.border)
-                .when(*last, |d| d.border_b_1().rounded_b_md())
-                .into_any_element();
+                .max_w(px(table_width(&doc.blocks[*block])))
+                .when(*last, |d| d.border_b_1());
+            let el = table_controls(el, ix, *last, rcx);
             row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
         }
         Row::ListItem { block, item, last } => {
@@ -574,19 +576,73 @@ fn list_item_row(
     row
 }
 
+// Bound the sample so a virtualized table never measures its entire body.
+pub(crate) fn table_width(block: &Block) -> f32 {
+    let Block::Table { header, rows, .. } = block else {
+        unreachable!()
+    };
+    let chars = header
+        .iter()
+        .chain(rows.iter().take(16).flatten())
+        .map(|cell| cell.text.len())
+        .max()
+        .unwrap_or(0)
+        .clamp(5, 80);
+    (chars as f32 * 9. + 19.) * header.len() as f32
+}
+
+fn table_controls(row: gpui::Div, ix: usize, last: bool, rcx: &RenderCx) -> AnyElement {
+    let button = |column: bool| {
+        let viewer = rcx.viewer.clone();
+        div()
+            .absolute()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(column, |d| d.right(px(-21.)).top_0().w(px(20.)).h_full())
+            .when(!column, |d| d.bottom(px(-17.)).left_0().h(px(16.)).w_full())
+            .cursor_pointer()
+            .rounded_sm()
+            .text_sm()
+            .text_color(rcx.theme.muted)
+            .opacity(0.)
+            .group_hover("table-row", |s| s.opacity(1.))
+            .hover(|s| s.opacity(1.).bg(rcx.theme.hover).text_color(rcx.theme.fg))
+            .child("+")
+            .debug_selector(move || {
+                if column {
+                    "add-column".into()
+                } else {
+                    "add-row".into()
+                }
+            })
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                viewer
+                    .update(cx, |view, cx| view.extend_table(ix, column, cx))
+                    .ok();
+            })
+    };
+    row.relative()
+        .group("table-row")
+        .child(button(true))
+        .when(last, |d| d.child(button(false)))
+        .into_any_element()
+}
+
 fn table_row(
     aligns: &[Align],
     cells: &[RichText],
     head: bool,
     rcx: &RenderCx,
     c: &mut Cx,
+    mut active: Option<(usize, AnyElement)>,
 ) -> gpui::Div {
     let t = &rcx.theme;
     div()
         .flex()
         .flex_row()
         .w_full()
-        .when(head, |d| d.bg(t.code_bg))
         .children(cells.iter().enumerate().map(|(i, cell)| {
             let align = match aligns.get(i) {
                 Some(Align::Center) => TextAlign::Center,
@@ -598,15 +654,20 @@ fn table_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .px_3()
-                .py_1p5()
+                .px_2()
+                .py(px(2.))
+                .min_h(px(29.))
                 .when(divider, |d| d.border_l_1().border_color(t.border))
                 .text_align(align)
                 // A no-op outside tests (GPUI's `test-support`).
                 .debug_selector(move || {
                     format!("cell-{i}-{align:?}{}", if divider { "|" } else { "" })
                 })
+                .cursor_text()
                 .child(c.at(i, |c| {
+                    if let Some((_, editor)) = active.take_if(|(col, _)| *col == i) {
+                        return editor;
+                    }
                     rich_text(
                         cell,
                         if head {
@@ -710,10 +771,10 @@ fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyE
                 .border_1()
                 .border_color(t.border)
                 .rounded_md()
-                .child(c.at(0, |c| table_row(aligns, header, true, rcx, c)));
+                .child(c.at(0, |c| table_row(aligns, header, true, rcx, c, None)));
             for (i, r) in rows.iter().enumerate() {
                 el = el.child(
-                    c.at(i + 1, |c| table_row(aligns, r, false, rcx, c))
+                    c.at(i + 1, |c| table_row(aligns, r, false, rcx, c, None))
                         .border_t_1()
                         .border_color(t.border),
                 );

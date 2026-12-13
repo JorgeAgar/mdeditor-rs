@@ -92,7 +92,11 @@ impl Editor {
     pub(super) fn select_at(&mut self, at: usize, e: &MouseDownEvent) {
         let b = &mut self.buffer;
         if e.click_count >= 2 {
-            let line = b.line(b.row(at));
+            let line = self
+                .live
+                .as_ref()
+                .filter(|l| l.cell.is_some())
+                .map_or_else(|| b.line(b.row(at)), |l| l.range.clone());
             let range = if e.click_count == 2 {
                 let word = selection::word_at(&b.text[line.clone()], at.min(line.end) - line.start);
                 word.start + line.start..word.end + line.start
@@ -277,6 +281,11 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if e.keystroke.key == "escape" && self.menu.take().is_some() {
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         if (m.control || m.platform) && matches!(key, "x" | "v" | "z" | "y" | "b" | "i" | "k" | "a")
@@ -298,6 +307,17 @@ impl Viewer {
             return;
         }
         let b = &mut ed.buffer;
+        let cell = ed.live.as_ref().filter(|l| l.cell.is_some());
+        if let Some(l) = cell
+            && l.cell
+                .unwrap()
+                .key(b, l.range.clone(), key, m.shift, m.control || m.platform)
+        {
+            self.reveal_caret();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let code = ed.live.as_ref().and_then(|l| l.code.as_ref());
         let sel = b.selection();
         if m.control || m.platform {
@@ -327,7 +347,11 @@ impl Viewer {
                 }
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|v| v.text()) {
-                        b.edit(sel, &text);
+                        if cell.is_some() {
+                            b.edit(sel, &table::encode(&text))
+                        } else {
+                            b.edit(sel, &text);
+                        }
                     }
                 }
                 "z" => b.history(m.shift),
@@ -471,7 +495,11 @@ impl EntityInputHandler for Viewer {
                 .map(|r| Buffer::bytes(&b.text, r.start)..Buffer::bytes(&b.text, r.end))
                 .or_else(|| b.marked.take())
                 .unwrap_or_else(|| b.selection());
-            if direct
+            if ed.live.as_ref().is_some_and(|l| l.cell.is_some())
+                && text.contains(['|', '\r', '\n'])
+            {
+                b.edit(range, &table::encode(text));
+            } else if direct
                 && b.virtual_line.is_none()
                 && !ed.live.as_ref().is_some_and(|l| l.code.is_some())
             {

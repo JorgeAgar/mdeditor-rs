@@ -8,6 +8,7 @@ mod files;
 mod inline;
 mod live;
 mod position;
+mod table;
 use editor::Editor;
 
 use std::{
@@ -1284,6 +1285,7 @@ impl Viewer {
         .absolute()
         .size_0();
         let copy = self.has_selection();
+        let cell = self.tabs.active().and_then(Tab::live).and_then(|l| l.cell);
         div().child(close_menu).child(
             deferred(
                 anchored()
@@ -1301,30 +1303,44 @@ impl Viewer {
                             .rounded_md()
                             .shadow_md()
                             .text_sm()
-                            .child(
-                                item("menu-copy", "Copy", shortcut("C"), copy).when(copy, |d| {
-                                    d.on_mouse_down(
+                            .children(cell.into_iter().flat_map(|c| c.actions()).map(
+                                |(id, label, action)| {
+                                    item(id, label, String::new(), true).on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
+                                        cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.menu = None;
-                                            this.copy(cx);
-                                            cx.notify();
+                                            this.table_action(action, cx);
                                         }),
                                     )
-                                }),
-                            )
-                            .child(
-                                item("menu-select-all", "Select All", shortcut("A"), true)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.menu = None;
-                                            this.select_all(cx);
-                                        }),
-                                    ),
-                            ),
+                                },
+                            ))
+                            .when(cell.is_none(), |d| {
+                                d.child(item("menu-copy", "Copy", shortcut("C"), copy).when(
+                                    copy,
+                                    |d| {
+                                        d.on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.menu = None;
+                                                this.copy(cx);
+                                                cx.notify();
+                                            }),
+                                        )
+                                    },
+                                ))
+                                .child(
+                                    item("menu-select-all", "Select All", shortcut("A"), true)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.menu = None;
+                                                this.select_all(cx);
+                                            }),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .with_priority(1),
@@ -1587,18 +1603,29 @@ impl Render for Viewer {
                         list(tab.list.clone(), move |ix, window, cx| {
                             if let Some(row) = inline.as_ref().filter(|row| row.ix == ix) {
                                 let active = row.render(&rcx);
+                                if let Some(cell) = row.cell {
+                                    return render::render_row(
+                                        &doc,
+                                        &rows[ix],
+                                        ix,
+                                        &rcx,
+                                        window,
+                                        cx,
+                                        Some((cell.col, active)),
+                                    );
+                                }
                                 if row.trailing {
                                     return div()
                                         .w_full()
                                         .child(render::render_row(
-                                            &doc, &rows[ix], ix, &rcx, window, cx,
+                                            &doc, &rows[ix], ix, &rcx, window, cx, None,
                                         ))
                                         .child(active)
                                         .into_any_element();
                                 }
                                 return active;
                             }
-                            render::render_row(&doc, &rows[ix], ix, &rcx, window, cx)
+                            render::render_row(&doc, &rows[ix], ix, &rcx, window, cx, None)
                         })
                         .without_scroll_wheel()
                         .size_full(),
@@ -1741,7 +1768,14 @@ impl Render for Viewer {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                            if this.editor().is_none() && !this.tabs.is_empty() {
+                            let grid = this
+                                .tabs
+                                .active()
+                                .is_some_and(|tab| !tab.editing() && tab.is_table_at(e.position));
+                            if grid {
+                                this.live_click(e, cx);
+                            }
+                            if grid || this.editor().is_none() && !this.tabs.is_empty() {
                                 this.menu = Some(e.position);
                                 cx.notify();
                             }

@@ -44,7 +44,16 @@ The closing line stays editable until you leave it. Press **Enter** there
 to start a line outside the block. Use **Source** to edit hidden fences
 or the language label.
 
-**Ctrl+A** selects the whole note. Shift+Arrow extends a selection across
+Click a cell in a top-level table to edit it in Preview. **Tab** and
+**Shift+Tab** select the next or previous cell. **Enter** selects the cell
+below. Going past the last cell with Tab or past the bottom with Enter
+adds a row. Shift+Tab from the first cell adds a new header. **Shift+Enter**
+inserts a line break (`<br>`). Hover over a row and click **+** at the
+right to add a column or below the last row to add a row. Right-click a
+cell to insert or delete rows and columns or change column alignment.
+Use Source to edit the pipes directly.
+
+**Ctrl+A** selects the active cell’s text or, outside a table, the whole note. Shift+Arrow extends a selection across
 paragraphs. When replacing rendered text, use **Source** if formatting hides
 the selection boundaries or the same text occurs in multiple places.
 
@@ -104,7 +113,7 @@ the scrollbar or click its track to move a page.
 Text can be selected with the mouse, across paragraphs, lists, tables and code
 blocks: drag over it, double-click a word, triple-click a line, or
 Shift+click to extend. `Ctrl+C` copies it as plain text (table cells are
-separated by tabs), and a right click opens a menu with Copy and Select All.
+separated by tabs). Outside tables, right-click for Copy and Select All.
 On Linux the selection is also the primary selection, so a middle click
 pastes it elsewhere. Dragging across a link selects it instead of following
 it.

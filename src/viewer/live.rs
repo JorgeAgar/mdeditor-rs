@@ -8,6 +8,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 pub(super) struct Live {
     ix: usize,
     pub range: Range<usize>,
+    pub cell: Option<table::Cell>,
     pub code: Option<code::Code>,
     trailing: bool,
     rule: bool,
@@ -132,6 +133,17 @@ impl Tab {
         true
     }
 
+    pub(super) fn is_table_at(&self, p: Point<Pixels>) -> bool {
+        let ix = self.row_at(p.y);
+        self.rows
+            .block_and_offset(ix)
+            .is_some_and(|(block, _)| matches!(self.doc.blocks[block], Block::Table { .. }))
+            && self
+                .list
+                .bounds_for_item(ix)
+                .is_some_and(|bounds| bounds.contains(&p))
+    }
+
     fn row_at(&self, y: Pixels) -> usize {
         let top = self.list.logical_scroll_top().item_ix;
         (top..self.rows.len())
@@ -246,7 +258,12 @@ impl Tab {
                 && body.as_ref().is_none_or(|(range, _)| at > range.end));
         let mut code = None;
         let mut at = at;
-        let range = if after_fence {
+        let mut cell = self.table(low).filter(|_| !trailing);
+        let range = if let Some(cell) = &mut cell {
+            let range = cell.locate(b, at);
+            at = at.clamp(range.start, range.end);
+            range
+        } else if after_fence {
             at..at
         } else if trailing {
             b.lines[span.end]..b.line(line).end
@@ -279,6 +296,7 @@ impl Tab {
         ed.last_preview = None;
         ed.live = Some(Live {
             ix: low,
+            cell,
             rule: !trailing
                 && self
                     .rows
@@ -329,6 +347,9 @@ impl Tab {
                     if !outside {
                         code.refresh(raw)
                     }
+                } else if live.cell.is_some() {
+                    outside = lines_changed;
+                    live.spans = markdown::edit_spans(raw);
                 } else {
                     live.spans = markdown::edit_spans(raw);
                     // Keep a single soft break in the same paragraph. Moving it
@@ -456,11 +477,13 @@ impl Tab {
         let local = sel.start.saturating_sub(start).min(raw.len())
             ..sel.end.saturating_sub(start).min(raw.len());
         let marker = commands::prefix(raw)
-            .filter(|_| live.code.is_none())
+            .filter(|_| live.code.is_none() && live.cell.is_none())
             .filter(|p| !raw.contains('\n') && local.start >= p.len);
         let prefix = marker.as_ref().map_or(0, |p| p.len);
         let display = Rc::new(if live.code.is_some() {
             DisplayText::code(raw)
+        } else if live.cell.is_some() {
+            DisplayText::cell(raw, &live.spans, Some(local.clone()))
         } else {
             DisplayText::new(raw, &live.spans, Some(local.clone()), prefix)
         });
@@ -473,6 +496,7 @@ impl Tab {
                 .then_some(hashes as u8);
         Some(LiveRow {
             ix: live.ix,
+            cell: live.cell,
             heading,
             rule: live.rule,
             code: live.code.clone(),
@@ -497,6 +521,7 @@ impl Tab {
 
 pub(super) struct LiveRow {
     pub ix: usize,
+    pub cell: Option<table::Cell>,
     pub trailing: bool,
     code: Option<code::Code>,
     heading: Option<u8>,
@@ -614,6 +639,17 @@ impl LiveRow {
                 frame.into_any_element(),
             );
         }
+        if let Some(cell) = self.cell {
+            return div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .cursor_text()
+                .when(cell.row == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(text)
+                .child(overlay)
+                .into_any_element();
+        }
         let mut body = div()
             .relative()
             .w_full()
@@ -730,6 +766,35 @@ impl Viewer {
             cx.notify();
             return;
         }
+        if let Some(cell) = tab.table(ix)
+            && let Some(bounds) = tab.list.bounds_for_item(ix)
+        {
+            let col = cell.column(
+                bounds,
+                e.position.x,
+                render::table_width(&tab.doc.blocks[tab.rows[ix].block()]),
+            );
+            let ed = tab.editor.as_ref().unwrap();
+            if let Some(l) = tab
+                .live()
+                .filter(|l| l.ix == ix && l.cell.is_some_and(|c| c.col == col))
+            {
+                if let Some(at) = l.hit(&ed.buffer, e.position) {
+                    tab.editor.as_mut().unwrap().select_at(at, e);
+                }
+            } else if let Some(range) = cell.ranges(&ed.buffer).get(col) {
+                let raw = &ed.buffer.text[range.clone()];
+                let offset = hit
+                    .filter(|h| h.pos.key.0.last() == Some(&(col as u32)))
+                    .map_or(0, |h| {
+                        DisplayText::cell(raw, &markdown::edit_spans(raw), None)
+                            .source(h.pos.offset)
+                    });
+                tab.activate(range.start + selection::floor_boundary(raw, offset), false);
+            }
+            cx.notify();
+            return;
+        }
         if tab.toggle_task(ix, e.position) {
             cx.notify();
             return;
@@ -779,7 +844,7 @@ impl Viewer {
         let Some(live) = tab.live() else { return };
         let ix = tab.row_at(e.position.y);
         let b = &tab.editor.as_ref().unwrap().buffer;
-        let at = if ix == live.ix {
+        let at = if ix == live.ix || live.cell.is_some() {
             live.hit(b, e.position)
         } else {
             let range = tab.row_bytes(ix);

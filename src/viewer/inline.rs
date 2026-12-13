@@ -31,13 +31,34 @@ impl DisplayText {
     }
 
     pub fn new(raw: &str, spans: &[EditSpan], focus: Option<Range<usize>>, prefix: usize) -> Self {
+        Self::build(raw, spans, focus, prefix, false)
+    }
+
+    pub fn cell(raw: &str, spans: &[EditSpan], focus: Option<Range<usize>>) -> Self {
+        Self::build(raw, spans, focus, 0, true)
+    }
+
+    fn build(
+        raw: &str,
+        spans: &[EditSpan],
+        focus: Option<Range<usize>>,
+        prefix: usize,
+        cell: bool,
+    ) -> Self {
         let mut out = Self::default();
         let mut changes = Vec::new();
         if prefix > 0 {
             out.hidden.push(0..prefix);
         }
         let mut bars = Vec::new();
-        if raw.contains('>') || raw.contains("\r\n") {
+        if cell {
+            for (i, _) in raw.match_indices("<br>") {
+                out.hidden.push(i + 1..i + 4);
+            }
+            for (i, _) in raw.match_indices(r"\|") {
+                out.hidden.push(i..i + 1);
+            }
+        } else if raw.contains('>') || raw.contains("\r\n") {
             let mut start = 0;
             for line in raw.split('\n') {
                 let end = start + line.len();
@@ -111,6 +132,14 @@ impl DisplayText {
         out.text.push_str(&raw[from..]);
         if out.text.contains(['\r', '\t']) {
             out.text = out.text.replace('\r', "\n").replace('\t', " ");
+        }
+        if cell {
+            for (i, _) in raw.match_indices("<br>") {
+                let pos = out.display(i);
+                if out.text[pos..].starts_with('<') {
+                    out.text.replace_range(pos..pos + 1, "\n");
+                }
+            }
         }
         for (start, end) in bars {
             out.bars.push((out.display(start), out.display(end)));

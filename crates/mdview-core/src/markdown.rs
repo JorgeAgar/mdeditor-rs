@@ -1770,3 +1770,42 @@ mod tests {
         }
     }
 }
+
+/// Editable byte ranges in one already recognized GFM table line. Keep padding
+/// outside the editor, with a caret between spaces in an empty cell.
+pub fn table_cells(line: &str) -> Vec<Range<usize>> {
+    let trimmed = line.trim();
+    let mut start = line.len() - line.trim_start().len();
+    let end = start + trimmed.len();
+    start += usize::from(trimmed.starts_with('|'));
+    let mut cells = Vec::new();
+    let mut push = |a: usize, z: usize| {
+        let raw = &line[a..z];
+        let value = raw.trim();
+        let pad = if value.is_empty() {
+            raw.chars().next().map_or(0, char::len_utf8)
+        } else {
+            raw.len() - raw.trim_start().len()
+        };
+        cells.push(a + pad..a + pad + value.len());
+    };
+    let mut escaped = false;
+    for (i, byte) in line.bytes().enumerate().take(end).skip(start) {
+        if byte == b'|' && !escaped {
+            push(start, i);
+            start = i + 1;
+        }
+        escaped = byte == b'\\' && !escaped;
+    }
+    if start < end {
+        push(start, end);
+    }
+    cells
+}
+
+#[test]
+fn table_cell_offsets_keep_escaped_pipes_and_utf8() {
+    assert_eq!(table_cells("  | é |  |"), [4..6, 9..9]);
+    assert_eq!(table_cells(r"a\|b|c\\|d"), [0..4, 5..8, 9..10]);
+    assert_eq!(table_cells("||x||"), [1..1, 2..3, 4..4]);
+}

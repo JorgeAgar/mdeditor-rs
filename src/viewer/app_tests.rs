@@ -655,10 +655,9 @@ struct DocRows {
 
 impl Render for DocRows {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(920.)).children(
-            (0..self.rows.len())
-                .map(|ix| render::render_row(&self.doc, &self.rows[ix], ix, &self.rcx, window, cx)),
-        )
+        div().w(px(920.)).children((0..self.rows.len()).map(|ix| {
+            render::render_row(&self.doc, &self.rows[ix], ix, &self.rcx, window, cx, None)
+        }))
     }
 }
 
@@ -3492,7 +3491,7 @@ impl Render for CachedRows {
                         bounds.iter().map(|b| f32::from(b.size.height)).collect()
                 })
                 .children((0..rows.rows.len()).map(|ix| {
-                    render::render_row(&rows.doc, &rows.rows[ix], ix, &rows.rcx, window, cx)
+                    render::render_row(&rows.doc, &rows.rows[ix], ix, &rows.rcx, window, cx, None)
                 })),
         )
     }
@@ -5069,4 +5068,95 @@ fn tab_strip_keeps_long_tab_close_button_in_bounds() {
     assert!(close.right() <= cx.debug_bounds("mode-switch").unwrap().left());
     cx.simulate_click(close.center(), Default::default());
     assert_eq!(active(&v, cx).as_deref(), Some("short.md"));
+}
+
+#[test]
+fn preview_table_edit_keeps_grid_and_navigates_cells() {
+    let dir = TempDir::new("grid");
+    let path = dir.join("Test.md");
+    std::fs::write(
+        &path,
+        "| Name | Qty |\n| --- | ---: |\n| same | same |\n| pear | 34 |\n\nAfter",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let p = text_point(&v, cx, &[0, 1, 1], 2);
+    cx.simulate_click(p, Default::default());
+    let shown =
+        |cx: &mut VisualTestContext| with_tab(&v, cx, |t| t.live_row().unwrap().text.to_string());
+    assert_eq!(shown(cx), "same ");
+    let p = text_point(&v, cx, &[0, 1, 0], 2);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("home backspace end delete tab");
+    cx.simulate_input("12");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx), "34 ");
+    cx.simulate_input("56");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("kiwi");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("fruit");
+    cx.simulate_keystrokes("tab shift-tab");
+    assert_eq!(shown(cx), "kiwi\nfruit ");
+    cx.dispatch_action(Save);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "| Name | Qty |\n| --- | ---: |\n| same | 12 |\n| pear | 56 |\n| kiwi<br>fruit |  |\n\nAfter"
+    );
+}
+
+#[test]
+fn preview_table_menu_changes_structure_and_undo_restores_source() {
+    let dir = TempDir::new("table-actions");
+    let path = dir.join("Grid.md");
+    let source = "Name | Qty\r\n:--- | ---:\r\nA\\|B | 2\r\n";
+    std::fs::write(&path, source).unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let p = text_point(&v, cx, &[0, 1, 1], 0);
+    cx.simulate_mouse_down(p, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(p, MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    let add = cx.debug_bounds("column-left").unwrap();
+    cx.simulate_click(add.center(), Default::default());
+    let text = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    assert_eq!(
+        text(cx),
+        "| Name |  | Qty |\r\n| :--- | --- | ---: |\r\n| A\\|B |  | 2 |\r\n"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(cx), source);
+    cx.simulate_keystrokes("ctrl-y");
+    cx.simulate_keystrokes("ctrl-z");
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_input("Header");
+    assert_eq!(
+        text(cx),
+        "|  | Header |\r\n:--- | ---:\r\nName | Qty\r\nA\\|B | 2\r\n"
+    );
+}
+
+#[test]
+fn preview_table_edge_buttons_and_literal_pipes() {
+    let dir = TempDir::new("table-buttons");
+    let path = dir.join("Table.md");
+    std::fs::write(&path, "| A | B |\n|---|---|").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.run_until_parked();
+    let text = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+    };
+    let add = cx.debug_bounds("add-row").unwrap();
+    cx.simulate_click(add.center(), Default::default());
+    cx.simulate_input("α|β");
+    assert_eq!(text(cx), "| A | B |\n|---|---|\n| α\\|β |  |");
+    cx.simulate_keystrokes("left left delete");
+    assert_eq!(text(cx), "| A | B |\n|---|---|\n| αβ |  |");
+    cx.run_until_parked();
+    let add = cx.debug_bounds("add-column").unwrap();
+    cx.simulate_click(add.center(), Default::default());
+    assert_eq!(text(cx), "| A | B |  |\n| --- | --- | --- |\n| αβ |  |  |");
 }

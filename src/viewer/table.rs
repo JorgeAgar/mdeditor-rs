@@ -1,0 +1,389 @@
+//! Source positions for editing one cell of a virtualized top-level table.
+use super::{buffer::Buffer, *};
+use std::ops::Range;
+
+#[derive(Clone, Copy)]
+pub(super) struct Cell {
+    first: usize,
+    last: usize,
+    cols: usize,
+    pub row: usize,
+    pub col: usize,
+}
+
+impl Tab {
+    pub(super) fn table(&self, ix: usize) -> Option<Cell> {
+        let (block, row) = self.rows.block_and_offset(ix)?;
+        let Block::Table { header, rows, .. } = &self.doc.blocks[block] else {
+            return None;
+        };
+        let b = &self.editor.as_ref()?.buffer;
+        Some(Cell {
+            first: self.source_line(b, ix - row),
+            last: rows.len(),
+            cols: header.len(),
+            row,
+            col: 0,
+        })
+    }
+}
+
+impl Cell {
+    fn line(self) -> usize {
+        self.first + self.row + usize::from(self.row != 0)
+    }
+
+    pub fn ranges(self, b: &Buffer) -> Vec<Range<usize>> {
+        let line = b.line(self.line());
+        markdown::table_cells(&b.text[line.clone()])
+            .into_iter()
+            .map(|r| line.start + r.start..line.start + r.end)
+            .take(self.cols)
+            .collect()
+    }
+
+    pub fn locate(&mut self, b: &Buffer, at: usize) -> Range<usize> {
+        let ranges = self.ranges(b);
+        self.col = ranges.iter().rposition(|r| r.start <= at).unwrap_or(0);
+        ranges.get(self.col).cloned().unwrap_or(at..at)
+    }
+
+    pub fn column(self, bounds: Bounds<Pixels>, x: Pixels, max_width: f32) -> usize {
+        let width = (f32::from(bounds.size.width).min(render::CONTENT_MAX_WIDTH) - 64.).max(1.);
+        let left = f32::from(bounds.center().x) - width / 2.;
+        (((f32::from(x) - left) / width.min(max_width) * self.cols as f32) as usize)
+            .min(self.cols - 1)
+    }
+
+    // One displayed character may occupy several Markdown bytes.
+    fn token(b: &Buffer, range: &Range<usize>, back: bool) -> Option<Range<usize>> {
+        for token in ["<br>", r"\|"] {
+            if back && b.text[range.start..b.head].ends_with(token) {
+                return Some(b.head - token.len()..b.head);
+            }
+            if !back && b.text[b.head..range.end].starts_with(token) {
+                return Some(b.head..b.head + token.len());
+            }
+        }
+        None
+    }
+
+    fn append(self, b: &mut Buffer) {
+        let end = b.line(self.first + self.last + 1).end;
+        b.edit(
+            end..end,
+            &format!("{}|{}", b.line_ending(), "  |".repeat(self.cols)),
+        );
+    }
+
+    fn prepend(self, b: &mut Buffer) {
+        let head = b.line(self.first);
+        let sep = b.line(self.first + 1);
+        let nl = b.line_ending();
+        let text = format!(
+            "|{}{nl}{}{nl}{}",
+            "  |".repeat(self.cols),
+            &b.text[sep.clone()],
+            &b.text[head.clone()]
+        );
+        b.edit(head.start..sep.end, &text);
+    }
+
+    pub fn key(
+        mut self,
+        b: &mut Buffer,
+        range: Range<usize>,
+        key: &str,
+        shift: bool,
+        cmd: bool,
+    ) -> bool {
+        let selection = b.selection();
+        let mut go = |at| b.goto(at, shift);
+        match (cmd, key) {
+            (true, "a") => {
+                b.goto(range.start, false);
+                b.goto(range.end, true);
+            }
+            (true, "left") => {
+                let at = b.word_left().max(range.start);
+                b.goto(at, shift);
+            }
+            (true, "right") => {
+                let at = b.word_right().min(range.end);
+                b.goto(at, shift);
+            }
+            (false, "home") => go(range.start),
+            (false, "end") => go(range.end),
+            (false, "enter") if shift => b.edit(selection, "<br>"),
+            (false, "backspace" | "delete") if selection.is_empty() => {
+                let back = key == "backspace";
+                if (back && b.head == range.start) || (!back && b.head == range.end) {
+                    return true;
+                }
+                if let Some(token) = Self::token(b, &range, back) {
+                    b.edit(token, "");
+                } else {
+                    return false;
+                }
+            }
+            (false, "tab" | "enter" | "left" | "right" | "up" | "down") => {
+                let select = matches!(key, "tab" | "enter");
+                let back = key == "left" || key == "up" || key == "tab" && shift;
+                let vertical = matches!(key, "enter" | "up" | "down");
+                if !vertical && !select {
+                    if !selection.is_empty() && !shift {
+                        return false;
+                    }
+                    if let Some(token) = Self::token(b, &range, back) {
+                        b.goto(if back { token.start } else { token.end }, shift);
+                        return true;
+                    }
+                    if (back && b.head > range.start) || (!back && b.head < range.end) {
+                        return false;
+                    }
+                }
+                if !select && shift {
+                    return true;
+                }
+                let offset = b.text[range.start..b.head].chars().count();
+                if !vertical && back && self.col > 0 {
+                    self.col -= 1
+                } else if !vertical && !back && self.col + 1 < self.cols {
+                    self.col += 1
+                } else {
+                    if !vertical {
+                        self.col = if back { self.cols - 1 } else { 0 };
+                    }
+                    if back {
+                        if self.row > 0 {
+                            self.row -= 1
+                        } else if select {
+                            self.prepend(b)
+                        } else {
+                            if self.first > 0 {
+                                b.goto(b.line(self.first - 1).end, false)
+                            }
+                            return true;
+                        }
+                    } else {
+                        if self.row == self.last {
+                            if select {
+                                self.append(b)
+                            } else {
+                                if let Some(&at) = b.lines.get(self.first + self.last + 2) {
+                                    b.goto(at, false)
+                                }
+                                return true;
+                            }
+                        }
+                        self.row += 1;
+                    }
+                }
+                if let Some(dest) = self.ranges(b).get(self.col) {
+                    if select {
+                        b.goto(dest.start, false);
+                        b.goto(dest.end, true)
+                    } else if vertical {
+                        let at = b.text[dest.clone()]
+                            .char_indices()
+                            .nth(offset)
+                            .map_or(dest.end, |(i, _)| dest.start + i);
+                        b.goto(at, false)
+                    } else {
+                        b.goto(if back { dest.end } else { dest.start }, false)
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub(super) fn encode(text: &str) -> String {
+    let mut value = String::new();
+    let mut escaped = false;
+    for c in text.replace("\r\n", "\n").chars() {
+        match c {
+            '\n' | '\r' => value.push_str("<br>"),
+            '|' if !escaped => value.push_str(r"\|"),
+            _ => value.push(c),
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    value
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Above,
+    Below,
+    Left,
+    Right,
+    DeleteRow,
+    DeleteColumn,
+    Align(&'static str),
+}
+
+impl Cell {
+    pub fn actions(self) -> Vec<(&'static str, &'static str, Action)> {
+        use Action::*;
+        let mut items = vec![
+            ("row-above", "Insert row above", Above),
+            ("row-below", "Insert row below", Below),
+            ("column-left", "Insert column left", Left),
+            ("column-right", "Insert column right", Right),
+            ("align-left", "Align left", Align(":---")),
+            ("align-center", "Align center", Align(":---:")),
+            ("align-right", "Align right", Align("---:")),
+        ];
+        if self.last > 0 {
+            items.push(("delete-row", "Delete row", DeleteRow));
+        }
+        if self.cols > 1 {
+            items.push(("delete-column", "Delete column", DeleteColumn));
+        }
+        items
+    }
+
+    // Keep row/column edits in one undo record. Treat the separator as a
+    // separate row so promoting or demoting a header preserves alignment.
+    fn change(mut self, b: &mut Buffer, action: Action) {
+        use Action::*;
+        let start = b.lines[self.first];
+        let end = b.line(self.first + self.last + 1).end;
+        let mut lines: Vec<_> = (self.first..=self.first + self.last + 1)
+            .map(|i| b.text[b.line(i)].to_owned())
+            .collect();
+        let sep = lines.remove(1);
+        match action {
+            Above | Below => {
+                self.row += usize::from(matches!(action, Below));
+                lines.insert(self.row, format!("|{}", "  |".repeat(self.cols)));
+            }
+            DeleteRow => {
+                lines.remove(self.row);
+                self.row = self.row.min(lines.len() - 1);
+            }
+            _ => {}
+        }
+        lines.insert(1, sep);
+        if matches!(action, Left | Right | DeleteColumn | Align(_)) {
+            self.col += usize::from(matches!(action, Right));
+            for (i, line) in lines.iter_mut().enumerate() {
+                if matches!(action, Align(_)) && i != 1 {
+                    continue;
+                }
+                let mut cells: Vec<_> = markdown::table_cells(line)
+                    .into_iter()
+                    .map(|r| &line[r])
+                    .collect();
+                cells.resize(cells.len().max(self.cols), "");
+                match action {
+                    Left | Right => cells.insert(self.col, if i == 1 { "---" } else { "" }),
+                    DeleteColumn => {
+                        cells.remove(self.col);
+                    }
+                    Align(marker) => cells[self.col] = marker,
+                    _ => unreachable!(),
+                }
+                *line = format!("| {} |", cells.join(" | "));
+            }
+            if matches!(action, DeleteColumn) {
+                self.col = self.col.min(self.cols - 2);
+            } else if matches!(action, Left | Right) {
+                self.cols += 1;
+            }
+        }
+        b.edit(start..end, &lines.join(b.line_ending()));
+        if let Some(dest) = self.ranges(b).get(self.col) {
+            b.goto(dest.start, false);
+        }
+    }
+}
+
+impl Viewer {
+    pub(crate) fn extend_table(&mut self, ix: usize, column: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.active_mut()
+            && tab.ensure_editor()
+            && let Some(mut cell) = tab.table(ix)
+        {
+            cell.col = if column { cell.cols - 1 } else { 0 };
+            let b = &mut tab.editor.as_mut().unwrap().buffer;
+            if column {
+                cell.change(b, Action::Right);
+            } else {
+                cell.append(b);
+                cell.row += 1;
+                b.goto(cell.ranges(b)[0].start, false);
+            }
+            let at = b.head;
+            tab.activate(at, true);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn table_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(tab) = self.tabs.active_mut()
+            && let Some(cell) = tab.live().and_then(|l| l.cell)
+        {
+            let b = &mut tab.editor.as_mut().unwrap().buffer;
+            cell.change(b, action);
+            let at = b.head;
+            tab.activate(at, true);
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action::*, *};
+
+    #[test]
+    fn table_commands_preserve_alignment_and_surrounding_prose() {
+        let source = "Before\n\n| A | B |\n| :--- | ---: |\n| x | y |\n\nAfter";
+        let cell = Cell {
+            first: 2,
+            last: 1,
+            cols: 2,
+            row: 1,
+            col: 1,
+        };
+        for (action, grid) in [
+            (Above, "| A | B |\n| :--- | ---: |\n|  |  |\n| x | y |"),
+            (Below, "| A | B |\n| :--- | ---: |\n| x | y |\n|  |  |"),
+            (DeleteRow, "| A | B |\n| :--- | ---: |"),
+            (DeleteColumn, "| A |\n| :--- |\n| x |"),
+            (Align(":---:"), "| A | B |\n| :--- | :---: |\n| x | y |"),
+            (Right, "| A | B |  |\n| :--- | ---: | --- |\n| x | y |  |"),
+            (Left, "| A |  | B |\n| :--- | --- | ---: |\n| x |  | y |"),
+        ] {
+            let mut b = Buffer::new(source.into());
+            cell.change(&mut b, action);
+            assert_eq!(b.text, format!("Before\n\n{grid}\n\nAfter"));
+            b.history(false);
+            assert_eq!(b.text, source);
+        }
+        assert_eq!(cell.actions().len(), 9);
+        assert_eq!(
+            Cell {
+                last: 0,
+                cols: 1,
+                ..cell
+            }
+            .actions()
+            .len(),
+            7
+        );
+    }
+
+    #[test]
+    fn table_paste_keeps_breaks_and_literal_pipes_in_one_cell() {
+        assert_eq!(
+            encode("one|two\r\n三\\|4\rfive\n"),
+            "one\\|two<br>三\\|4<br>five<br>"
+        );
+    }
+}

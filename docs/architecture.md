@@ -9,7 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), inline.rs (display offsets), commands.rs (Markdown editing)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), inline.rs (display offsets), commands.rs (Markdown editing)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -64,6 +64,9 @@ flowchart TD
     main --> cli
     main --> viewer
     viewer -->|Click or type in Preview| live["live.rs: editable Markdown row"]
+    live --> table["table.rs: cell ranges, navigation and row/column edits"]
+    table --> buffer
+    table -->|table_cells| markdown
     live --> code["code.rs: fenced body and active chunk tokens"]
     code -->|Possible closing fence on an edited line| markdown
     code --> position

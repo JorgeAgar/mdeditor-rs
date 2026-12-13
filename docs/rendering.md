@@ -15,6 +15,9 @@ flowchart LR
     S -->|"DisplayText hides inactive markers"| A
     B -->|"Quote prefix positions"| Q["Quote bars and active markers"]
     Q --> A
+    B -->|"markdown::table_cells"| T["Active table cell"]
+    T --> A
+    A -->|"Replace just one cell"| E
     B -->|"Fenced code body"| C["DisplayText::code and syntax tokens"]
     C -->|Possible fence or edit to active closing line| P
     C --> A
@@ -36,6 +39,15 @@ keeps its inline formatting and the rule starts at the first dash in the
 source. The standard `markdown::parse` path keeps CommonMark headings.
 When the rule has focus the caret overlay draws a line after the editable
 markers. Leaving the row shows the full-width divider.
+
+Top-level tables keep their virtual rows while editing. The renderer sizes
+the grid using the header and up to 16 body rows. Only the active cell
+receives the editor overlay. On demand, `markdown::table_cells` returns
+the source ranges between unescaped pipes, excluding padding. The header
+and body share a column count. Navigation skips the alignment line.
+`DisplayText::cell` maps line breaks and escaped pipes to display positions.
+Tab and Enter select the destination contents. Shift+Enter stores `<br>`.
+The **+** controls append a row or column. The cell menu changes rows, columns and alignment in one undo step.
 
 For prose, `viewer/live.rs` replaces one row with wrapped Markdown.
 A single soft break stays in the paragraph. When the caret moves to a blank
