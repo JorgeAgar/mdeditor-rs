@@ -454,7 +454,10 @@ sequenceDiagram
 ```
 
 The image is rasterized at the window's scale factor (capped at 4096 px per
-side) and shown at its logical size.
+side) and shown at its logical size. Mermaid's `fontdb` database and UI font
+metrics are shared across concurrent Mermaid renders and released once no
+Mermaid jobs remain pending, then freed allocator pages are trimmed back to
+the OS on Linux/glibc.
 
 The cache key is the kind, the source, light/dark, and the scale factor, so
 switching tabs or reloading an unchanged file never re-renders. Old entries

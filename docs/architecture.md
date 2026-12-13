@@ -292,7 +292,7 @@ flowchart LR
     end
     subgraph Long["Long-lived"]
         IPC["IPC listener: Unix socket / Windows pipe"]
-        BG["GPUI background executor<br/>(sized to the number of CPUs)<br/>also renders math and diagrams"]
+        BG["GPUI background executor<br/>(up to 4 threads on Linux)<br/>also renders math and diagrams"]
     end
     IPC -->|"mpsc channel: Vec of PathBuf"| UI
     P -->|"join() before the window opens"| UI
