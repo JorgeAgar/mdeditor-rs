@@ -21,13 +21,28 @@ pub(super) fn last(b: &Buffer, row: usize) -> usize {
     previous(&b.text, line.end).max(line.start)
 }
 
-pub(super) fn word(text: &str, mut at: usize, key: &str) -> usize {
-    let class = |i: usize| match text[i..].chars().next() {
+fn word_class(text: &str, i: usize, key: &str) -> u8 {
+    match text[i..].chars().next() {
         None => 0,
         Some(c) if c.is_whitespace() => 0,
         Some(c) if c.is_alphanumeric() || c == '_' || matches!(key, "W" | "E" | "B") => 1,
         _ => 2,
-    };
+    }
+}
+
+pub(super) fn first_word_end(text: &str, key: &str) -> usize {
+    let mut at = 0;
+    while at < text.len() && word_class(text, at, key) == 0 {
+        at = next(text, at);
+    }
+    while at < text.len() && word_class(text, next(text, at), key) == word_class(text, at, key) {
+        at = next(text, at);
+    }
+    at
+}
+
+pub(super) fn word(text: &str, mut at: usize, key: &str) -> usize {
+    let class = |i: usize| word_class(text, i, key);
     let left = |i| previous(text, i);
     let right = |i| next(text, i);
     match key {
@@ -162,5 +177,12 @@ mod tests {
             assert_eq!(target(&b, key, 2), Some(at), "{key}");
             b.goto(at, false);
         }
+        assert_eq!(first_word_end("bar", "e"), 2);
+        assert_eq!(first_word_end("a b", "e"), 0);
+        assert_eq!(first_word_end("foo.bar", "e"), 2);
+        assert_eq!(first_word_end("foo.bar", "E"), 6);
+        assert_eq!(first_word_end("  foo", "e"), 4);
+        assert_eq!(first_word_end("a", "e"), 0);
+        assert_eq!(first_word_end("", "e"), 0);
     }
 }

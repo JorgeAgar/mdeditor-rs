@@ -180,45 +180,14 @@ impl Tab {
         let b = &mut self.editor.as_mut().unwrap().buffer;
         let first_line = b.row(range.start);
         let last_line = b.row(range.end.saturating_sub(1).max(range.start));
-        let mut seen = 0;
-        let mut fence: Option<(u8, usize)> = None;
-        for row in first_line..=last_line {
-            let line = b.line(row);
-            let raw = &b.text[line.clone()];
-            let quote = commands::quote_prefix(raw);
-            let body = &raw[quote.len()..];
-            let trimmed = body.trim_start();
-            if let Some((ch, len)) = fence {
-                let n = trimmed.bytes().take_while(|&c| c == ch).count();
-                if n >= len && trimmed[n..].trim().is_empty() {
-                    fence = None;
-                }
-                continue;
-            }
-            if let Some(&ch) = trimmed
-                .as_bytes()
-                .first()
-                .filter(|c| matches!(c, b'`' | b'~'))
-            {
-                let n = trimmed.bytes().take_while(|&c| c == ch).count();
-                if n >= 3 && (ch == b'~' || !trimmed[n..].contains('`')) {
-                    fence = Some((ch, n));
-                    continue;
-                }
-            }
-            if let Some(prefix) = commands::prefix(body)
-                && let Some(done) = prefix.task
-            {
-                if seen == ordinal {
-                    let at = line.start + quote.len() + prefix.len - 3;
-                    b.edit(at..at + 1, if done { " " } else { "x" });
-                    self.preview();
-                    return true;
-                }
-                seen += 1;
-            }
-        }
-        false
+        let items = scan_list_lines(b, first_line, last_line, true);
+        let Some(&(_, marker_end, Some(done))) = items.get(ordinal) else {
+            return false;
+        };
+        let at = marker_end - 3;
+        b.edit(at..at + 1, if done { " " } else { "x" });
+        self.preview();
+        true
     }
 
     pub(super) fn is_table_at(&self, p: Point<Pixels>) -> bool {
@@ -334,13 +303,15 @@ impl Tab {
         let b = &self.editor.as_ref().unwrap().buffer;
         let range = self.row_bytes(ix);
         let first = b.row(range.start);
-        let last = b.row(range.end);
+        let last = b.row(range.end.saturating_sub(1).max(range.start));
         if first == last {
             return Vec::new();
         }
         let mut paths = Vec::new();
         collect_row_items(&self.doc, &self.rows[ix], &mut paths, false);
-        let lines = (first..=last).filter(|&row| commands::prefix(&b.text[b.line(row)]).is_some());
+        let lines = scan_list_lines(b, first, last, false)
+            .into_iter()
+            .map(|(row, _, _)| row);
         paths.into_iter().zip(lines).collect()
     }
 
@@ -352,10 +323,15 @@ impl Tab {
         {
             return range.clone();
         }
-        if let Some((_, line)) = self.list_lines(ix).into_iter().find(|(path, _)| {
+        let items = self.list_lines(ix);
+        if let Some(pos) = items.iter().position(|(path, _)| {
             key.0.len() == path.len() + 1 && key.0.starts_with(path) && key.0.last() == Some(&0)
         }) {
-            return b.line(line);
+            let start = b.lines[items[pos].1];
+            let end = items
+                .get(pos + 1)
+                .map_or_else(|| self.row_bytes(ix).end, |&(_, next)| b.line(next - 1).end);
+            return start..end;
         }
         self.row_bytes(ix)
     }
@@ -604,16 +580,7 @@ impl Tab {
                             .display(at.saturating_sub(row.start).min(raw.len())),
                 };
             }
-            let prefix = if let Some(p) = commands::prefix(raw) {
-                p.len
-            } else if raw.starts_with("[^")
-                && let Some(colon) = raw.find("]:")
-            {
-                let after = &raw[colon + 2..];
-                colon + 2 + after.len() - after.trim_start_matches([' ', '\t']).len()
-            } else {
-                raw.len() - raw.trim_start_matches('#').trim_start().len()
-            };
+            let prefix = rendered_prefix(raw);
             let display = DisplayText::new(raw, &markdown::edit_spans(raw), None, prefix);
             Pos {
                 key: selection::Key(path.into_iter().map(|i| i as u32).collect()),
@@ -907,10 +874,7 @@ impl Viewer {
         } else if tab.table(ix).is_some() {
             DisplayText::cell(raw, &markdown::edit_spans(raw), None)
         } else {
-            let prefix = commands::prefix(raw).map_or_else(
-                || raw.len() - raw.trim_start_matches('#').trim_start().len(),
-                |p| p.len,
-            );
+            let prefix = rendered_prefix(raw);
             DisplayText::new(raw, &markdown::edit_spans(raw), None, prefix)
         };
         ed.vim.display_ranges(&ed.buffer, range, &display)
@@ -1156,6 +1120,77 @@ fn source_offset(raw: &str, visible: &str, at: usize) -> usize {
         return start + at.clamp(word.start, word.end) - word.start;
     }
     selection::floor_boundary(raw, at.min(raw.len()))
+}
+
+fn rendered_prefix(raw: &str) -> usize {
+    let quote = commands::quote_prefix(raw).len();
+    let rest = &raw[quote..];
+    let body = rest.strip_prefix('\u{feff}').unwrap_or(rest);
+    let bom = rest.len() - body.len();
+    let extra = if let Some(p) = commands::prefix(rest) {
+        p.len
+    } else if body.starts_with("[^")
+        && let Some(colon) = body.find("]:")
+    {
+        let ws = body[colon + 2..]
+            .bytes()
+            .take_while(|&b| matches!(b, b' ' | b'\t'))
+            .count();
+        bom + colon + 2 + ws
+    } else {
+        let hashes = body.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && body[hashes..].starts_with([' ', '\t']) {
+            let ws = body[hashes..]
+                .bytes()
+                .take_while(|&b| matches!(b, b' ' | b'\t'))
+                .count();
+            bom + hashes + ws
+        } else {
+            bom
+        }
+    };
+    quote + extra
+}
+
+fn scan_list_lines(
+    b: &Buffer,
+    first: usize,
+    last: usize,
+    tasks_only: bool,
+) -> Vec<(usize, usize, Option<bool>)> {
+    let mut out = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    for row in first..=last {
+        let line = b.line(row);
+        let raw = &b.text[line.clone()];
+        let quote = commands::quote_prefix(raw);
+        let body = &raw[quote.len()..];
+        let trimmed = body.trim_start();
+        if let Some((ch, len)) = fence {
+            let n = trimmed.bytes().take_while(|&c| c == ch).count();
+            if n >= len && trimmed[n..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(&ch) = trimmed
+            .as_bytes()
+            .first()
+            .filter(|c| matches!(c, b'`' | b'~'))
+        {
+            let n = trimmed.bytes().take_while(|&c| c == ch).count();
+            if n >= 3 && (ch == b'~' || !trimmed[n..].contains('`')) {
+                fence = Some((ch, n));
+                continue;
+            }
+        }
+        if let Some(prefix) = commands::prefix(body)
+            && (!tasks_only || prefix.task.is_some())
+        {
+            out.push((row, line.start + quote.len() + prefix.len, prefix.task));
+        }
+    }
+    out
 }
 
 fn collect_row_items(

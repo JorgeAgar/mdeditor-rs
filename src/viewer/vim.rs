@@ -513,12 +513,20 @@ impl Viewer {
                 if back && from == 0 || !back && at == display.text.len() {
                     if let Some(cell) = live.cell {
                         if let Some(next) = cell.adjacent_text(b, back) {
-                            let dest = if back {
-                                next.start + motion::word(&b.text[next.clone()], next.len(), &key)
+                            let next_raw = &b.text[next.clone()];
+                            let next_display = inline::DisplayText::cell(
+                                next_raw,
+                                &markdown::edit_spans(next_raw),
+                                None,
+                            );
+                            let disp_at = if back {
+                                motion::word(&next_display.text, next_display.text.len(), &key)
+                            } else if matches!(key.as_str(), "e" | "E") {
+                                motion::first_word_end(&next_display.text, &key)
                             } else {
-                                next.start
+                                next_display.text.len() - next_display.text.trim_start().len()
                             };
-                            b.goto(dest, false);
+                            b.goto(next.start + next_display.source(disp_at), false);
                         } else {
                             let line = b.line(b.row(b.head));
                             let edge = if back { line.start } else { line.end };
@@ -558,6 +566,29 @@ impl Viewer {
                     );
                 }
                 return true;
+            }
+            if live.cell.is_some()
+                && !ed.vim.visual()
+                && !matches!(
+                    key.as_str(),
+                    "i" | "a"
+                        | "v"
+                        | "V"
+                        | "ctrl-v"
+                        | "gv"
+                        | "g"
+                        | "gg"
+                        | "G"
+                        | "ctrl-d"
+                        | "ctrl-u"
+                        | "ctrl-f"
+                        | "ctrl-b"
+                        | "u"
+                        | "ctrl-r"
+                        | ":"
+                )
+            {
+                self.toggle(cx);
             }
         }
         let line_height = self

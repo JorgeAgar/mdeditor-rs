@@ -6547,3 +6547,145 @@ fn vim_preview_word_never_materializes_missing_cells() {
         assert!(b.text[b.head..].starts_with("four"));
     });
 }
+
+#[test]
+fn wrapped_list_item_click_and_drag_edit_continuation_line() {
+    let dir = TempDir::new("wrapped-list");
+    let path = dir.join("list.md");
+    std::fs::write(&path, "- First line\n  second line\n").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // Click inside "second" on line 1 (visible text is "First line second line").
+    let click = text_point(&v, cx, &[0, 0, 0], "First line sec".len());
+    cx.simulate_click(click, Default::default());
+    cx.simulate_input("X");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "- First line\n  secXond line\n"
+    );
+
+    // Exit live editing, drag-select "secXond" on line 1, and replace it.
+    cx.simulate_keystrokes("escape");
+    let start = text_point(&v, cx, &[0, 0, 0], "First line ".len());
+    let end = text_point(&v, cx, &[0, 0, 0], "First line secXond".len());
+    drag(cx, start, end);
+    cx.simulate_input("updated");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
+        "- First line\n  updated line\n"
+    );
+}
+
+#[test]
+fn nested_list_lines_skip_fenced_code_and_include_quoted_items() {
+    let (v, cx, _dir) = vim_preview_doc(
+        "- Parent\n  ```\n\n  foo\n  - fake\n  ```\n  ~~~a`b\n  - tilde-fake\n  ~~~\n  `inline\n  - Real\n\n- Outer\n  > - Quoted\n  - After\n",
+    );
+    // Click on "Real" (block 0, item 0, block 4 = nested list, item 0, block 0).
+    let real = text_point(&v, cx, &[0, 0, 4, 0, 0], 1);
+    cx.simulate_click(real, Default::default());
+    with_tab(&v, cx, |t| {
+        assert_eq!(
+            t.list_lines(0)
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect::<Vec<_>>(),
+            [0, 10]
+        );
+        assert_eq!(
+            t.list_lines(1)
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect::<Vec<_>>(),
+            [12, 13, 14]
+        );
+    });
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("!");
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .buffer
+        .text
+        .contains("  - R!eal")));
+}
+
+#[test]
+fn vim_preview_table_destructive_normal_opens_source_and_cell_motions_align() {
+    let (v, cx, _dir) = vim_preview_doc(
+        "| one | **two** | three |\n| --- | --- | --- |\n| a | b | c |\n\nplain text",
+    );
+    // `e` from end of `one` crosses into `**two**` and lands on visible `o`, not `t` or `*`.
+    cx.simulate_keystrokes("e e");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        assert!(
+            b.text[b.head..].starts_with("o**"),
+            "expected caret on `o` of `**two**`, got {:?}",
+            &b.text[b.head..]
+        );
+    });
+    // `w` into `three`, then `b` back into `**two**` lands on visible `t`, not closing `**`.
+    cx.simulate_keystrokes("w b");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        assert!(
+            b.text[b.head..].starts_with("two**"),
+            "expected caret on `t` of `**two**`, got {:?}",
+            &b.text[b.head..]
+        );
+    });
+    // Visual commands inside a table cell stay in Preview.
+    cx.simulate_keystrokes("v y");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    // Normal-mode edits on a non-table paragraph also stay in Preview.
+    cx.simulate_keystrokes("shift-g x");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    // Destructive line-scoped Normal command (`D`) inside a cell toggles to Source instead
+    // of silently deleting pipes in Preview.
+    cx.simulate_keystrokes("g g shift-d");
+    assert!(with_tab(&v, cx, |t| t.editing()));
+}
+
+#[test]
+fn vim_preview_visual_ranges_align_with_bom_footnotes_quotes_and_hashtags() {
+    let (v, cx, _dir) = vim_preview_doc(
+        "\u{feff}#  Title\n\n#hashtag\n\n> - quoted\n\n[^1]:   note\n\n- parent\n  - child\n  - leaf",
+    );
+    // Select only the child line (`  - child`) and verify `parent`'s text_range stops before it.
+    cx.simulate_keystrokes("g g 9 j shift-v");
+    cx.update(|_, cx| {
+        let viewer = v.read(cx);
+        assert!(
+            viewer
+                .visual_ranges(4, &selection::Key(vec![4, 0, 0]))
+                .is_empty(),
+            "parent list item range must not spill into nested child line"
+        );
+        let child = 0.."child".len();
+        assert_eq!(
+            viewer.visual_ranges(4, &selection::Key(vec![4, 0, 1, 0, 0])),
+            std::slice::from_ref(&child)
+        );
+    });
+    cx.simulate_keystrokes("escape g g shift-v shift-g");
+    cx.update(|_, cx| {
+        let viewer = v.read(cx);
+        for (ix, key, expected) in [
+            (0, vec![0], "Title"),
+            (1, vec![1], "#hashtag"),
+            (2, vec![2, 0, 0, 0], "quoted"),
+            (3, vec![3, 0], "note"),
+        ] {
+            let range = 0..expected.len();
+            assert_eq!(
+                viewer.visual_ranges(ix, &selection::Key(key)),
+                std::slice::from_ref(&range),
+                "row {ix} ({expected})"
+            );
+        }
+    });
+}

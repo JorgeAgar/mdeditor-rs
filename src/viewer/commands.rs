@@ -76,18 +76,20 @@ impl Buffer {
         let quote = quote_prefix(raw);
         let body = &raw[quote.len()..];
         let content = line.start + quote.len();
+        let next_quote = quote.strip_prefix('\u{feff}').unwrap_or(quote);
         if sel.start < content {
             self.edit(sel, nl);
         } else if !plain && !quote.is_empty() && body.trim().is_empty() && sel.is_empty() {
             // Keep a separator so plain text can't become a lazy continuation.
             let parent = &quote[..quote.rfind('>').unwrap()];
-            self.edit(line, &format!("{parent}{nl}{parent}"));
+            let next_parent = parent.strip_prefix('\u{feff}').unwrap_or(parent);
+            self.edit(line, &format!("{parent}{nl}{next_parent}"));
         } else if let Some(p) = prefix(body)
             && sel.start >= content + p.len
             && (!plain || !quote.is_empty())
         {
             if plain {
-                self.edit(sel, &format!("{nl}{quote}{}", " ".repeat(p.len)));
+                self.edit(sel, &format!("{nl}{next_quote}{}", " ".repeat(p.len)));
                 return;
             }
             if body[p.len..].trim().is_empty() && sel.is_empty() {
@@ -99,14 +101,14 @@ impl Buffer {
                 // Keep a blank separator after a populated line so following
                 // prose cannot become a lazy continuation of the previous item.
                 let replacement = if after_content {
-                    format!("{nl}{quote}")
+                    format!("{nl}{next_quote}")
                 } else {
                     String::new()
                 };
                 self.edit(content..line.end, &replacement);
                 return;
             }
-            let mut insert = format!("{nl}{quote}{}", p.indent);
+            let mut insert = format!("{nl}{next_quote}{}", p.indent);
             if let Some(digits) = p.marker.strip_suffix(['.', ')']) {
                 insert.push_str(&(digits.parse::<u32>().unwrap() + 1).to_string());
                 insert.push_str(&p.marker[digits.len()..]);
@@ -119,7 +121,7 @@ impl Buffer {
             }
             self.edit(sel, &insert);
         } else {
-            self.edit(sel, &format!("{nl}{quote}"));
+            self.edit(sel, &format!("{nl}{next_quote}"));
         }
     }
 
@@ -261,7 +263,7 @@ fn should_double(before: &str, after: &str, ch: u8) -> bool {
     let open_pos = line_prefix
         .chars()
         .next_back()
-        .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '>'));
+        .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '>' | '"' | '\''));
     if !open_pos {
         return false;
     }
@@ -353,6 +355,12 @@ mod tests {
             ("- first\n\n- ", false, "- first\n\n"),
             ("> - first\n> - ", false, "> - first\n> \n> "),
             ("- ", false, ""),
+            ("\u{feff}> hello", false, "\u{feff}> hello\n> "),
+            ("\u{feff}> - item", false, "\u{feff}> - item\n> - "),
+            ("\u{feff}> - item", true, "\u{feff}> - item\n>   "),
+            ("\u{feff}> > ", false, "\u{feff}> \n> "),
+            ("\u{feff}> ", false, "\u{feff}\n"),
+            ("\u{feff}> - a\n> - ", false, "\u{feff}> - a\n> \n> "),
         ] {
             let mut b = Buffer::new(before.into());
             b.goto(before.len(), false);
@@ -378,6 +386,13 @@ mod tests {
             "* bullet **bold:**",
             "2 * 3 = **6!**",
             "(**inside:**)",
+            "\"**bold**\"",
+            "'**bold**'",
+            "\"__em__\"",
+            "\"``a()``\"",
+            "\"**Note:**\"",
+            "**\"Note\"**",
+            "**'hello'**",
         ] {
             let mut b = Buffer::new(String::new());
             for ch in input.chars() {
