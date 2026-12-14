@@ -197,6 +197,7 @@ and ```` ```math ```` blocks are typeset like KaTeX.
 
 In Mermaid flowcharts, subgraph titles sit at the top left of the group
 with space above the first node so incoming arrows stay clear of the text.
+The title background follows the subgraph’s fill color.
 
 Mermaid diagrams and display formulas follow the document zoom. Hold
 **Ctrl** and scroll to resize them along with the text. Use **Shift** and

@@ -468,8 +468,8 @@ diagram families are enabled except the ELK layout engine.
 - **Flowchart subgraphs.** Merman reserves 8 px above the title and 22 px
   below it. Before rasterization, `align_flowchart_titles` moves each title
   toward the left edge with up to 12 px of inset. When the measured label
-  is available, it paints a matching background and title over the local
-  edges so a connector can pass behind the text in a narrow group.
+  is available, it paints the title over the local edges using the subgraph’s
+  fill color, falling back to the theme background for unstyled groups.
 - **Size.** At 100% zoom, diagrams are centered and fit the column width.
 
 ### Images rendered in the background
@@ -489,7 +489,7 @@ sequenceDiagram
         C->>C: slot = Pending
         C-)BG: RaTeX or merman → SVG → resvg → BGRA pixels
         C-->>R: the block's previous image if still cached, else a placeholder
-        Note over BG: Align flowchart subgraph titles before rasterizing
+        Note over BG: Align titles and match subgraph fills before rasterizing
         BG-->>C: finish(): store image, evict LRU over 128 MB
         C->>R: notify Viewer → next frame shows the image
     end

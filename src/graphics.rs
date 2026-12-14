@@ -773,7 +773,25 @@ fn align_flowchart_titles(svg: &str, theme: &Theme) -> String {
             .descendants()
             .find_map(|n| sizes.get(n.attribute("href")?.strip_prefix('#')?));
         if let (Some(edges), Some((w, h))) = (edges, size) {
-            let fill = hex(theme.bar_bg);
+            // Merman emits custom cluster colors as inline CSS. Copy only the
+            // fill so the title doesn't inherit the cluster border.
+            let fill = rect
+                .attribute("style")
+                .into_iter()
+                .flat_map(|style| style.split(';'))
+                .rev()
+                .find_map(|declaration| {
+                    let (name, value) = declaration.split_once(':')?;
+                    (name.trim() == "fill").then(|| value.trim_end_matches("!important").trim())
+                })
+                .or_else(|| rect.attribute("fill"))
+                .map(|color| {
+                    color
+                        .replace('&', "&amp;")
+                        .replace('"', "&quot;")
+                        .replace('<', "&lt;")
+                })
+                .unwrap_or_else(|| hex(theme.bar_bg));
             let backing =
                 format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{fill}"/>"#);
             Some((range, edges.range().end, backing + &group))

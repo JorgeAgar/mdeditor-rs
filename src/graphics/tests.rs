@@ -1773,3 +1773,18 @@ fn flowchart_titles_respect_tight_bounds_and_other_diagrams() {
     let other = svg.replace("flowchart", "stateDiagram");
     assert_eq!(align_flowchart_titles(&other, &t), other);
 }
+
+#[test]
+fn flowchart_title_matches_custom_cluster_fill() {
+    let source = "flowchart LR\n subgraph shop[Shop]\n A --> B\n end\n style shop fill:#df95ce,stroke:#70305e";
+    for dark in [false, true] {
+        let svg = mermaid_svg(source, &theme(dark), ui_font(), &mermaid_fonts(ui_font())).unwrap();
+        let doc = usvg::roxmltree::Document::parse(&svg).unwrap();
+        let label = doc
+            .descendants()
+            .find(|n| n.attribute("class") == Some("cluster-label"))
+            .unwrap();
+        let backing = label.prev_sibling_element().unwrap();
+        assert_eq!(backing.attribute("fill"), Some("#df95ce"));
+    }
+}
