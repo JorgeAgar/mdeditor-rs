@@ -300,7 +300,9 @@ The preload worker reads `mdeditor/settings.json` under XDG_CONFIG_HOME
 (default `~/.config`), macOS Application Support or Windows APPDATA.
 Preferences are installed before the first frame and shared with reopened
 windows. Missing or invalid JSON falls back to defaults. The settings panel
-previews a draft palette and isolates key recording with a GPUI key context.
+shows the compile-time release version (or `preview build` for non-release
+builds, determined in `build.rs`), previews a draft palette and isolates key
+recording with a GPUI key context.
 Save replaces the JSON file atomically before applying the draft. Keybind
 overrides map each default stroke to a replacement, so aliases remain independent.
 Ctrl+1 through Ctrl+9 and Ctrl+0 dispatch SelectTab with indices 0–9 in both

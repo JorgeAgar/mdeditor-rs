@@ -5766,8 +5766,10 @@ fn zoom_shortcuts_and_wheel_resize_preview_without_creating_buffers() {
         assert_eq!(cx.update(|_, cx| v.read(cx).zoom_factor()), expected);
     }
     assert!(cx.debug_bounds("zoom-percent").is_none());
+    assert!(cx.debug_bounds("settings-version").is_none());
     cx.dispatch_action(Settings);
     assert!(cx.debug_bounds("zoom-percent").is_some());
+    assert!(cx.debug_bounds("settings-version").is_some());
 }
 
 #[test]

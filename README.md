@@ -127,10 +127,11 @@ There is no autosave.
 ### Settings
 
 Click the gear in the tab bar or press **Ctrl+,** (**Cmd+,** on macOS).
-Preview System, Light or Dark, then choose **Save** to keep changes across
-launches. **Cancel** restores the previous theme. Click a keybind and press
-a new shortcut to reassign it. Esc cancels recording and **Reset all** restores
-the default keybinds. Editing and selection shortcuts stay fixed.
+The Settings header shows the app version on release builds and `preview build`
+otherwise. Preview System, Light or Dark, then choose **Save** to keep changes
+across launches. **Cancel** restores the previous theme. Click a keybind and
+press a new shortcut to reassign it. Esc cancels recording and **Reset all**
+restores the default keybinds. Editing and selection shortcuts stay fixed.
 
 Hold **Ctrl** and scroll to zoom the text in Preview and Source across all
 tabs. Settings shows the percentage (50%–200% in 10% steps). Use **Reset**

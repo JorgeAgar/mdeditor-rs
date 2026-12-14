@@ -752,6 +752,13 @@ impl Viewer {
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Settings"),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-version".into())
+                                    .text_sm()
+                                    .text_color(t.muted)
+                                    .child(current_build_label()),
                             ),
                     )
                     .child(body)
@@ -781,9 +788,38 @@ impl Viewer {
     }
 }
 
+pub(super) fn build_label(version: &str, release: bool) -> String {
+    if release {
+        format!("v{version}")
+    } else {
+        "preview build".into()
+    }
+}
+
+pub(super) fn current_build_label() -> String {
+    build_label(
+        env!("CARGO_PKG_VERSION"),
+        env!("MDVIEW_BUILD_RELEASE") == "1",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_label_shows_version_for_release_and_preview_otherwise() {
+        assert_eq!(build_label("0.4.0", true), "v0.4.0");
+        assert_eq!(build_label("0.4.0", false), "preview build");
+        assert_eq!(
+            current_build_label(),
+            if env!("MDVIEW_BUILD_RELEASE") == "1" {
+                format!("v{}", env!("CARGO_PKG_VERSION"))
+            } else {
+                "preview build".to_string()
+            }
+        );
+    }
 
     #[test]
     fn zoom_range_and_config_validation() {
