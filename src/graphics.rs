@@ -652,6 +652,7 @@ fn mermaid_config(t: &Theme, font: &str) -> serde_json::Value {
     let font = format!("{font}, sans-serif");
     serde_json::json!({
         "theme": "base",
+        "flowchart": { "subGraphTitleMargin": { "top": 8, "bottom": 22 } },
         "darkMode": t.dark,
         "fontFamily": font,
         "themeVariables": {
@@ -708,10 +709,97 @@ fn mermaid_svg(
     let config = MermaidConfig::from_value(mermaid_config(theme, ui_font));
     let renderer = Renderer::new().with_engine(Engine::new().with_site_config(config));
     match renderer.render(RenderRequest::svg(source, control, request)) {
-        Ok(RenderOutput::Svg(Some(svg))) => Ok(svg.svg().to_string()),
+        Ok(RenderOutput::Svg(Some(svg))) => Ok(align_flowchart_titles(svg.svg(), theme)),
         Ok(_) => Err("Not a Mermaid diagram".into()),
         Err(e) => Err(format!("Mermaid error: {e}")),
     }
+}
+
+/// Merman centers subgraph titles and paints edges over them. Its resvg
+/// pipeline stores each measured label as an SVG referenced by a <use>.
+/// Paint the title after its local edges, with a backing the size of the
+/// label, so even a narrow group can have an incoming edge above a node.
+fn align_flowchart_titles(svg: &str, theme: &Theme) -> String {
+    use usvg::roxmltree::{Document, Node};
+    if !svg.contains(r#"class="cluster-label""#) {
+        return svg.to_owned();
+    }
+    let Ok(doc) = Document::parse(svg) else {
+        return svg.to_owned();
+    };
+    if doc.root_element().attribute("class") != Some("flowchart") {
+        return svg.to_owned();
+    }
+    let sizes: HashMap<_, _> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("svg"))
+        .filter_map(|n| {
+            let id = n.parent_element()?.attribute("id")?;
+            Some((
+                id,
+                (
+                    n.attribute("width")?.parse::<f64>().ok()?,
+                    n.attribute("height")?.parse::<f64>().ok()?,
+                ),
+            ))
+        })
+        .collect();
+    let title = |label: Node<'_, '_>| {
+        let rect = label
+            .prev_sibling_element()
+            .filter(|n| n.has_tag_name("rect"))?;
+        let left = rect.attribute("x")?.parse::<f64>().ok()?;
+        let transform = label.attribute_node("transform")?;
+        let (x, y) = transform
+            .value()
+            .strip_prefix("translate(")?
+            .strip_suffix(')')?
+            .split_once(',')?;
+        let x = x.parse::<f64>().ok()?.min(left + 12.);
+        let y = y.parse::<f64>().ok()?;
+        let range = label.range();
+        let mut group = svg[range.clone()].to_owned();
+        let pos = transform.range_value();
+        group.replace_range(
+            pos.start - range.start..pos.end - range.start,
+            &format!("translate({x},{y})"),
+        );
+        let edges = label
+            .parent_element()?
+            .parent_element()?
+            .next_sibling_element()
+            .filter(|n| n.attribute("class") == Some("edgePaths"));
+        let size = label
+            .descendants()
+            .find_map(|n| sizes.get(n.attribute("href")?.strip_prefix('#')?));
+        if let (Some(edges), Some((w, h))) = (edges, size) {
+            let fill = hex(theme.bar_bg);
+            let backing =
+                format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{fill}"/>"#);
+            Some((range, edges.range().end, backing + &group))
+        } else {
+            Some((range.clone(), range.end, group))
+        }
+    };
+    let mut edits = Vec::new();
+    for (range, dest, group) in doc
+        .descendants()
+        .filter(|n| n.attribute("class") == Some("cluster-label"))
+        .filter_map(title)
+    {
+        edits.push((range, String::new()));
+        edits.push((dest..dest, group));
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    let mut output = String::with_capacity(svg.len());
+    let mut cursor = 0;
+    for (range, replacement) in edits {
+        output.push_str(&svg[cursor..range.start]);
+        output.push_str(&replacement);
+        cursor = range.end;
+    }
+    output.push_str(&svg[cursor..]);
+    output
 }
 
 /// Math SVGs contain only paths, so they need no fonts.

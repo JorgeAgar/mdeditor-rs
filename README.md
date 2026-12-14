@@ -195,6 +195,9 @@ top-right corner), and ```` ```mermaid ```` blocks are drawn as diagrams. Math
 is supported: inline `$…$` becomes Unicode text (`x²`, `α ≤ β`), while `$$…$$`
 and ```` ```math ```` blocks are typeset like KaTeX.
 
+In Mermaid flowcharts, subgraph titles sit at the top left of the group
+with space above the first node so incoming arrows stay clear of the text.
+
 Mermaid diagrams and display formulas follow the document zoom. Hold
 **Ctrl** and scroll to resize them along with the text. Use **Shift** and
 scroll to move horizontally across a wide graphic.

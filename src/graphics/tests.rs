@@ -1726,3 +1726,50 @@ fn dark_er_attributes_have_no_light_row_backgrounds() {
         assert!(light < image.width() as usize / 2, "{light} bright pixels");
     }
 }
+
+#[test]
+fn flowchart_subgraph_title_is_inset_from_the_top_left() {
+    let source = "flowchart TD
+    U[Usuario] -->|HTTPS| G
+    subgraph shop[Plataforma de comercio]
+        G[API Gateway] --> A[Pedidos]
+        G --> B[Productos]
+        G --> C[Clientes]
+    end
+    C --> U";
+    let svg = mermaid_svg(source, &theme(true), ui_font(), &mermaid_fonts(ui_font())).unwrap();
+    let doc = usvg::roxmltree::Document::parse(&svg).unwrap();
+    let label = doc
+        .descendants()
+        .find(|n| n.attribute("class") == Some("cluster-label"))
+        .unwrap();
+    let edges = doc
+        .descendants()
+        .find(|n| n.attribute("class") == Some("edgePaths"))
+        .unwrap();
+    assert!(edges.range().end <= label.range().start);
+    let backing = label.prev_sibling_element().unwrap();
+    assert_eq!(
+        backing.attribute("fill"),
+        Some(hex(theme(true).bar_bg).as_str())
+    );
+    let rect = doc
+        .descendants()
+        .find(|n| n.attribute("class") == Some("cluster"))
+        .unwrap()
+        .first_element_child()
+        .unwrap();
+    let left: f32 = rect.attribute("x").unwrap().parse().unwrap();
+    let top: f32 = rect.attribute("y").unwrap().parse().unwrap();
+    let offset = label.attribute("transform").unwrap();
+    assert_eq!(offset, format!("translate({},{})", left + 12., top + 8.));
+}
+
+#[test]
+fn flowchart_titles_respect_tight_bounds_and_other_diagrams() {
+    let svg = r#"<svg class="flowchart"><g><g><rect x="10"/><g class="cluster-label" transform="translate(13,8)"/></g><g><rect x="10"/><g class="cluster-label" transform="translate(90,8)"/></g></g></svg>"#;
+    let t = theme(false);
+    assert_eq!(align_flowchart_titles(svg, &t), svg.replace("90,8", "22,8"));
+    let other = svg.replace("flowchart", "stateDiagram");
+    assert_eq!(align_flowchart_titles(&other, &t), other);
+}
