@@ -186,12 +186,22 @@ impl Zoom {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct TabLimit(u8);
+
+impl Default for TabLimit {
+    fn default() -> Self {
+        Self(30)
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Preferences {
     path: Option<PathBuf>,
     theme: Option<bool>, // None follows the system, true is dark.
     vim: bool,
     zoom: Zoom,
+    tab_limit: TabLimit,
     keys: BTreeMap<String, String>,
 }
 
@@ -263,6 +273,22 @@ fn allowed(key: &str) -> bool {
 }
 
 impl Preferences {
+    pub(super) fn tab_label(&self, title: &SharedString) -> SharedString {
+        use unicode_segmentation::UnicodeSegmentation;
+        let limit = usize::from(self.tab_limit.0);
+        if title.len() <= limit {
+            return title.clone();
+        }
+        // Reserve three characters for the suffix only when the name overflows.
+        let mut chars = title.grapheme_indices(true);
+        if let Some((end, _)) = chars.nth(limit - 3)
+            && chars.nth(2).is_some()
+        {
+            return format!("{}...", &title[..end]).into();
+        }
+        title.clone()
+    }
+
     pub fn load() -> Self {
         Self::read(config_path())
     }
@@ -270,10 +296,7 @@ impl Preferences {
     pub(super) fn read(path: Option<PathBuf>) -> Self {
         let mut p = Self {
             path,
-            theme: None,
-            vim: false,
-            zoom: Zoom::default(),
-            keys: BTreeMap::new(),
+            ..Self::default()
         };
         let Some(data) = p
             .path
@@ -293,6 +316,12 @@ impl Preferences {
             .filter(|n| (50..=200).contains(n) && n % 10 == 0)
         {
             p.zoom = Zoom(percent as i16);
+        }
+        if let Some(limit) = data["tab_title_limit"]
+            .as_u64()
+            .filter(|n| (4..=255).contains(n))
+        {
+            p.tab_limit = TabLimit(limit as u8);
         }
         p.vim = data["vim"].as_bool().unwrap_or(false);
         if let Some(keys) = data["keybinds"].as_object().filter(|k| !k.is_empty()) {
@@ -360,7 +389,13 @@ impl Preferences {
         };
         serde_json::to_writer_pretty(
             &file,
-            &serde_json::json!({"theme":theme,"zoom":self.zoom.0,"vim":self.vim,"keybinds":self.keys}),
+            &serde_json::json!({
+                "theme": theme,
+                "zoom": self.zoom.0,
+                "tab_title_limit": self.tab_limit.0,
+                "vim": self.vim,
+                "keybinds": self.keys,
+            }),
         )?;
         file.persist(self.path.as_ref().unwrap())?;
         Ok(())
@@ -571,6 +606,9 @@ impl Viewer {
             if self.prefs.zoom != draft.zoom {
                 self.set_zoom(draft.zoom);
             }
+            if self.prefs.tab_limit != draft.tab_limit {
+                self.revealed_tab = None;
+            }
             self.prefs = draft;
             self.prefs.clone().install(cx);
         }
@@ -649,6 +687,21 @@ impl Viewer {
             )
             .child(zoom_button("zoom-in", "+", p.draft.zoom.step(10)))
             .child(zoom_button("zoom-reset", "Reset", Zoom::default()));
+        let limit = p.draft.tab_limit.0;
+        let limit_button = |id, label, value| {
+            button(id, label, false).on_click(cx.listener(move |this, _, _, cx| {
+                this.panel.as_mut().unwrap().draft.tab_limit = TabLimit(value);
+                cx.notify();
+            }))
+        };
+        let tab_limit = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(limit_button("tab-shorter", "−", (limit - 1).max(4)))
+            .child(div().w(px(54.)).text_center().child(limit.to_string()))
+            .child(limit_button("tab-longer", "+", limit.saturating_add(1)))
+            .child(limit_button("tab-reset", "Reset", TabLimit::default().0));
         let vim = p.draft.vim;
         let mut body =
             div()
@@ -660,6 +713,7 @@ impl Viewer {
                 .py_2()
                 .child(row().py_2().child("Theme").child(themes))
                 .child(row().py_2().child("Zoom").child(zoom))
+                .child(row().py_2().child("Tab title length").child(tab_limit))
                 .child(row().py_2().child("Vim mode").child(
                     button("vim", if vim { "On" } else { "Off" }, vim).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -953,5 +1007,27 @@ mod tests {
             assert_eq!(read(), defaults);
         }
         assert!(Preferences::default().save().is_err());
+    }
+
+    #[test]
+    fn tab_title_limit_validates_saved_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for (value, expected) in [(3, 30), (4, 4), (255, 255), (256, 30)] {
+            std::fs::write(&path, format!(r#"{{"tab_title_limit":{value}}}"#)).unwrap();
+            assert_eq!(Preferences::read(Some(path.clone())).tab_limit.0, expected);
+        }
+    }
+
+    #[test]
+    fn tab_titles_count_graphemes_and_include_the_dots_in_the_limit() {
+        let mut prefs = Preferences::default();
+        let label = |s: &str| prefs.tab_label(&s.to_owned().into()).to_string();
+        assert_eq!(label("doc.md"), "doc.md");
+        assert_eq!(label(&"a".repeat(30)), "a".repeat(30));
+        assert_eq!(label(&"a".repeat(31)), format!("{}...", "a".repeat(27)));
+        prefs.tab_limit = TabLimit(4);
+        assert_eq!(prefs.tab_label(&"é.md".into()).as_ref(), "é.md");
+        assert_eq!(prefs.tab_label(&"👩‍💻x.md".into()).as_ref(), "👩‍💻...");
     }
 }

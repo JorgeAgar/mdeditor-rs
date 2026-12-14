@@ -137,6 +137,11 @@ Hold **Ctrl** and scroll to zoom the text in Preview and Source across all
 tabs. Settings shows the percentage (50%–200% in 10% steps). Use **Reset**
 for 100% and **Save** to keep the current zoom across launches.
 
+**Tab title length** limits file names in the tab bar to 30 characters by
+default. Longer names end in `...` within that limit. Use **−** or **+**
+to choose 4–255 characters, then **Save**. **Reset** restores 30. The
+window title keeps the full file name.
+
 Each numbered tab shortcut can be changed separately under **Keybinds**.
 Positions count from the left, with Ctrl+0 selecting the tenth tab. Missing
 positions do nothing. The shortcuts work with Vim mode on or off.

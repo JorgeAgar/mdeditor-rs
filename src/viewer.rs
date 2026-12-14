@@ -1496,7 +1496,12 @@ impl Viewer {
                     .when(tab.dirty(), |d| {
                         d.child(div().text_color(theme.link).child("●"))
                     })
-                    .child(div().min_w_0().truncate().child(tab.title.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.prefs.tab_label(&tab.title)),
+                    )
                     .child(
                         div()
                             .id(("close", ix))

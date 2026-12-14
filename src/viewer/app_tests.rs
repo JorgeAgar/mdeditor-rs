@@ -4957,6 +4957,32 @@ fn tab_strip_reserves_a_fixed_mode_switch_and_reveals_the_active_tab() {
 }
 
 #[test]
+fn tab_title_settings_change_only_the_label() {
+    let dir = TempDir::new("tab-label");
+    let path = dir.join("settings.json");
+    let name = "08-nombre-increiblemente-largo-de-archivo-markdown-para-probar.md";
+    let (v, cx) = open_docs(&[name]);
+    v.update(cx, |v, _| v.prefs = Preferences::read(Some(path.clone())));
+    let initial = cx.debug_bounds("tab-0").unwrap().size.width;
+    for (id, save, limit) in [
+        ("tab-shorter", "cancel-settings", 30),
+        ("tab-shorter", "save-settings", 29),
+        ("tab-reset", "save-settings", 30),
+        ("tab-longer", "save-settings", 31),
+    ] {
+        cx.dispatch_action(Settings);
+        settings_click(cx, id);
+        settings_click(cx, save);
+        let prefs = Preferences::read(Some(path.clone()));
+        let expected = format!("{}...", &name[..limit - 3]);
+        assert_eq!(prefs.tab_label(&name.into()).as_ref(), expected);
+        assert_eq!(window_title(&v, cx), format!("{name} — mdeditor"));
+        let width = cx.debug_bounds("tab-0").unwrap().size.width;
+        assert_eq!(width.partial_cmp(&initial), Some(limit.cmp(&30)));
+    }
+}
+
+#[test]
 fn tab_strip_keeps_long_tab_close_button_in_bounds() {
     let (v, cx) = open_docs(&["short.md", &format!("{}.md", "long".repeat(40))]);
     let handle = cx.window_handle();

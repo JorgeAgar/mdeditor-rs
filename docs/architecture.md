@@ -218,9 +218,11 @@ quote child are drawn as part of their parent's row.
 ## Runtime state
 
 The tab strip scrolls horizontally within the space left by the fixed
-Source/Preview icon. These controls are siblings in the toolbar. Long
-titles truncate so the close control stays reachable. The viewer reveals
-the active tab on activation, resize or a change to its dirty indicator.
+Source/Preview icon. These controls are siblings in the toolbar. The tab label uses at most
+`tab_title_limit` grapheme clusters (4–255, default 30), including the three
+trailing dots for longer names. Tab.title keeps the full name. Narrow
+windows can truncate labels further to keep the close control reachable. The viewer reveals
+the active tab on activation, resize, a title limit change or a dirty state change.
 It rechecks the measured bounds after the first layout or a narrower
 resize. Other redraws leave manual scrolling alone.
 
@@ -229,7 +231,7 @@ classDiagram
     class Viewer {
         tabs: Tabs~Tab~
         tab_scroll: ScrollHandle
-        revealed_tab: last active tab ID, width and dirty state
+        revealed_tab: ID, width and dirty state, cleared on title limit change
         focus: FocusHandle
         fonts: Fonts
         window_title: SharedString
