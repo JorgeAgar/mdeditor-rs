@@ -383,10 +383,19 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.vim_enabled() || k.modifiers.platform || k.modifiers.alt {
+        if !self.vim_enabled() {
             return false;
         }
-        let mut key = stroke(k);
+        let pressed = k.unparse();
+        let mut key = if self.vim_normal() && pressed == self.prefs.stroke("ctrl-j") {
+            "ctrl-f".into()
+        } else if self.vim_normal() && pressed == self.prefs.stroke("ctrl-k") {
+            "ctrl-b".into()
+        } else if k.modifiers.platform || k.modifiers.alt {
+            return false;
+        } else {
+            stroke(k)
+        };
         let esc = matches!(key.as_str(), "escape" | "ctrl-[");
         if !esc
             && (!self.vim_normal()

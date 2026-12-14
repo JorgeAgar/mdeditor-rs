@@ -314,7 +314,11 @@ session. Settings saves the percentage in `zoom` and limits it to 50–200
 in steps of 10. Changing zoom invalidates list measurements and code widths
 while keeping the top row. Source scales its glyphs and line geometry together.
 
-The optional Vim handler runs before editor keys. Each lazy Editor owns its
+The optional Vim handler runs before editor keys. In Normal and Visual modes,
+the configurable page shortcuts (Ctrl+J and Ctrl+K by default) map to
+Ctrl+F and Ctrl+B. Settings stores them in the same keybind map but
+keeps them out of the global GPUI bindings. Insert
+keeps Ctrl+K for links. Each lazy Editor owns its
 mode, pending keys, repeat command and visual endpoints. The Viewer shares a
 yank register across tabs. Insert accepts normal text input and Replace
 overwrites graphemes up to the line boundary. On Escape, the buffer combines

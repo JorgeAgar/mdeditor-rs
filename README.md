@@ -152,13 +152,18 @@ and Visual selections stay in Preview, including inside tables. Visual
 commands operate on the Markdown source, so a selection can include hidden
 markers. Use Ctrl+E to inspect them in Source.
 
+With Vim enabled, open **Settings → Keybinds**, click **Vim page down**
+or **Vim page up**, press a replacement shortcut and choose **Save**.
+These shortcuts apply in Normal and Visual. **Reset all** restores Ctrl+J
+and Ctrl+K along with the other defaults. In Insert, Ctrl+K adds a link.
+
 These shortcuts follow the [Neovim cheatsheet](https://neovimcheatsheet.com/).
 
 | Mode or task | Keys |
 | --- | --- |
 | Insert and Replace | `i I a A` insert before, at first nonblank, after or at line end. `o O` open below or above. `R` overwrites text. |
 | Navigation | `h j k l`, `w b e` for words, `W B E` for whitespace-delimited words, `0 ^ $` for line boundaries, `gg G` for file boundaries, `:N` for line N, `%` for matching brackets, `{ }` for paragraphs. Use counts with `j k gg G`. |
-| Pages | Ctrl+D/U moves half a page down/up. Ctrl+F/B moves a full page. |
+| Pages | Ctrl+D/U moves half a page down/up. Ctrl+J/K moves a full page down/up, as does Ctrl+F/B. |
 | Editing | `x dd dw d$ D` delete. `yy Y yw` yank. `p P` paste after or before. `cc C cw` change. `r` replaces one character, `~` swaps case, `J` joins lines and `.` repeats a change. `u` undoes and Ctrl+R redoes. F5 reloads. |
 | Visual | `v`, `V` or Ctrl+V select by character, line or block. Move to extend. `d x y c` delete, yank or change. `> <` shift indentation. `u U` change case. `gv` restores the last selection. |
 | Command | Press `:`, type a command and press Enter. Supports line numbers, `:w`, `:q`, `:sort` and literal `:s/old/new/g` (omit `g` for the first match per line). Visual `:` supplies the range and also accepts `d y > <`. |

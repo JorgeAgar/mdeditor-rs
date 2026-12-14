@@ -6316,6 +6316,37 @@ fn vim_table_gutter_offset_zoomed_paging_and_ctrl_r_settings_guard() {
         let ed = t.editor.as_ref().unwrap();
         ed.buffer.row(ed.buffer.head)
     });
+    for (key, expected) in [("ctrl-k", 0), ("ctrl-j", row_100)] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(
+            with_tab(&v, cx, |t| {
+                let b = &t.editor.as_ref().unwrap().buffer;
+                b.row(b.head)
+            }),
+            expected,
+            "{key}"
+        );
+    }
+    settings_click(cx, "settings-button");
+    settings_click(cx, "bind-ctrl-j");
+    cx.simulate_keystrokes("alt-j");
+    settings_click(cx, "bind-ctrl-k");
+    cx.simulate_keystrokes("alt-k");
+    settings_click(cx, "save-settings");
+    let saved = Preferences::read(Some(dir.join("prefs.json")));
+    assert_eq!(saved.stroke("ctrl-j"), "alt-j");
+    assert_eq!(saved.stroke("ctrl-k"), "alt-k");
+    for (key, expected) in [("alt-k", 0), ("ctrl-j", 0), ("alt-j", row_100)] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(
+            with_tab(&v, cx, |t| {
+                let b = &t.editor.as_ref().unwrap().buffer;
+                b.row(b.head)
+            }),
+            expected,
+            "{key}"
+        );
+    }
     v.update(cx, |v, cx| v.zoom_by(100, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("g g ctrl-f");

@@ -212,6 +212,17 @@ fn config_path() -> Option<PathBuf> {
     Some(base.join("mdeditor/settings.json"))
 }
 
+const VIM_PAGES: [(&str, &str); 2] = [("Vim page down", "ctrl-j"), ("Vim page up", "ctrl-k")];
+
+fn allowed_for(id: &str, key: &str) -> bool {
+    if VIM_PAGES.iter().any(|&(_, default)| default == id) {
+        return key == "ctrl-k"
+            || (allowed(key)
+                && !matches!(key, "ctrl-r" | "ctrl-d" | "ctrl-u" | "ctrl-f" | "ctrl-["));
+    }
+    allowed(key)
+}
+
 fn allowed(key: &str) -> bool {
     let Ok(k) = Keystroke::parse(key) else {
         return false;
@@ -314,6 +325,22 @@ impl Preferences {
                     p.keys.insert(id.clone(), key.to_owned());
                 }
             }
+            // Vim aliases are local to the modal handler, never global GPUI actions.
+            for (_, id) in VIM_PAGES {
+                let key = keys
+                    .get(id)
+                    .and_then(|k| k.as_str())
+                    .filter(|k| allowed_for(id, k))
+                    .unwrap_or(id);
+                if seen.insert(key.to_owned()) {
+                    if key != id {
+                        p.keys.insert(id.into(), key.into());
+                    }
+                } else {
+                    // Preserve older global shortcuts that already use Ctrl+J.
+                    p.keys.insert(id.into(), String::new());
+                }
+            }
         }
         p
     }
@@ -392,7 +419,7 @@ impl Preferences {
         crate::platform::mac::install_menus(cx);
     }
 
-    fn stroke<'a>(&'a self, id: &'a str) -> &'a str {
+    pub(super) fn stroke<'a>(&'a self, id: &'a str) -> &'a str {
         self.keys.get(id).map_or(id, String::as_str)
     }
 
@@ -407,6 +434,9 @@ impl Preferences {
 }
 
 fn display_key(key: &str) -> String {
+    if key.is_empty() {
+        return "Unbound".into();
+    }
     let mut result = String::new();
     let mut rest = key;
     while rest != "-"
@@ -471,10 +501,15 @@ impl Viewer {
         }
         self.panel = Some(Panel {
             draft: self.prefs.clone(),
-            commands: bindings()
+            commands: VIM_PAGES
                 .into_iter()
-                .filter(|(label, _)| !label.is_empty())
-                .map(|(label, b)| (label, b.keystrokes()[0].unparse()))
+                .map(|(label, id)| (label, id.to_owned()))
+                .chain(
+                    bindings()
+                        .into_iter()
+                        .filter(|(label, _)| !label.is_empty())
+                        .map(|(label, b)| (label, b.keystrokes()[0].unparse())),
+                )
                 .collect(),
             recording: None,
             error: None,
@@ -491,7 +526,7 @@ impl Viewer {
             }
         } else if let Some(id) = &p.recording {
             let key = k.unparse();
-            if !allowed(&key) {
+            if !allowed_for(id, &key) {
                 p.error =
                     Some("Use a modifier or function key. Editing shortcuts are reserved.".into());
             } else if p.draft.vim && key == "ctrl-r" {
@@ -667,6 +702,9 @@ impl Viewer {
                 );
         let mut labels = Vec::new();
         for (label, _) in &p.commands {
+            if !vim && VIM_PAGES.iter().any(|(name, _)| name == label) {
+                continue;
+            }
             if !labels.contains(label) {
                 labels.push(*label);
             }
