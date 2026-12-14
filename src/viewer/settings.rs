@@ -880,6 +880,21 @@ mod tests {
     }
 
     #[test]
+    fn vim_page_shortcuts_respect_existing_bindings() {
+        assert!(allowed_for("ctrl-k", "ctrl-k"));
+        assert!(!allowed_for("ctrl-s", "ctrl-k"));
+        for key in ["j", "ctrl-d", "ctrl-f", "ctrl-r", "ctrl-["] {
+            assert!(!allowed_for("ctrl-j", key), "{key}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"keybinds":{"ctrl-s":"ctrl-j"}}"#).unwrap();
+        let prefs = Preferences::read(Some(path));
+        assert_eq!(prefs.stroke("ctrl-s"), "ctrl-j");
+        assert_eq!(display_key(prefs.stroke("ctrl-j")), "Unbound");
+    }
+
+    #[test]
     fn settings_validate_shortcuts() {
         for key in ["ctrl-d", "alt-q", "ctrl-shift-s", "f1", "f24", "ctrl--"] {
             assert!(allowed(key), "{key}");
