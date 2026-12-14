@@ -477,7 +477,7 @@ sequenceDiagram
     participant R as render_block (main thread)
     participant C as graphics Cache (GPUI Global)
     participant BG as background executor
-    R->>C: element(kind, source)
+    R->>C: element(kind, source, scale adjusted for block zoom)
     alt cached
         C-->>R: image + size (remembered in the tab's Shown)
     else not rendered yet
@@ -489,8 +489,12 @@ sequenceDiagram
     end
 ```
 
-The image is rasterized at the window's scale factor (capped at 4096 px per
-side) and shown at its logical size. Mermaid's `fontdb` database and UI font
+Each tab's Shown map tracks zoom by block identity across matched reloads.
+The − and + buttons change the fitted width in 25-point steps from 25% to
+400%. Clicking the percentage resets it. An overflowing image scrolls
+horizontally. The cache uses the window scale multiplied by the zoom above
+100% for sharper images, capped at 4096 px per side. Smaller sizes reuse
+the original raster. Mermaid's `fontdb` database and UI font
 metrics are shared across concurrent Mermaid renders and released once no
 Mermaid jobs remain pending, then freed allocator pages are trimmed back to
 the OS on Linux/glibc.

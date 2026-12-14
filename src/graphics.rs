@@ -22,8 +22,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Global, Hsla, ImageSource, IntoElement, ParentElement, Pixels, RenderImage,
-    Rgba, SharedString, Size, Styled, Window, div, img, px, size,
+    AnyElement, App, Global, Hsla, ImageSource, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderImage, Rgba, SharedString, Size, StatefulInteractiveElement, Styled, Window, div,
+    img, px, size,
 };
 use resvg::{tiny_skia, usvg};
 
@@ -220,7 +221,10 @@ impl Hash for BlockId {
 /// with nothing left to drop it). Memory stays within the cache budget
 /// however often a file is reloaded, and closing a tab just drops this.
 #[derive(Default)]
-pub struct Shown(HashMap<BlockId, Key>);
+pub struct Shown {
+    images: HashMap<BlockId, Key>,
+    zoom: HashMap<BlockId, u16>,
+}
 
 /// A tab's [`Shown`], shared with its [`RenderCx`].
 pub type ShownMap = Rc<RefCell<Shown>>;
@@ -235,13 +239,16 @@ impl Shown {
     /// which, and inserted or ambiguous blocks start over with a placeholder.
     pub fn carry_over(&mut self, old: &Document, new: &Document) {
         let (old, new) = (graphics_in(&old.blocks), graphics_in(&new.blocks));
-        let mut next = HashMap::new();
+        let mut next = Self::default();
         for (o, n) in pair_up(&old, &new) {
-            if let Some(key) = self.0.get(&BlockId(old[o].1.clone())) {
-                next.insert(BlockId(new[n].1.clone()), key.clone());
+            if let Some(key) = self.images.get(&BlockId(old[o].1.clone())) {
+                next.images.insert(BlockId(new[n].1.clone()), key.clone());
+            }
+            if let Some(percent) = self.zoom.get(&BlockId(old[o].1.clone())) {
+                next.zoom.insert(BlockId(new[n].1.clone()), *percent);
             }
         }
-        self.0 = next;
+        *self = next;
     }
 }
 
@@ -355,20 +362,20 @@ fn show(cache: &mut Cache, shown: &mut Shown, block: &Arc<str>, key: &Key) -> (S
     let id = BlockId(block.clone());
     let render = match cache.lookup(key) {
         Lookup::Ready(graphic) => {
-            shown.0.insert(id, key.clone());
+            shown.images.insert(id, key.clone());
             return (Show::Image(graphic), false);
         }
         Lookup::Failed(e) => {
             // The edited source is broken: say so rather than keep showing
             // what it used to be.
-            shown.0.remove(&id);
+            shown.images.remove(&id);
             return (Show::Error(e), false);
         }
         Lookup::Pending => false,
         Lookup::Missing => true,
     };
     let previous = shown
-        .0
+        .images
         .get(&id)
         .filter(|k| k.dark == key.dark)
         .and_then(|k| cache.ready(k));
@@ -382,14 +389,18 @@ pub fn element(
     kind: Kind,
     source: &Arc<str>,
     rcx: &RenderCx,
+    ids: &mut crate::render::IdGen,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let id = BlockId(source.clone());
+    let percent = rcx.shown.borrow().zoom.get(&id).copied().unwrap_or(100);
+    let factor = f32::from(percent) / 100.;
     let key = Key {
         kind,
         source: source.clone(),
         dark: rcx.theme.dark,
-        scale: (window.scale_factor() * 100.).round() as u32,
+        scale: (window.scale_factor() * f32::from(percent.max(100))).round() as u32,
     };
     let cache = cx.default_global::<Cache>();
     let (state, render) = show(cache, &mut rcx.shown.borrow_mut(), source, &key);
@@ -408,17 +419,54 @@ pub fn element(
     let t = &rcx.theme;
     match state {
         Show::Image(g) => {
-            let mut image = img(ImageSource::Render(g.image.clone()))
-                .w(g.size.width)
-                .max_w_full()
-                .flex_none();
-            // Keep the aspect ratio when a wide image is scaled down.
-            image.style().aspect_ratio = aspect_ratio(g.size);
+            let mut controls = div().flex().justify_end().gap_1().mb_1();
+            for (label, action, value) in [
+                ("−".to_owned(), "out", percent.saturating_sub(25).max(25)),
+                (format!("{percent}%"), "reset", 100),
+                ("+".to_owned(), "in", (percent + 25).min(400)),
+            ] {
+                let shown = rcx.shown.clone();
+                let block = id.clone();
+                let viewer = rcx.viewer.clone();
+                let hover = t.hover;
+                controls = controls.child(
+                    div()
+                        .id(ids.next())
+                        .debug_selector(move || format!("graphic-zoom-{action}"))
+                        .px_2()
+                        .rounded_md()
+                        .bg(t.code_bg)
+                        .text_color(t.fg)
+                        .text_size(px(13.))
+                        .line_height(px(24.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            shown.borrow_mut().zoom.insert(block.clone(), value);
+                            viewer.update(cx, |_, cx| cx.notify()).ok();
+                        })
+                        .child(label),
+                );
+            }
+            // Auto margins center small images and collapse when the image overflows.
+            let mut frame = div()
+                .flex_none()
+                .w(g.size.width * factor)
+                .max_w(gpui::relative(factor))
+                .mx_auto()
+                .debug_selector(|| "graphic-frame".into());
+            frame.style().aspect_ratio = aspect_ratio(g.size);
+            let mut viewport = div().id(ids.next()).w_full().flex().overflow_x_scroll();
+            viewport.style().restrict_scroll_to_axis = Some(true);
             div()
                 .w_full()
-                .flex()
-                .justify_center()
-                .child(image)
+                .child(controls)
+                .child(
+                    viewport
+                        .child(frame.child(img(ImageSource::Render(g.image.clone())).size_full())),
+                )
                 .into_any_element()
         }
         Show::Placeholder => match kind {
@@ -878,7 +926,7 @@ pub(crate) fn cache_bytes(cx: &App) -> usize {
 /// Number of blocks with a previous image, for tests.
 #[cfg(test)]
 pub(crate) fn shown_len(shown: &Shown) -> usize {
-    shown.0.len()
+    shown.images.len()
 }
 
 #[cfg(test)]

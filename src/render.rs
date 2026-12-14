@@ -310,9 +310,9 @@ pub fn render_row(
     }
 }
 
-struct IdGen(usize);
+pub(crate) struct IdGen(usize);
 impl IdGen {
-    fn next(&mut self) -> ElementId {
+    pub(crate) fn next(&mut self) -> ElementId {
         self.0 += 1;
         ElementId::from(self.0)
     }
@@ -1120,8 +1120,10 @@ fn render_block(block: &Block, rcx: &RenderCx, c: &mut Cx, depth: usize) -> AnyE
                     ),
             )
             .into_any_element(),
-        Block::Math(tex) => graphics::element(Kind::Math, tex, rcx, c.window, c.app),
-        Block::Mermaid(src) => graphics::element(Kind::Mermaid, src, rcx, c.window, c.app),
+        Block::Math(tex) => graphics::element(Kind::Math, tex, rcx, &mut c.ids, c.window, c.app),
+        Block::Mermaid(src) => {
+            graphics::element(Kind::Mermaid, src, rcx, &mut c.ids, c.window, c.app)
+        }
         Block::Rule => div()
             .w_full()
             .my_2()

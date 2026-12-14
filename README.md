@@ -190,6 +190,11 @@ top-right corner), and ```` ```mermaid ```` blocks are drawn as diagrams. Math
 is supported: inline `$…$` becomes Unicode text (`x²`, `α ≤ β`), while `$$…$$`
 and ```` ```math ```` blocks are typeset like KaTeX.
 
+In Preview, use **−** and **+** above each Mermaid diagram or display
+formula to zoom from 25% to 400% in 25-point steps. Click the percentage
+to reset to 100%. Shift+wheel scrolls a wide graphic horizontally.
+Each block keeps its own zoom for the life of the tab.
+
 Standalone images load from local files or HTTP(S) URLs in the background,
 with alt text shown if loading fails. Animated GIFs play, a linked image (such
 as a CI badge) opens its link when clicked, and reloading reads changed local

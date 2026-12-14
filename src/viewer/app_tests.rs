@@ -6735,3 +6735,41 @@ fn vim_preview_visual_ranges_align_with_bom_footnotes_quotes_and_hashtags() {
         }
     });
 }
+
+#[test]
+fn graphic_zoom_changes_display_size_and_resets() {
+    for source in [
+        "$$\nx^2 + y^2\n$$\n",
+        "```mermaid\ngraph LR\nA --> B\n```\n",
+    ] {
+        let dir = TempDir::new("graphic-zoom");
+        let path = dir.join("zoom.md");
+        std::fs::write(&path, source).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        let width = |cx: &mut VisualTestContext| {
+            f32::from(cx.debug_bounds("graphic-frame").unwrap().size.width)
+        };
+        let bytes = cx.update(|_, cx| graphics::cache_bytes(cx));
+        let original = width(cx);
+        assert!(original > 0.);
+        for (button, ratio) in [
+            ("graphic-zoom-in", 1.25),
+            ("graphic-zoom-reset", 1.),
+            ("graphic-zoom-out", 0.75),
+            ("graphic-zoom-reset", 1.),
+        ] {
+            settings_click(cx, button);
+            cx.run_until_parked();
+            if ratio > 1. {
+                // The original raster stays cached alongside a sharper, larger one.
+                assert!(cx.update(|_, cx| graphics::cache_bytes(cx)) > 2 * bytes);
+            }
+            let actual = width(cx);
+            assert!(
+                (actual - original * ratio).abs() < 2.,
+                "{source} {button}: {actual} from {original}"
+            );
+            assert!(!with_tab(&v, cx, |t| t.editing()));
+        }
+    }
+}

@@ -1283,7 +1283,7 @@ fn cached(cache: &Cache, key: &Key) -> Option<Arc<Graphic>> {
 }
 
 fn shown_key<'a>(shown: &'a Shown, block: &Arc<str>) -> Option<&'a Key> {
-    shown.0.get(&BlockId(block.clone()))
+    shown.images.get(&BlockId(block.clone()))
 }
 
 #[test]
@@ -1606,10 +1606,16 @@ fn carry_over_moves_previous_images_to_the_edited_blocks() {
     assert_eq!(new_g.len(), 3);
     let mut shown = Shown::default();
     for (i, (_, s)) in old_g.iter().enumerate() {
-        shown.0.insert(BlockId((*s).clone()), k(&format!("key{i}")));
+        shown
+            .zoom
+            .insert(BlockId((*s).clone()), 100 + 25 * i as u16);
+        shown
+            .images
+            .insert(BlockId((*s).clone()), k(&format!("key{i}")));
     }
     shown.carry_over(&old, &new);
     for (i, (_, s)) in new_g.iter().enumerate() {
+        assert_eq!(shown.zoom[&BlockId((*s).clone())], 100 + 25 * i as u16);
         assert_eq!(shown_key(&shown, s), Some(&k(&format!("key{i}"))), "{i}");
     }
     // Only the new blocks are left; the old ones' sources are let go.
