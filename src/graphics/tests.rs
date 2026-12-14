@@ -1607,15 +1607,11 @@ fn carry_over_moves_previous_images_to_the_edited_blocks() {
     let mut shown = Shown::default();
     for (i, (_, s)) in old_g.iter().enumerate() {
         shown
-            .zoom
-            .insert(BlockId((*s).clone()), 100 + 25 * i as u16);
-        shown
             .images
             .insert(BlockId((*s).clone()), k(&format!("key{i}")));
     }
     shown.carry_over(&old, &new);
     for (i, (_, s)) in new_g.iter().enumerate() {
-        assert_eq!(shown.zoom[&BlockId((*s).clone())], 100 + 25 * i as u16);
         assert_eq!(shown_key(&shown, s), Some(&k(&format!("key{i}"))), "{i}");
     }
     // Only the new blocks are left; the old ones' sources are let go.
@@ -1712,9 +1708,21 @@ fn mermaid_fonts_are_shared_while_cached_and_releasable() {
 }
 
 #[test]
-fn raster_scale_combines_device_and_block_zoom() {
-    assert_eq!(raster_scale(1., 100), 100);
-    assert_eq!(raster_scale(1.5, 125), 188);
-    assert_eq!(raster_scale(2., 50), 200);
-    assert_eq!(raster_scale(2., 400), 800);
+fn raster_scale_combines_device_and_document_zoom() {
+    assert_eq!(raster_scale(1., 1.), 100);
+    assert_eq!(raster_scale(1.25, 1.5), 188);
+    assert_eq!(raster_scale(2., 0.5), 200);
+    assert_eq!(raster_scale(2., 2.), 400);
+}
+
+#[test]
+fn dark_er_attributes_have_no_light_row_backgrounds() {
+    let source = "erDiagram\n CLIENTE {\n int id PK\n string nombre\n string correo UK\n }";
+    let image = rgba(&render_mermaid(source, true, 100).unwrap());
+    // Light text occupies only a small part of each row. A light row fill
+    // instead covers most of a scanline, including the gaps between labels.
+    for row in image.rows() {
+        let light = row.filter(|p| p[3] > 200 && p[0] > 200).count();
+        assert!(light < image.width() as usize / 2, "{light} bright pixels");
+    }
 }

@@ -451,7 +451,8 @@ of Mermaid that aims for parity with mermaid.js (Zed uses it too). All
 diagram families are enabled except the ELK layout engine.
 
 - **Theme.** Mermaid's `base` theme, with colors taken from `Theme`
-  (`mermaid_config`), so diagrams match the light or dark palette.
+  (`mermaid_config`), including alternating attribute row backgrounds
+  in entity-relationship diagrams.
 - **Fonts.** Labels use the UI font. merman measures them with that very font
   (its `native-fonts` feature, fed with the UI font's regular and bold faces);
   with its built-in metrics, which assume "trebuchet ms", wider fonts would
@@ -464,8 +465,7 @@ diagram families are enabled except the ELK layout engine.
   fonts), a gap-filling face that does not cover Latin letters is preferred
   ahead of full upright fonts so usvg keeps the italic base face for the rest
   of the label.
-- **Size.** Diagrams are shown at their natural size, centered, and scaled
-  down to the column width when wider, like on GitHub.
+- **Size.** At 100% zoom, diagrams are centered and fit the column width.
 
 ### Images rendered in the background
 
@@ -477,7 +477,7 @@ sequenceDiagram
     participant R as render_block (main thread)
     participant C as graphics Cache (GPUI Global)
     participant BG as background executor
-    R->>C: element(kind, source, scale adjusted for block zoom)
+    R->>C: element(kind, source, scale adjusted for document zoom)
     alt cached
         C-->>R: image + size (remembered in the tab's Shown)
     else not rendered yet
@@ -489,10 +489,9 @@ sequenceDiagram
     end
 ```
 
-Each tab's Shown map tracks zoom by block identity across matched reloads.
-The − and + buttons change the fitted width in 25-point steps from 25% to
-400%. Clicking the percentage resets it. An overflowing image scrolls
-horizontally. The cache uses the window scale multiplied by the zoom above
+Display math and Mermaid diagrams scale with the document zoom after
+fitting the column. Wide graphics scroll horizontally with Shift+wheel.
+The cache uses the window scale multiplied by the zoom above
 100% for sharper images, capped at 4096 px per side. Smaller sizes reuse
 the original raster. Mermaid's `fontdb` database and UI font
 metrics are shared across concurrent Mermaid renders and released once no

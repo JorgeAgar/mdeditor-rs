@@ -223,7 +223,6 @@ impl Hash for BlockId {
 #[derive(Default)]
 pub struct Shown {
     images: HashMap<BlockId, Key>,
-    zoom: HashMap<BlockId, u16>,
 }
 
 /// A tab's [`Shown`], shared with its [`RenderCx`].
@@ -243,9 +242,6 @@ impl Shown {
         for (o, n) in pair_up(&old, &new) {
             if let Some(key) = self.images.get(&BlockId(old[o].1.clone())) {
                 next.images.insert(BlockId(new[n].1.clone()), key.clone());
-            }
-            if let Some(percent) = self.zoom.get(&BlockId(old[o].1.clone())) {
-                next.zoom.insert(BlockId(new[n].1.clone()), *percent);
             }
         }
         *self = next;
@@ -382,8 +378,8 @@ fn show(cache: &mut Cache, shown: &mut Shown, block: &Arc<str>, key: &Key) -> (S
     (previous.map_or(Show::Placeholder, Show::Image), render)
 }
 
-fn raster_scale(window_scale: f32, percent: u16) -> u32 {
-    (window_scale * f32::from(percent.max(100))).round() as u32
+fn raster_scale(window_scale: f32, zoom: f32) -> u32 {
+    (window_scale * zoom.max(1.) * 100.).round() as u32
 }
 
 /// The element for a math or diagram block: the rendered image when it's
@@ -397,14 +393,11 @@ pub fn element(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let id = BlockId(source.clone());
-    let percent = rcx.shown.borrow().zoom.get(&id).copied().unwrap_or(100);
-    let factor = f32::from(percent) / 100.;
     let key = Key {
         kind,
         source: source.clone(),
         dark: rcx.theme.dark,
-        scale: raster_scale(window.scale_factor(), percent),
+        scale: raster_scale(window.scale_factor(), rcx.zoom),
     };
     let cache = cx.default_global::<Cache>();
     let (state, render) = show(cache, &mut rcx.shown.borrow_mut(), source, &key);
@@ -423,42 +416,11 @@ pub fn element(
     let t = &rcx.theme;
     match state {
         Show::Image(g) => {
-            let mut controls = div().flex().justify_end().gap_1().mb_1();
-            for (label, action, value) in [
-                ("−".to_owned(), "out", percent.saturating_sub(25).max(25)),
-                (format!("{percent}%"), "reset", 100),
-                ("+".to_owned(), "in", (percent + 25).min(400)),
-            ] {
-                let shown = rcx.shown.clone();
-                let block = id.clone();
-                let viewer = rcx.viewer.clone();
-                let hover = t.hover;
-                controls = controls.child(
-                    div()
-                        .id(ids.next())
-                        .debug_selector(move || format!("graphic-zoom-{action}"))
-                        .px_2()
-                        .rounded_md()
-                        .bg(t.code_bg)
-                        .text_color(t.fg)
-                        .text_size(px(13.))
-                        .line_height(px(24.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            shown.borrow_mut().zoom.insert(block.clone(), value);
-                            viewer.update(cx, |_, cx| cx.notify()).ok();
-                        })
-                        .child(label),
-                );
-            }
             // Auto margins center small images and collapse when the image overflows.
             let mut frame = div()
                 .flex_none()
-                .w(g.size.width * factor)
-                .max_w(gpui::relative(factor))
+                .w(g.size.width * rcx.zoom)
+                .max_w(gpui::relative(rcx.zoom))
                 .mx_auto()
                 .debug_selector(|| "graphic-frame".into());
             frame.style().aspect_ratio = aspect_ratio(g.size);
@@ -466,7 +428,6 @@ pub fn element(
             viewport.style().restrict_scroll_to_axis = Some(true);
             div()
                 .w_full()
-                .child(controls)
                 .child(
                     viewport
                         .child(frame.child(img(ImageSource::Render(g.image.clone())).size_full())),
@@ -701,6 +662,8 @@ fn mermaid_config(t: &Theme, font: &str) -> serde_json::Value {
             "primaryBorderColor": border,
             "lineColor": hex(t.muted),
             "secondaryColor": hex(t.hover),
+            "rowOdd": hex(t.bg),
+            "rowEven": hex(t.hover),
             "tertiaryColor": hex(t.bar_bg),
             "noteBkgColor": note_bg,
             "noteTextColor": hex(t.fg),
