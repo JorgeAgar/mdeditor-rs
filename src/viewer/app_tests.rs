@@ -4983,6 +4983,32 @@ fn tab_title_settings_change_only_the_label() {
 }
 
 #[test]
+fn changing_title_length_reveals_the_active_tab_again() {
+    let dir = TempDir::new("tab-reveal");
+    let names: Vec<_> = (0..12)
+        .map(|i| format!("document-with-a-long-filename-{i}.md"))
+        .collect();
+    let (v, cx) = open_docs(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    v.update(cx, |v, _| {
+        v.prefs = Preferences::read(Some(dir.join("settings.json")))
+    });
+    cx.dispatch_action(NextTab);
+    let strip = cx.debug_bounds("tab-strip").unwrap();
+    cx.simulate_event(ScrollWheelEvent {
+        position: strip.center(),
+        delta: ScrollDelta::Pixels(point(px(-2000.), px(0.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tab-0").unwrap().left() < strip.left());
+    cx.dispatch_action(Settings);
+    settings_click(cx, "tab-longer");
+    settings_click(cx, "save-settings");
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("tab-0").unwrap().left(), strip.left());
+}
+
+#[test]
 fn tab_strip_keeps_long_tab_close_button_in_bounds() {
     let (v, cx) = open_docs(&["short.md", &format!("{}.md", "long".repeat(40))]);
     let handle = cx.window_handle();
