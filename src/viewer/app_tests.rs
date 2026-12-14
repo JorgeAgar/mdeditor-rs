@@ -6820,3 +6820,37 @@ fn graphics_follow_document_zoom() {
         }
     }
 }
+
+#[test]
+fn tab_path_appears_after_one_second_and_hides_on_leave() {
+    let name = "informe-mensual-resultados-enero.md";
+    let (_v, cx) = open_docs(&[name, "other.md"]);
+    let hover = |cx: &mut VisualTestContext, id| {
+        let center = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_mouse_move(center, None, Default::default());
+        cx.run_until_parked();
+    };
+    let wait = |cx: &mut VisualTestContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    hover(cx, "tab-0");
+    wait(cx, 500);
+    wait(cx, 499);
+    assert!(cx.debug_bounds("tab-path").is_none());
+    wait(cx, 1);
+    assert!(cx.debug_bounds("tab-path").is_some());
+    hover(cx, "tab-1");
+    assert!(cx.debug_bounds("tab-path").is_none());
+    wait(cx, 500);
+    hover(cx, "tab-0");
+    wait(cx, 500);
+    assert!(cx.debug_bounds("tab-path").is_none());
+    // GPUI retains debug selectors across frames. Check drafts in a fresh window.
+    let (_draft, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    hover(cx, "tab-0");
+    wait(cx, 500);
+    wait(cx, 500);
+    assert!(cx.debug_bounds("tab-path").is_none());
+}

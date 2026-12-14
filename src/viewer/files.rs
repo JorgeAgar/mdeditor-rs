@@ -437,6 +437,71 @@ impl Viewer {
     }
 }
 
+fn hint_box(theme: Theme) -> gpui::Div {
+    div()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.bar_bg)
+        .text_color(theme.fg)
+}
+
+struct TabPathHint {
+    viewer: gpui::WeakEntity<Viewer>,
+    id: u64,
+    ready: bool,
+}
+
+pub(super) fn tab_path_hint(
+    viewer: gpui::WeakEntity<Viewer>,
+    id: u64,
+    cx: &mut App,
+) -> gpui::AnyView {
+    cx.new(|cx: &mut Context<TabPathHint>| {
+        // GPUI already waited 500 ms before requesting this tooltip.
+        cx.spawn(async move |hint, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            hint.update(cx, |hint, cx| {
+                hint.ready = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        TabPathHint {
+            viewer,
+            id,
+            ready: false,
+        }
+    })
+    .into()
+}
+
+impl Render for TabPathHint {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.ready {
+            return div();
+        }
+        let Some(viewer) = self.viewer.upgrade() else {
+            return div();
+        };
+        let viewer = viewer.read(cx);
+        let Some(tab) = viewer.tabs.iter().find(|tab| tab.id == self.id) else {
+            return div();
+        };
+        let theme = viewer.current_theme(window.appearance());
+        hint_box(theme)
+            .debug_selector(|| "tab-path".into())
+            .max_w(window.viewport_size().width - px(16.))
+            .text_xs()
+            .child(tab.path.display().to_string())
+    }
+}
+
 struct ModeHint(bool, Theme, String);
 
 impl Render for ModeHint {
@@ -448,16 +513,7 @@ impl Render for ModeHint {
             "Show Source"
         };
         let key = &self.2;
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.bar_bg)
-            .text_color(theme.fg)
-            .text_sm()
-            .child(format!("{target}  {key}"))
+        hint_box(theme).text_sm().child(format!("{target}  {key}"))
     }
 }
 

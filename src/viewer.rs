@@ -1472,8 +1472,13 @@ impl Viewer {
             .overflow_x_scroll()
             .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
                 let active = ix == self.tabs.active_index();
+                let id = tab.id;
                 div()
-                    .id(("tab", ix))
+                    .id(("tab", id))
+                    .when(!tab.path.as_os_str().is_empty(), |tab| {
+                        let viewer = cx.weak_entity();
+                        tab.tooltip(move |_, cx| files::tab_path_hint(viewer.clone(), id, cx))
+                    })
                     .debug_selector(move || format!("tab-{ix}"))
                     .group("tab")
                     .max_w_full()

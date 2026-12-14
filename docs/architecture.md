@@ -220,7 +220,9 @@ quote child are drawn as part of their parent's row.
 The tab strip scrolls horizontally within the space left by the fixed
 Source/Preview icon. These controls are siblings in the toolbar. The tab label uses at most
 `tab_title_limit` grapheme clusters (4–255, default 30), including the three
-trailing dots for longer names. Tab.title keeps the full name. Narrow
+trailing dots for longer names. Tab.title keeps the full name.
+Hovering over a file tab for one second shows its full path from Tab.path.
+Unsaved drafts have no path and skip the tooltip. Narrow
 windows can truncate labels further to keep the close control reachable. The viewer reveals
 the active tab on activation, resize, a title limit change or a dirty state change.
 It rechecks the measured bounds after the first layout or a narrower
