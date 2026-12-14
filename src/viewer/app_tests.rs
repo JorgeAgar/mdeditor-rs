@@ -6854,3 +6854,21 @@ fn tab_path_appears_after_one_second_and_hides_on_leave() {
     wait(cx, 500);
     assert!(cx.debug_bounds("tab-path").is_none());
 }
+
+#[test]
+fn long_tab_path_wraps_inside_a_narrow_window() {
+    let name = format!("{}.md", "long-directory/".repeat(10));
+    let (_viewer, cx) = open_docs(&[&name, "b.md"]);
+    cx.simulate_resize(size(px(360.), px(400.)));
+    cx.run_until_parked();
+    let tab = cx.debug_bounds("tab-0").unwrap();
+    cx.simulate_mouse_move(point(px(20.), tab.center().y), None, Default::default());
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+    let hint = cx.debug_bounds("tab-path").unwrap();
+    assert_eq!(hint.size.width, px(344.), "{hint:?}");
+    assert!(hint.size.height > px(36.), "{hint:?}");
+}
