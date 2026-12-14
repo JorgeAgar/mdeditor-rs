@@ -46,7 +46,7 @@ struct Key {
     kind: Kind,
     source: Arc<str>,
     dark: bool,
-    /// Window scale factor × 100.
+    /// Device scale including magnification, in hundredths.
     scale: u32,
 }
 
@@ -382,6 +382,10 @@ fn show(cache: &mut Cache, shown: &mut Shown, block: &Arc<str>, key: &Key) -> (S
     (previous.map_or(Show::Placeholder, Show::Image), render)
 }
 
+fn raster_scale(window_scale: f32, percent: u16) -> u32 {
+    (window_scale * f32::from(percent.max(100))).round() as u32
+}
+
 /// The element for a math or diagram block: the rendered image when it's
 /// ready, the block's previous image or else a placeholder while it renders,
 /// or the source with an error message if it can't be rendered.
@@ -400,7 +404,7 @@ pub fn element(
         kind,
         source: source.clone(),
         dark: rcx.theme.dark,
-        scale: (window.scale_factor() * f32::from(percent.max(100))).round() as u32,
+        scale: raster_scale(window.scale_factor(), percent),
     };
     let cache = cx.default_global::<Cache>();
     let (state, render) = show(cache, &mut rcx.shown.borrow_mut(), source, &key);

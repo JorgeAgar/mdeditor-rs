@@ -1710,3 +1710,11 @@ fn mermaid_fonts_are_shared_while_cached_and_releasable() {
     assert!(take_mermaid_fonts().is_some());
     assert!(take_mermaid_fonts().is_none());
 }
+
+#[test]
+fn raster_scale_combines_device_and_block_zoom() {
+    assert_eq!(raster_scale(1., 100), 100);
+    assert_eq!(raster_scale(1.5, 125), 188);
+    assert_eq!(raster_scale(2., 50), 200);
+    assert_eq!(raster_scale(2., 400), 800);
+}
