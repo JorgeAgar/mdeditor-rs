@@ -609,7 +609,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn insert_text(
+    pub(super) fn insert_text(
         &mut self,
         r: Option<Range<usize>>,
         text: &str,

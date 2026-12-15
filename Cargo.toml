@@ -20,6 +20,8 @@ path = "src/main.rs"
 # Both already linked through GPUI.
 unicode-segmentation = "1"
 tempfile = "3"
+# Already linked by ratex-svg and usvg. Embed local images in PDF input.
+base64 = "0.22"
 mdview-core = { path = "crates/mdview-core" }
 gpui = "0.2.2"
 futures = "0.3"

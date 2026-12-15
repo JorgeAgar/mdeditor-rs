@@ -198,6 +198,8 @@ impl Default for TabLimit {
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Preferences {
     path: Option<PathBuf>,
+    pub(crate) ui_font: Option<String>,
+    pub(crate) mono_font: Option<String>,
     theme: Option<bool>, // None follows the system, true is dark.
     vim: bool,
     zoom: Zoom,
@@ -306,6 +308,8 @@ impl Preferences {
         else {
             return p;
         };
+        p.ui_font = data["ui_font"].as_str().map(str::to_owned);
+        p.mono_font = data["mono_font"].as_str().map(str::to_owned);
         p.theme = match data["theme"].as_str() {
             Some("light") => Some(false),
             Some("dark") => Some(true),
@@ -391,6 +395,8 @@ impl Preferences {
             &file,
             &serde_json::json!({
                 "theme": theme,
+                "ui_font": self.ui_font,
+                "mono_font": self.mono_font,
                 "zoom": self.zoom.0,
                 "tab_title_limit": self.tab_limit.0,
                 "vim": self.vim,
@@ -491,7 +497,14 @@ fn display_key(key: &str) -> String {
         }
 }
 
+struct FontPicker {
+    mono: bool,
+    query: String,
+    names: Vec<String>,
+}
+
 pub(super) struct Panel {
+    picker: Option<FontPicker>,
     draft: Preferences,
     commands: Vec<(&'static str, String)>,
     recording: Option<String>,
@@ -535,6 +548,7 @@ impl Viewer {
             ed.vim.pending.clear();
         }
         self.panel = Some(Panel {
+            picker: None,
             draft: self.prefs.clone(),
             commands: VIM_PAGES
                 .into_iter()
@@ -555,7 +569,17 @@ impl Viewer {
     pub(super) fn settings_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
         let p = self.panel.as_mut().unwrap();
         p.error = None;
-        if k.key == "escape" {
+        if let Some(font) = &mut p.picker {
+            match k.key.as_str() {
+                "escape" => p.picker = None,
+                "backspace" => {
+                    font.query.pop();
+                }
+                "space" => font.query.push(' '),
+                key if key.chars().count() == 1 => font.query.push_str(key),
+                _ => {}
+            }
+        } else if k.key == "escape" {
             if p.recording.take().is_none() {
                 self.panel = None
             }
@@ -603,7 +627,9 @@ impl Viewer {
                 }
             }
             let draft = self.panel.take().unwrap().draft;
-            if self.prefs.zoom != draft.zoom {
+            let fonts_changed =
+                self.prefs.ui_font != draft.ui_font || self.prefs.mono_font != draft.mono_font;
+            if fonts_changed || self.prefs.zoom != draft.zoom {
                 self.set_zoom(draft.zoom);
             }
             if self.prefs.tab_limit != draft.tab_limit {
@@ -611,6 +637,9 @@ impl Viewer {
             }
             self.prefs = draft;
             self.prefs.clone().install(cx);
+            if fonts_changed {
+                self.fonts = crate::pick_fonts(cx);
+            }
         }
         cx.notify();
     }
@@ -702,6 +731,35 @@ impl Viewer {
             .child(div().w(px(54.)).text_center().child(limit.to_string()))
             .child(limit_button("tab-longer", "+", limit.saturating_add(1)))
             .child(limit_button("tab-reset", "Reset", TabLimit::default().0));
+        let font_row = |id: &'static str, label, mono: bool, name: &Option<String>| {
+            row().py_1().child(label).child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .px_3()
+                    .py_1()
+                    .max_w(px(285.))
+                    .truncate()
+                    .rounded_md()
+                    .bg(t.code_bg)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.hover))
+                    .child(name.clone().unwrap_or_else(|| "Automatic".into()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut names = cx.text_system().all_font_names();
+                        names.sort_by_cached_key(|name| name.to_lowercase());
+                        names.dedup();
+                        let panel = this.panel.as_mut().unwrap();
+                        panel.recording = None;
+                        panel.picker = Some(FontPicker {
+                            mono,
+                            names,
+                            query: String::new(),
+                        });
+                        cx.notify();
+                    })),
+            )
+        };
         let vim = p.draft.vim;
         let mut body =
             div()
@@ -713,6 +771,18 @@ impl Viewer {
                 .py_2()
                 .child(row().py_2().child("Theme").child(themes))
                 .child(row().py_2().child("Zoom").child(zoom))
+                .child(font_row(
+                    "ui-font",
+                    "Reading & interface",
+                    false,
+                    &p.draft.ui_font,
+                ))
+                .child(font_row(
+                    "mono-font",
+                    "Source & code",
+                    true,
+                    &p.draft.mono_font,
+                ))
                 .child(row().py_2().child("Tab title length").child(tab_limit))
                 .child(row().py_2().child("Vim mode").child(
                     button("vim", if vim { "On" } else { "Off" }, vim).on_click(cx.listener(
@@ -853,7 +923,67 @@ impl Viewer {
                                     .child(current_build_label()),
                             ),
                     )
-                    .child(body)
+                    .map(|panel| {
+                        let Some(picker) = &p.picker else {
+                            return panel.child(body);
+                        };
+                        let query = picker.query.to_lowercase();
+                        let mut list = div()
+                            .id("font-list")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px_5();
+                        for (ix, name) in std::iter::once(None)
+                            .chain(
+                                picker
+                                    .names
+                                    .iter()
+                                    .filter(|n| n.to_lowercase().contains(&query))
+                                    .map(Some),
+                            )
+                            .enumerate()
+                        {
+                            let name = name.cloned();
+                            list = list.child(
+                                div()
+                                    .id(("font-choice", ix))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(t.hover))
+                                    .child(name.clone().unwrap_or_else(|| "Automatic".into()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let p = this.panel.as_mut().unwrap();
+                                        if p.picker.take().unwrap().mono {
+                                            p.draft.mono_font = name.clone();
+                                        } else {
+                                            p.draft.ui_font = name.clone();
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        panel
+                            .child(
+                                row()
+                                    .px_5()
+                                    .py_2()
+                                    .child(if query.is_empty() {
+                                        "Type to filter fonts".into()
+                                    } else {
+                                        format!("Filter: {}", picker.query)
+                                    })
+                                    .child(button("font-back", "Back", false).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.panel.as_mut().unwrap().picker = None;
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .child(list)
+                    })
                     .when_some(p.error.clone(), |d, msg| {
                         d.child(div().px_5().text_color(t.caution).child(msg))
                     })
@@ -1030,4 +1160,69 @@ mod tests {
         assert_eq!(prefs.tab_label(&"é.md".into()).as_ref(), "é.md");
         assert_eq!(prefs.tab_label(&"👩‍💻x.md".into()).as_ref(), "👩‍💻...");
     }
+}
+
+#[test]
+fn font_preferences_round_trip_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut prefs = Preferences::read(Some(path.clone()));
+    prefs.ui_font = Some("Noto Serif".into());
+    prefs.mono_font = Some("Fira Code".into());
+    prefs.save().unwrap();
+    assert_eq!(Preferences::read(Some(path.clone())), prefs);
+    prefs.ui_font = None;
+    prefs.save().unwrap();
+    assert_eq!(Preferences::read(Some(path)), prefs);
+}
+
+#[test]
+fn font_search_edits_only_the_filter_and_save_reloads_changed_families() {
+    use gpui::TestAppContext;
+    let dir = tempfile::tempdir().unwrap();
+    let cx = Box::leak(Box::new(TestAppContext::single()));
+    let (v, cx) = cx.add_window_view(|window, cx| {
+        Viewer::new(
+            vec![],
+            Fonts {
+                ui: "original".into(),
+                mono: "code".into(),
+            },
+            window,
+            cx,
+        )
+    });
+    v.update(cx, |v, cx| {
+        v.prefs = Preferences::read(Some(dir.path().join("prefs.json")));
+        v.open_settings(cx);
+        v.panel.as_mut().unwrap().picker = Some(FontPicker {
+            mono: false,
+            names: vec!["Noto Sans".into()],
+            query: String::new(),
+        });
+    });
+    cx.simulate_keystrokes("n o space x backspace left");
+    v.update(cx, |v, cx| {
+        assert_eq!(
+            v.panel.as_ref().unwrap().picker.as_ref().unwrap().query,
+            "no "
+        );
+        v.settings_key(&Keystroke::parse("escape").unwrap(), cx);
+        assert!(v.panel.as_ref().unwrap().picker.is_none());
+        v.apply_settings(cx);
+        assert_eq!(v.fonts.ui.as_ref(), "original");
+        for mono in [false, true] {
+            v.open_settings(cx);
+            let draft = &mut v.panel.as_mut().unwrap().draft;
+            if mono {
+                draft.mono_font = Some("missing mono".into());
+            } else {
+                draft.ui_font = Some("missing ui".into());
+            }
+            v.fonts.ui = "sentinel".into();
+            v.apply_settings(cx);
+            assert_ne!(v.fonts.ui.as_ref(), "sentinel");
+            assert_eq!(v.fonts.ui, crate::pick_fonts(cx).ui);
+        }
+    });
 }

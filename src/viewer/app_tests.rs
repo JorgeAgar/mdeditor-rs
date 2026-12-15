@@ -6872,3 +6872,90 @@ fn long_tab_path_wraps_inside_a_narrow_window() {
     assert_eq!(hint.size.width, px(344.), "{hint:?}");
     assert!(hint.size.height > px(36.), "{hint:?}");
 }
+
+#[test]
+fn image_dialog_inserts_at_caret_and_undo_restores_text() {
+    let dir = TempDir::new("image-picker");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "abc").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("right");
+    settings_click(cx, "insert-image");
+    cx.simulate_paths_selection(|options| {
+        assert!(!options.multiple);
+        Some(vec![dir.join("a b.png")])
+    });
+    cx.run_until_parked();
+    let text = |cx: &mut VisualTestContext| {
+        with_tab(&v, cx, |tab| {
+            tab.editor.as_ref().unwrap().buffer.text.clone()
+        })
+    };
+    assert_eq!(text(cx), "a![](a%20b.png)bc");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(cx), "abc");
+    settings_click(cx, "insert-image");
+    cx.simulate_paths_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(text(cx), "abc");
+    assert!(with_tab(&v, cx, |tab| tab.warning.is_none()));
+}
+
+#[test]
+fn cancel_pdf_and_font_picker_keep_preview_lazy() {
+    let (v, cx) = open_docs(&["a.md"]);
+    settings_click(cx, "export-pdf");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.dispatch_action(Settings);
+    for id in ["mono-font", "ui-font"] {
+        settings_click(cx, id);
+        cx.simulate_keystrokes("a space b backspace escape");
+        assert!(cx.debug_bounds("settings-panel").is_some());
+    }
+    settings_click(cx, "cancel-settings");
+    assert!(with_tab(&v, cx, |tab| tab.editor.is_none() && tab.warning.is_none()));
+}
+
+#[test]
+fn document_tools_require_a_tab_and_space() {
+    let (_, cx) = open(vec![]);
+    assert!(cx.debug_bounds("insert-image").is_none());
+    cx.dispatch_action(NewFile);
+    for (width, visible) in [(459., false), (460., true)] {
+        cx.simulate_resize(size(px(width), px(500.)));
+        for id in ["insert-image", "export-pdf"] {
+            assert_eq!(cx.debug_bounds(id).is_some(), visible);
+        }
+    }
+}
+
+#[test]
+fn pdf_error_stays_with_the_original_unsaved_tab() {
+    let dir = TempDir::new("pdf-dialog");
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("first draft");
+    settings_click(cx, "export-pdf");
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("second draft");
+    let source = dir.join("note.md");
+    std::fs::write(&source, "untouched").unwrap();
+    cx.simulate_new_path_selection(|_| Some(source.clone()));
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.update(|_, cx| v.read(cx).tabs.iter().any(|tab| tab.warning.is_some())) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(with_tab(&v, cx, |tab| tab.warning.is_none() && tab.dirty()));
+    cx.dispatch_action(PrevTab);
+    assert!(with_tab(&v, cx, |tab| tab
+        .warning
+        .as_ref()
+        .is_some_and(|s| s.contains(".pdf"))
+        && tab.dirty()));
+    assert_eq!(std::fs::read_to_string(source).unwrap(), "untouched");
+}

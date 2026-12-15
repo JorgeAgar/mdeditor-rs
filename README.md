@@ -98,6 +98,23 @@ or quitting, Save and Discard continue through the remaining unsaved tabs.
 Cancel stops the close.
 There is no autosave.
 
+### Images, fonts and PDF (experimental)
+
+- Place the caret in Preview or Source and click **Image** on the toolbar.
+  Pick an image to insert its Markdown. Files under the document directory
+  use relative paths. Other files and untitled drafts use absolute paths.
+  Use a separate paragraph to display the picture in Preview. In Vim, use
+  Insert mode. The picker leaves the original file in place.
+- Open **Settings** (gear), choose **Reading & interface** or **Source & code**,
+  type to filter installed families, click a name and **Save**. **Automatic**
+  restores the environment overrides and platform defaults.
+- Click **PDF** and choose a destination ending in `.pdf`. This requires
+  LibreOffice Writer (the `libreoffice` or `soffice` command). Export uses
+  the current tab including unsaved edits, with print layout and local
+  images. Remote and unreadable images get text placeholders. Inline images
+  within prose follow the preview's text representation. Widen the window
+  to at least 460 px to see both toolbar actions.
+
 | Key                                  | Action                                    |
 | ------------------------------------ | ----------------------------------------- |
 | `Ctrl+,` / `Cmd+,` | Open Settings |
@@ -216,7 +233,7 @@ jump to their footnote. Clean tabs in Preview reload automatically when they cha
 disk unless a block is being edited.
 
 `-n` / `--new` starts a separate instance. `MDVIEW_FONT` and `MDVIEW_MONO_FONT`
-override the fonts. macOS prefers Helvetica Neue when Inter and IBM Plex Sans
+override automatic font selection. macOS prefers Helvetica Neue when Inter and IBM Plex Sans
 are unavailable, preserving bold and italic formatting.
 
 ## Why it starts fast

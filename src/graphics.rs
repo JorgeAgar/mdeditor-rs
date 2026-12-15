@@ -1004,3 +1004,33 @@ pub(crate) fn shown_len(shown: &Shown) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+/// Render at print resolution without touching the UI cache.
+pub(crate) fn print_image(block: &Block, font: &str) -> Option<image::RgbaImage> {
+    let (kind, source) = match block {
+        Block::Math(s) => (Kind::Math, s),
+        Block::Mermaid(s) => (Kind::Mermaid, s),
+        _ => return None,
+    };
+    let key = Key {
+        kind,
+        source: source.clone(),
+        dark: false,
+        scale: 200,
+    };
+    let graphic = guarded(|| render(&key, &Theme::light(), font)).ok()?;
+    print_pixels(graphic)
+}
+
+pub(crate) fn print_svg(svg: &str) -> Option<image::RgbaImage> {
+    print_pixels(guarded(|| rasterize(svg, 1., &EMPTY_FONTS)).ok()?)
+}
+
+fn print_pixels(graphic: Graphic) -> Option<image::RgbaImage> {
+    let size = graphic.image.size(0);
+    let mut pixels = graphic.image.as_bytes(0)?.to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)
+}

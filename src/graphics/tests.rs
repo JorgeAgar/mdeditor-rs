@@ -1788,3 +1788,20 @@ fn flowchart_title_matches_custom_cluster_fill() {
         assert_eq!(backing.attribute("fill"), Some("#df95ce"));
     }
 }
+
+#[test]
+fn print_graphics_have_ink_and_preserve_svg_colors() {
+    for block in [
+        Block::Math("x^2".into()),
+        Block::Mermaid("flowchart TD\n A --> B".into()),
+    ] {
+        let pixels = print_image(&block, ui_font()).unwrap();
+        assert!(pixels.pixels().any(|p| p[3] > 0));
+    }
+    assert!(print_image(&Block::Rule, ui_font()).is_none());
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="9"><rect width="12" height="9" fill="red"/></svg>"#;
+    let pixels = print_svg(svg).unwrap();
+    assert_eq!(pixels.dimensions(), (12, 9));
+    assert_eq!(pixels.get_pixel(6, 4).0, [255, 0, 0, 255]);
+    assert!(print_svg("invalid").is_none());
+}
