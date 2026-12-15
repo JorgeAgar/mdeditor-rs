@@ -6959,3 +6959,23 @@ fn pdf_error_stays_with_the_original_unsaved_tab() {
         && tab.dirty()));
     assert_eq!(std::fs::read_to_string(source).unwrap(), "untouched");
 }
+
+#[test]
+fn zoom_invalidates_inactive_code_widths_only_when_changed() {
+    let dir = TempDir::new("cached-width");
+    let code = format!("```\n{}```", "example\n".repeat(90));
+    let (v, cx) = open(vec![(dir.join("code.md"), parsed(&code))]);
+    v.update(cx, |v, _| {
+        v.prefs = Preferences::read(Some(dir.join("prefs.json")))
+    });
+    let cache = with_tab(&v, cx, |tab| tab.code_scroll.clone());
+    assert!(!cache.borrow().is_empty());
+    cx.dispatch_action(NewFile);
+    cx.dispatch_action(Settings);
+    settings_click(cx, "save-settings");
+    assert!(!cache.borrow().is_empty());
+    cx.dispatch_action(Settings);
+    settings_click(cx, "zoom-in");
+    settings_click(cx, "save-settings");
+    assert!(cache.borrow().is_empty());
+}

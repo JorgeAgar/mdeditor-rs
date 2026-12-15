@@ -413,3 +413,19 @@ fn conversion_checks_status_signature_and_missing_executables() {
         io::ErrorKind::PermissionDenied
     );
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn remote_images_never_resolve_to_lookalike_local_files() {
+    let dir = tempfile::tempdir().unwrap();
+    // On Unix a directory can literally be named "https:".
+    let folder = dir.path().join("https:/example.org");
+    fs::create_dir_all(&folder).unwrap();
+    image::RgbImage::new(10, 10)
+        .save(folder.join("photo.png"))
+        .unwrap();
+    let doc = markdown::parse("![remote](https://example.org/photo.png)");
+    let page = html(&doc, dir.path(), "Sans", "Mono");
+    assert!(page.contains("[Image: remote]"));
+    assert!(!page.contains("data:image"));
+}

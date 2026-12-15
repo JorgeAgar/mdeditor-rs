@@ -789,3 +789,16 @@ fn picked_images_round_trip_as_markdown() {
     );
     assert!(image_markup(file, file).is_none());
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn picked_windows_images_use_forward_slashes() {
+    assert_eq!(
+        image_markup(
+            Path::new(r"C:\docs\img\file.png"),
+            Path::new(r"C:\docs\note.md")
+        )
+        .unwrap(),
+        "![](img/file.png)"
+    );
+}
