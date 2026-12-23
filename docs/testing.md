@@ -52,6 +52,7 @@ flowchart TD
     subgraph exporter["crates/mdeditor-pdf"]
         layout["layout.rs<br/>markup, image boundaries, SVG"]
         pdfcli["tests/cli.rs<br/>file export and editor protocol"]
+        pdfgfx["tests/graphics.rs<br/>embedded glyphs and SVG labels"]
     end
     subgraph guards["scripts/guards"]
         deps["runtime-deps.sh"]

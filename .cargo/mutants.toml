@@ -4,6 +4,12 @@
 # Exact mutation names keep exclusions scoped to reviewed equivalent substitutions.
 exclude_re = [
 
+    # At exactly the print bound (with the other side within bounds),
+    # thumbnail keeps the original dimensions and maps each pixel to itself.
+    # Only an unnecessary allocation differs.
+    '''^crates/mdeditor-pdf/src/layout\.rs:103:30: replace > with >= in local$''',
+    '''^crates/mdeditor-pdf/src/layout\.rs:103:53: replace > with >= in local$''',
+
     # `anchor(ix)` is known to be None when the scan for the next anchor
     # starts, so starting it at `ix` instead of `ix + 1` finds the same one.
     '''^src/rows\.rs:378:21: replace \+ with \* in match_changed$''',
