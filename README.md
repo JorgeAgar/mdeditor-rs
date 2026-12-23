@@ -98,18 +98,13 @@ or quitting, Save and Discard continue through the remaining unsaved tabs.
 Cancel stops the close.
 There is no autosave.
 
-### Images, fonts and PDF (experimental)
+### Fonts and PDF (experimental)
 
-- Place the caret in Preview or Source and click **Image** on the toolbar.
-  Pick an image to insert its Markdown. Files under the document directory
-  use relative paths. Other files and untitled drafts use absolute paths.
-  Use a separate paragraph to display the picture in Preview. In Vim, use
-  Insert mode. The picker leaves the original file in place.
 - Open **Settings** (gear), choose **Reading & interface** or **Source & code**,
   type to filter installed families, click a name and **Save**. **Automatic**
   restores the environment overrides and platform defaults.
 - Click **PDF** and choose a destination ending in `.pdf`. Widen the
-  window to at least 460 px to see both toolbar actions.
+  window to at least 460 px to see the PDF button.
 
 #### Optional PDF exporter
 

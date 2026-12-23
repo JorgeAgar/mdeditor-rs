@@ -6874,35 +6874,6 @@ fn long_tab_path_wraps_inside_a_narrow_window() {
 }
 
 #[test]
-fn image_dialog_inserts_at_caret_and_undo_restores_text() {
-    let dir = TempDir::new("image-picker");
-    let path = dir.join("note.md");
-    std::fs::write(&path, "abc").unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    cx.dispatch_action(ToggleEdit);
-    cx.simulate_keystrokes("right");
-    settings_click(cx, "insert-image");
-    cx.simulate_paths_selection(|options| {
-        assert!(!options.multiple);
-        Some(vec![dir.join("a b.png")])
-    });
-    cx.run_until_parked();
-    let text = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |tab| {
-            tab.editor.as_ref().unwrap().buffer.text.clone()
-        })
-    };
-    assert_eq!(text(cx), "a![](a%20b.png)bc");
-    cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(text(cx), "abc");
-    settings_click(cx, "insert-image");
-    cx.simulate_paths_selection(|_| None);
-    cx.run_until_parked();
-    assert_eq!(text(cx), "abc");
-    assert!(with_tab(&v, cx, |tab| tab.warning.is_none()));
-}
-
-#[test]
 fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     let (v, cx) = open_docs(&["a.md"]);
     settings_click(cx, "export-pdf");
@@ -6919,15 +6890,14 @@ fn cancel_pdf_and_font_picker_keep_preview_lazy() {
 }
 
 #[test]
-fn document_tools_require_a_tab_and_space() {
+fn toolbar_only_offers_pdf_when_a_document_and_space_are_available() {
     let (_, cx) = open(vec![]);
-    assert!(cx.debug_bounds("insert-image").is_none());
+    assert!(cx.debug_bounds("export-pdf").is_none());
     cx.dispatch_action(NewFile);
     for (width, visible) in [(459., false), (460., true)] {
         cx.simulate_resize(size(px(width), px(500.)));
-        for id in ["insert-image", "export-pdf"] {
-            assert_eq!(cx.debug_bounds(id).is_some(), visible);
-        }
+        assert!(cx.debug_bounds("insert-image").is_none());
+        assert_eq!(cx.debug_bounds("export-pdf").is_some(), visible);
     }
 }
 

@@ -9,7 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions and image picker), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions and toolbar), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -105,7 +105,6 @@ flowchart TD
     main --> settings
     viewer --> files["viewer/files.rs<br/>Save and resume tab, window or quit requests"]
     viewer --> settings["viewer/settings.rs<br/>Preferences and modal"]
-    files -->|Insert escaped image path| editor
     viewer --> export["viewer/export.rs<br/>On-demand snapshot"]
     export -->|Markdown on stdin| helper["mdeditor-pdf<br/>Protocol 1"]
     helper --> markdown
@@ -309,12 +308,7 @@ classDiagram
   `serve_paths` shows the same dialog from the working directory and sends
   the chosen files down the path channel, like IPC.
 
-### Image insertion and PDF export
-
-The image picker uses the active file directory and checks tab identity
-on return. The normal input path handles selection replacement, live editing
-and undo. Paths below the document directory are relative and Markdown
-delimiters and non-ASCII bytes are percent encoded.
+### PDF export
 
 The editor snapshots an existing buffer at click time, including unsaved
 edits. For a lazy preview it reads the file on the blocking pool after the

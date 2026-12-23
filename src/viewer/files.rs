@@ -196,60 +196,12 @@ impl Viewer {
         }
     }
 
-    fn choose_image(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.active() else {
-            return;
-        };
-        let id = tab.id;
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            directory: self.open_dialog_directory(),
-            prompt: Some("Insert image".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let result = rx.await;
-            this.update(cx, |this, cx| {
-                let Some(tab) = this.tabs.active_mut().filter(|t| t.id == id) else {return};
-                match result {
-                    Ok(Ok(Some(paths))) => {
-                        let Some(path) = paths.first() else {return};
-                        if let Some(text) = image_markup(path, &tab.path) {
-                            if this.insert_text(None, &text, cx).is_some() {return}
-                            this.tabs.active_mut().unwrap().warning = Some("Place the caret in editable text (Insert mode in Vim).".into());
-                        } else {
-                            tab.warning = Some("Choose a PNG, JPEG, GIF, SVG, WebP or BMP image with a UTF-8 path.".into());
-                        }
-                    }
-                    Ok(Ok(None)) => return,
-                    _ => tab.warning = Some("Could not open the image dialog".into()),
-                }
-                cx.notify();
-            }).ok();
-        }).detach();
-    }
-
     pub(super) fn toolbar(
         &self,
         theme: Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tool = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .flex_none()
-                .h_full()
-                .px_2()
-                .flex()
-                .items_center()
-                .text_sm()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.hover))
-                .child(label)
-        };
         let scale = window.scale_factor();
         div()
             .flex()
@@ -264,11 +216,18 @@ impl Viewer {
                 !self.tabs.is_empty() && window.viewport_size().width >= px(460.),
                 |bar| {
                     bar.child(
-                        tool("insert-image", "Image")
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_image(cx))),
-                    )
-                    .child(
-                        tool("export-pdf", "PDF")
+                        div()
+                            .id("export-pdf")
+                            .debug_selector(|| "export-pdf".into())
+                            .flex_none()
+                            .h_full()
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .text_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.hover))
+                            .child("PDF")
                             .on_click(cx.listener(|this, _, _, cx| this.export_pdf(cx))),
                     )
                 },
@@ -736,69 +695,4 @@ mod mode_icon_tests {
             }
         }
     }
-}
-
-fn image_markup(path: &Path, document: &Path) -> Option<String> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" => {}
-        _ => return None,
-    }
-    let relative = parent_dir(document)
-        .and_then(|base| path.strip_prefix(base).ok())
-        .unwrap_or(path);
-    let mut url = String::new();
-    for b in relative.to_str()?.bytes() {
-        match b {
-            #[cfg(windows)]
-            b'\\' => url.push('/'),
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/' | b':' => {
-                url.push(b as char)
-            }
-            _ => {
-                use std::fmt::Write;
-                write!(url, "%{b:02X}").unwrap();
-            }
-        }
-    }
-    Some(format!("![]({url})"))
-}
-
-#[test]
-fn picked_images_round_trip_as_markdown() {
-    let file = Path::new("/docs/nota.md");
-    let path = Path::new("/docs/img/ñ (1)#?%.PNG");
-    let text = image_markup(path, file).unwrap();
-    assert_eq!(text, "![](img/%C3%B1%20%281%29%23%3F%25.PNG)");
-    let doc = markdown::parse(&text);
-    let Block::Images(images) = &doc.blocks[0] else {
-        panic!()
-    };
-    assert_eq!(
-        file.parent()
-            .unwrap()
-            .join(links::percent_decode(&images[0].url)),
-        path
-    );
-    assert_eq!(
-        image_markup(Path::new("/else/a.jpg"), file).unwrap(),
-        "![](/else/a.jpg)"
-    );
-    assert_eq!(
-        image_markup(Path::new("/docs/a.gif"), Path::new("")).unwrap(),
-        "![](/docs/a.gif)"
-    );
-    assert!(image_markup(file, file).is_none());
-}
-
-#[cfg(all(test, windows))]
-#[test]
-fn picked_windows_images_use_forward_slashes() {
-    assert_eq!(
-        image_markup(
-            Path::new(r"C:\docs\img\file.png"),
-            Path::new(r"C:\docs\note.md")
-        )
-        .unwrap(),
-        "![](img/file.png)"
-    );
 }
