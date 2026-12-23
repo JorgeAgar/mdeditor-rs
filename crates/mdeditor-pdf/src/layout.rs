@@ -367,6 +367,9 @@ mod tests {
             .save(folder.join("photo.png"))
             .unwrap();
         let page = sample(dir.path(), "![remote](https://example.org/photo.png)");
+        // A scheme-relative URL can also name a real file on Unix.
+        let url = format!("/{}", folder.join("photo.png").display());
+        assert!(local(dir.path(), &url).is_none());
         assert!(page.source.contains("[Image: remote]"));
         assert!(page.images.is_empty());
     }

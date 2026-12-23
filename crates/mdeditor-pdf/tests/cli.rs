@@ -90,3 +90,33 @@ fn invalid_requests_preserve_files() {
         assert_eq!(fs::read_to_string(dir.path().join(f)).unwrap(), "original");
     }
 }
+
+#[test]
+fn file_and_stdin_can_replace_a_separate_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("report.pdf");
+    fs::write(dir.path().join("notes.md"), "Notes").unwrap();
+    for input in ["notes.md", "-"] {
+        fs::write(&pdf, "previous").unwrap();
+        let result = cli()
+            .current_dir(dir.path())
+            .args([
+                input,
+                "--output",
+                "report.pdf",
+                "--margin",
+                "70mm",
+                "--page-size",
+                "A4",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+        assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+    }
+    assert_eq!(
+        fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+        "Notes"
+    );
+}
