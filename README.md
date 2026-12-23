@@ -108,12 +108,36 @@ There is no autosave.
 - Open **Settings** (gear), choose **Reading & interface** or **Source & code**,
   type to filter installed families, click a name and **Save**. **Automatic**
   restores the environment overrides and platform defaults.
-- Click **PDF** and choose a destination ending in `.pdf`. This requires
-  LibreOffice Writer (the `libreoffice` or `soffice` command). Export uses
-  the current tab including unsaved edits, with print layout and local
-  images. Remote and unreadable images get text placeholders. Inline images
-  within prose follow the preview's text representation. Widen the window
-  to at least 460 px to see both toolbar actions.
+- Click **PDF** and choose a destination ending in `.pdf`. Widen the
+  window to at least 460 px to see both toolbar actions.
+
+#### Optional PDF exporter
+
+The default build produces only the editor. To add PDF export, build the
+standalone helper and keep it beside the editor or in an absolute directory
+on your PATH. On Windows the helper is `mdeditor-pdf.exe`.
+
+```sh
+cargo build --locked --release -p mdeditor-pdf
+# Alternatively, install just the helper in Cargo's bin directory:
+cargo install --locked --path crates/mdeditor-pdf
+```
+
+The helper includes Typst. No separate Typst or LibreOffice installation
+is needed. Export includes unsaved edits, uses the selected fonts where
+available and lays out numbered A4 pages with 20 mm margins. Local images
+in their own paragraphs, display math and Mermaid are supported. Remote
+and unreadable images become text placeholders. Inline images use the
+preview's text representation. The print layout can differ from the screen.
+
+The helper also works without the editor. A file defaults to a sibling
+`.pdf`. Use `-` for stdin or stdout and `--base-dir` for relative images.
+
+```sh
+mdeditor-pdf notes.md
+mdeditor-pdf notes.md -o report.pdf --page-size Letter --margin 15mm
+mdeditor-pdf - --base-dir examples --font "Inter" --code-font "JetBrains Mono" -o demo.pdf < examples/demo.md
+```
 
 | Key                                  | Action                                    |
 | ------------------------------------ | ----------------------------------------- |
@@ -294,6 +318,8 @@ crates/mdview-core/  the GUI-free core (no GPUI dependency, fast tests):
   src/markdown.rs   Markdown -> block model (pulldown-cmark)
   src/highlight.rs  syntax highlighting for code blocks (built-in lexers)
   src/latex.rs      inline math -> Unicode text
+crates/mdeditor-graphics/  shared SVG generation for math and Mermaid
+crates/mdeditor-pdf/  optional Typst exporter and CLI
 crates/gpui/     vendored GPUI 0.2.2 with startup fixes (see MDVIEW.md)
 patches/         those fixes as a diff against upstream gpui 0.2.2
 tests/           end-to-end tests of the binary, docs checks, guard snapshots

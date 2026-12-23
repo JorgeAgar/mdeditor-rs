@@ -532,7 +532,7 @@ fn render(key: &Key, theme: &Theme, ui_font: &str) -> Result<Graphic, String> {
     let scale = key.scale as f32 / 100.;
     match key.kind {
         Kind::Math => {
-            let svg = math_svg(&key.source, rgb(theme.fg))?;
+            let svg = mdeditor_graphics::math_svg(MATH_EM, &key.source, rgb(theme.fg))?;
             rasterize(&svg, scale, &EMPTY_FONTS)
         }
         Kind::Mermaid => {
@@ -546,29 +546,6 @@ fn render(key: &Key, theme: &Theme, ui_font: &str) -> Result<Graphic, String> {
 /// Math is drawn at KaTeX's default size: 1.21 × the body text.
 const MATH_EM: f64 = BASE_SIZE as f64 * 1.21;
 
-fn math_svg(tex: &str, [r, g, b]: [f32; 3]) -> Result<String, String> {
-    use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
-    use ratex_types::{Color, MathStyle};
-
-    let ast = ratex_parser::parser::parse(tex).map_err(|e| format!("Math error: {e}"))?;
-    let opts = LayoutOptions::default()
-        .with_style(MathStyle::Display)
-        .with_color(Color { r, g, b, a: 1.0 });
-    let lbox = layout(&ast, &opts);
-    validate_layout(&lbox).map_err(|e| format!("Math error: {e}"))?;
-    let list = to_display_list(&lbox);
-    Ok(ratex_svg::render_to_svg(
-        &list,
-        &ratex_svg::SvgOptions {
-            font_size: MATH_EM,
-            padding: 2.0,
-            stroke_width: 1.0,
-            embed_glyphs: true,
-            ..Default::default()
-        },
-    ))
-}
-
 /// Fonts for diagrams, shared across concurrent Mermaid renders on background
 /// threads and released once no Mermaid jobs remain pending so the system font
 /// database and font byte copies don't stay resident while idle.
@@ -579,7 +556,7 @@ struct MermaidFonts {
     /// The UI font's regular and bold faces, so merman measures labels with
     /// the font they're drawn in. Without it, merman's built-in metrics
     /// (for "trebuchet ms") make wider fonts overflow their boxes.
-    measure: Option<merman::svg::export::NativeFontContext>,
+    measure: Option<mdeditor_graphics::NativeFontContext>,
 }
 
 static MERMAID_FONTS: Mutex<Option<Arc<MermaidFonts>>> = Mutex::new(None);
@@ -627,10 +604,10 @@ fn build_mermaid_fonts(ui_font: &str) -> MermaidFonts {
     }
     let measure = (!faces.is_empty())
         .then(|| {
-            merman::svg::export::NativeFontContext::from_font_bytes(
+            mdeditor_graphics::NativeFontContext::from_font_bytes(
                 faces,
                 Default::default(),
-                &merman::OperationControl::new(),
+                &mdeditor_graphics::OperationControl::new(),
             )
             .ok()
         })
@@ -690,29 +667,12 @@ fn mermaid_svg(
     ui_font: &str,
     fonts: &MermaidFonts,
 ) -> Result<String, String> {
-    use merman::{
-        Engine, MermaidConfig, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest,
-        svg::SvgPipeline,
-    };
-
-    let control = OperationControl::new();
-    let mut request = SvgRequest {
-        pipeline: Some(SvgPipeline::resvg_safe()),
-        ..Default::default()
-    };
-    if let Some(measure) = &fonts.measure {
-        request.environment = request
-            .environment
-            .with_native_font_context(measure.for_operation(&control))
-            .map_err(|e| e.to_string())?;
-    }
-    let config = MermaidConfig::from_value(mermaid_config(theme, ui_font));
-    let renderer = Renderer::new().with_engine(Engine::new().with_site_config(config));
-    match renderer.render(RenderRequest::svg(source, control, request)) {
-        Ok(RenderOutput::Svg(Some(svg))) => Ok(align_flowchart_titles(svg.svg(), theme)),
-        Ok(_) => Err("Not a Mermaid diagram".into()),
-        Err(e) => Err(format!("Mermaid error: {e}")),
-    }
+    mdeditor_graphics::mermaid_svg(
+        source,
+        mermaid_config(theme, ui_font),
+        fonts.measure.as_ref(),
+    )
+    .map(|svg| align_flowchart_titles(&svg, theme))
 }
 
 /// Merman centers subgraph titles and paints edges over them. Its resvg
@@ -1006,7 +966,8 @@ pub(crate) fn shown_len(shown: &Shown) -> usize {
 mod tests;
 
 /// Render at print resolution without touching the UI cache.
-pub(crate) fn print_image(block: &Block, font: &str) -> Option<image::RgbaImage> {
+#[cfg(test)]
+fn print_image(block: &Block, font: &str) -> Option<image::RgbaImage> {
     let (kind, source) = match block {
         Block::Math(s) => (Kind::Math, s),
         Block::Mermaid(s) => (Kind::Mermaid, s),
@@ -1022,10 +983,12 @@ pub(crate) fn print_image(block: &Block, font: &str) -> Option<image::RgbaImage>
     print_pixels(graphic)
 }
 
-pub(crate) fn print_svg(svg: &str) -> Option<image::RgbaImage> {
+#[cfg(test)]
+fn print_svg(svg: &str) -> Option<image::RgbaImage> {
     print_pixels(guarded(|| rasterize(svg, 1., &EMPTY_FONTS)).ok()?)
 }
 
+#[cfg(test)]
 fn print_pixels(graphic: Graphic) -> Option<image::RgbaImage> {
     let size = graphic.image.size(0);
     let mut pixels = graphic.image.as_bytes(0)?.to_vec();

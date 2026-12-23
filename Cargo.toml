@@ -6,7 +6,8 @@ description = "A fast-starting Markdown editor built on GPUI (Zed's UI framework
 license = "Apache-2.0"
 
 [workspace]
-members = [".", "crates/mdview-core"]
+members = [".", "crates/mdview-core", "crates/mdeditor-pdf", "crates/mdeditor-graphics"]
+default-members = ["."]
 # The vendored GPUI is a patch, not part of mdview's own code: keep it out of
 # workspace-wide fmt, clippy and tests. fuzz/ needs libFuzzer and its own
 # build flags (see fuzz/README.md).
@@ -20,22 +21,13 @@ path = "src/main.rs"
 # Both already linked through GPUI.
 unicode-segmentation = "1"
 tempfile = "3"
-# Already linked by ratex-svg and usvg. Embed local images in PDF input.
-base64 = "0.22"
 mdview-core = { path = "crates/mdview-core" }
 gpui = "0.2.2"
 futures = "0.3"
 # Already in GPUI's tree; blocking transport runs on smol's blocking pool.
 reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 smol = "2"
-# Display math: RaTeX (a Rust port of KaTeX), with the KaTeX fonts embedded.
-ratex-parser = "0.1.15"
-ratex-layout = "0.1.15"
-ratex-types = "0.1.15"
-ratex-svg = { version = "0.1.15", features = ["embed-fonts"] }
-# Mermaid diagrams: merman, the Rust Mermaid implementation Zed uses. No ELK
-# layout; native-fonts measures labels with the UI font (see graphics.rs).
-merman = { version = "0.9.3", default-features = false, features = ["svg", "all-diagrams", "layout-cytoscape", "native-fonts"] }
+mdeditor-graphics = { path = "crates/mdeditor-graphics" }
 serde_json = "1"
 # Already in GPUI's dependency tree (same versions and features): rasterize
 # math SVGs and hand the pixels to GPUI.

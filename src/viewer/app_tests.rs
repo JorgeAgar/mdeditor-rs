@@ -6979,3 +6979,31 @@ fn zoom_invalidates_inactive_code_widths_only_when_changed() {
     settings_click(cx, "save-settings");
     assert!(cache.borrow().is_empty());
 }
+
+#[test]
+#[ignore = "requires mdeditor-pdf on PATH"]
+fn export_unsaved_draft_with_standalone_helper() {
+    let dir = TempDir::new("standalone-pdf");
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("# Unsaved Bogotá");
+    let pdf = dir.join("draft.pdf");
+    settings_click(cx, "export-pdf");
+    cx.simulate_new_path_selection(|_| Some(pdf.clone()));
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if with_tab(&v, cx, |tab| tab.warning.is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    with_tab(&v, cx, |tab| {
+        assert_eq!(
+            tab.warning.as_ref().map(|s| s.as_ref()),
+            Some("PDF exported")
+        );
+        assert!(tab.dirty());
+        assert_eq!(tab.editor.as_ref().unwrap().buffer.text, "# Unsaved Bogotá");
+    });
+    assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF-"));
+}

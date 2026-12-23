@@ -20,6 +20,13 @@ scripts/install-hooks.sh    # install the pre-commit hook (runs check.sh --quick
 step and says how to fix it. CI (`.github/workflows/ci.yml`) runs the same
 script on every pull request.
 
+To exercise the editor with a real helper and an unsaved tab on Unix, run
+
+```sh
+cargo build --profile ci -p mdeditor-pdf
+PATH="$PWD/target/ci:$PATH" cargo test --profile ci -p mdview export_unsaved_draft_with_standalone_helper -- --ignored
+```
+
 ## What is tested where
 
 ```mermaid
@@ -42,6 +49,10 @@ flowchart TD
         cli["cli.rs<br/>--help, socket handoff, windows"]
         docs["docs_sync.rs<br/>keys, links, paths"]
     end
+    subgraph exporter["crates/mdeditor-pdf"]
+        layout["layout.rs<br/>markup, image boundaries, SVG"]
+        pdfcli["tests/cli.rs<br/>file export and editor protocol"]
+    end
     subgraph guards["scripts/guards"]
         deps["runtime-deps.sh"]
         size["binary-size.sh"]
@@ -63,6 +74,7 @@ flowchart TD
 | Theme | `src/theme.rs` | Contrast of every color on its background in both themes (see [Theme contrast](#theme-contrast)) |
 | Graphics | `src/graphics/tests.rs`, `tests/golden/math/` | Display math against golden images; Mermaid diagrams render, aren't blank and stay under the size limit; bad input gives an error, not a panic |
 | Viewer | `src/viewer.rs`, `src/viewer/app_tests.rs` | Tabs, actions, live reload (on a fake clock) and what it keeps (the section in view, a shortened paragraph shown, local images read again), scrolling (key, touchpad and wheel scrolls never crossing unmeasured rows after a reload or jump, split code blocks scrolling sideways together, a vertical wheel over code, wheel glides and flings, dragging the scrollbar), anchors, link clicks, image clicks and animated images, and drawing every example document in light and dark |
+| Optional PDF | `crates/mdeditor-pdf/src/layout.rs`, `crates/mdeditor-pdf/tests/cli.rs`, `src/viewer/export.rs` | Real Typst exports, literal text, image sizing, CLI options, missing or failing helpers and atomic replacement |
 | Binary | `tests/cli.rs` | `--help`, the warm path (paths sent to a running instance), stale sockets; with `MDVIEW_E2E=1`, real windows for every example and odd inputs |
 | Docs | `tests/docs_sync.rs` | Key bindings missing from the README or `--help`, broken links and anchors, paths that no longer exist |
 | Guards | `scripts/guards/` | New runtime dependencies, binary growth over 3%, `crates/gpui` out of sync with its patch |

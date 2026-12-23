@@ -24,6 +24,8 @@
 │       ├── markdown.rs    Markdown → block model (pulldown-cmark), plus parser tests
 │       ├── highlight.rs   Syntax highlighting for code blocks (hand-written lexers)
 │       └── latex.rs       Inline math: LaTeX → Unicode text
+├── crates/mdeditor-graphics/  RaTeX and merman SVG generation shared by both binaries
+├── crates/mdeditor-pdf/       Standalone CLI, print layout and in-memory Typst world
 ├── crates/gpui/       Vendored GPUI 0.2.2 with startup fixes (see gpui-fork.md)
 ├── patches/           Those fixes as a diff against upstream GPUI
 ├── examples/          Sample Markdown files for manual testing
@@ -104,10 +106,13 @@ flowchart TD
     viewer --> files["viewer/files.rs<br/>Save and resume tab, window or quit requests"]
     viewer --> settings["viewer/settings.rs<br/>Preferences and modal"]
     files -->|Insert escaped image path| editor
-    viewer --> export["viewer/export.rs<br/>Document snapshot to print HTML"]
-    export --> graphics
-    export --> writer["LibreOffice Writer on blocking pool"]
-    writer --> pdf["Atomic PDF replacement"]
+    viewer --> export["viewer/export.rs<br/>On-demand snapshot"]
+    export -->|Markdown on stdin| helper["mdeditor-pdf<br/>Protocol 1"]
+    helper --> markdown
+    helper --> svggen["mdeditor-graphics<br/>RaTeX and merman"]
+    graphics --> svggen
+    helper --> typst["Typst layout and PDF"]
+    typst -->|stdout| pdf["Signature check and atomic replacement"]
     settings -->|Installed families| main
     settings --> theme
     settings -->|Document zoom| render
@@ -311,12 +316,27 @@ on return. The normal input path handles selection replacement, live editing
 and undo. Paths below the document directory are relative and Markdown
 delimiters and non-ASCII bytes are percent encoded.
 
-Export captures the parsed document or snapshots a stale editor buffer for
-parsing off the UI thread. The worker walks all blocks, escapes text, embeds
-local pictures as PNG data and renders display math and Mermaid in light mode.
-Remote image URLs are never fetched by the exporter. Writer runs headless
-with a temporary profile. A PDF signature check precedes atomic replacement
-of the chosen destination. Cancellation leaves the editor and files alone.
+The editor snapshots an existing buffer at click time, including unsaved
+edits. For a lazy preview it reads the file on the blocking pool after the
+save dialog and rejects a changed modification time. Cancellation does not
+load a buffer or start a process. The helper is looked up only for export,
+first beside the running executable and then in absolute PATH entries.
+There is no implicit working-directory search or automatic download.
+
+Protocol 1 invokes `mdeditor-pdf --protocol 1 --base-dir DIR --font NAME
+--code-font NAME - -o -` without a shell. The editor pipes Markdown to
+stdin, directs stdout to a temporary file beside the destination and reads
+diagnostics from stderr. Only a successful exit and a PDF signature allow
+atomic replacement. Errors stay with the originating tab.
+
+The helper uses mdview-core to parse the input, then layout.rs maps blocks
+to fixed Typst templates. Strings use Typst literal quoting. Its World in
+world.rs exposes only generated markup, registered images and fonts.
+The helper reads local images relative to the document and never downloads
+remote images. Shared SVG generation handles display math and diagrams,
+with source text as fallback. Typst discovers system fonts and includes
+fallback fonts in the helper. Neither Typst nor GPUI crosses the process
+boundary. The default Cargo build targets the editor only.
 
 ### Settings and input
 
