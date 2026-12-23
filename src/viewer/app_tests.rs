@@ -6876,6 +6876,7 @@ fn long_tab_path_wraps_inside_a_narrow_window() {
 #[test]
 fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     let (v, cx) = open_docs(&["a.md"]);
+    cx.update(|_, cx| export::set_test_helper(cx, Some(PathBuf::from("mdeditor-pdf"))));
     settings_click(cx, "export-pdf");
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
@@ -6887,6 +6888,27 @@ fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     }
     settings_click(cx, "cancel-settings");
     assert!(with_tab(&v, cx, |tab| tab.editor.is_none() && tab.warning.is_none()));
+}
+
+#[test]
+fn missing_pdf_helper_fails_before_opening_save_dialog() {
+    let (v, cx) = open_docs(&["a.md"]);
+    cx.update(|_, cx| export::set_test_helper(cx, None));
+    settings_click(cx, "export-pdf");
+    cx.run_until_parked();
+    assert!(with_tab(&v, cx, |tab| {
+        tab.editor.is_none()
+            && tab
+                .warning
+                .as_ref()
+                .is_some_and(|msg| msg.contains("Install mdeditor-pdf"))
+    }));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cx.simulate_new_path_selection(|_| None);
+        }))
+        .is_err()
+    );
 }
 
 #[test]
@@ -6905,6 +6927,7 @@ fn toolbar_only_offers_pdf_when_a_document_and_space_are_available() {
 fn pdf_error_stays_with_the_original_unsaved_tab() {
     let dir = TempDir::new("pdf-dialog");
     let (v, cx) = open(vec![]);
+    cx.update(|_, cx| export::set_test_helper(cx, Some(PathBuf::from("mdeditor-pdf"))));
     cx.dispatch_action(NewFile);
     cx.simulate_input("first draft");
     settings_click(cx, "export-pdf");

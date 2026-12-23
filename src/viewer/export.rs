@@ -7,7 +7,20 @@ use std::{
 };
 
 impl Viewer {
-    pub(super) fn export_pdf(&self, cx: &mut Context<Self>) {
+    pub(super) fn export_pdf(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.active().is_none() {
+            return;
+        }
+        let helper = match resolve_helper(cx) {
+            Ok(helper) => helper,
+            Err(e) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    tab.warning = Some(format!("PDF export failed: {e}").into());
+                    cx.notify();
+                }
+                return;
+            }
+        };
         let Some(tab) = self.tabs.active() else {
             return;
         };
@@ -34,7 +47,6 @@ impl Viewer {
                         {
                             return Err(io::Error::other("Choose a file ending in .pdf"));
                         }
-                        let helper = find_helper()?;
                         let text = match draft {
                             Some(text) => text.into_bytes(),
                             None => {
@@ -69,6 +81,27 @@ impl Viewer {
 }
 
 const MISSING: &str = "Install mdeditor-pdf beside mdeditor or on PATH to export PDFs";
+
+#[cfg(test)]
+struct TestHelper(Option<PathBuf>);
+
+#[cfg(test)]
+impl gpui::Global for TestHelper {}
+
+#[cfg(test)]
+pub(super) fn set_test_helper(cx: &mut App, path: Option<PathBuf>) {
+    cx.set_global(TestHelper(path));
+}
+
+fn resolve_helper(cx: &App) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(TestHelper(path)) = cx.try_global::<TestHelper>() {
+        return path.clone().ok_or_else(|| io::Error::other(MISSING));
+    }
+    #[cfg(not(test))]
+    let _ = cx;
+    find_helper()
+}
 
 fn find_helper() -> io::Result<PathBuf> {
     let name = format!("mdeditor-pdf{}", std::env::consts::EXE_SUFFIX);
@@ -161,6 +194,12 @@ fn conversion_checks_status_signature_and_missing_executables() {
     fs::write(&path, "original").unwrap();
     let bin = PathBuf::from(std::env::var_os("PATH").unwrap());
     assert!(
+        find_helper()
+            .unwrap_err()
+            .to_string()
+            .contains("Install mdeditor-pdf")
+    );
+    assert!(
         run(
             &bin.join("mdeditor-pdf"),
             &path,
@@ -181,6 +220,7 @@ fn conversion_checks_status_signature_and_missing_executables() {
         )
         .unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(find_helper().unwrap(), exe);
         let result = run(&exe, &path, b"test", Path::new("."), "UI", "Mono");
         if data == "%PDF-test" {
             result.unwrap();

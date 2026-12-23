@@ -312,12 +312,13 @@ classDiagram
 
 The **Export to PDF** button shares the mode switch’s cached toolbar icons. Hover over the document with a down arrow to see its label.
 
-The editor snapshots an existing buffer at click time, including unsaved
-edits. For a lazy preview it reads the file on the blocking pool after the
-save dialog and rejects a changed modification time. Cancellation does not
-load a buffer or start a process. The helper is looked up only for export,
-first beside the running executable and then in absolute PATH entries.
-There is no implicit working-directory search or automatic download.
+The editor checks for the helper when export is clicked, before opening the
+save dialog, first beside the running executable and then in absolute PATH
+entries. There is no implicit working-directory search or automatic download.
+It snapshots an existing buffer at click time, including unsaved edits. For a
+lazy preview it reads the file on the blocking pool after the save dialog and
+rejects a changed modification time. Cancellation does not load a buffer or
+start a process.
 
 Protocol 1 invokes `mdeditor-pdf --protocol 1 --base-dir DIR --font NAME
 --code-font NAME - -o -` without a shell. The editor pipes Markdown to
