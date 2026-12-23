@@ -20,12 +20,13 @@ use super::*;
 use crate::markdown::{self, Block};
 
 fn key(kind: Kind, source: &str, dark: bool, scale: u32) -> Key {
-    Key {
+    cache_key(
         kind,
-        source: source.into(),
+        &Arc::from(source),
         dark,
         scale,
-    }
+        &SharedString::from(ui_font()),
+    )
 }
 
 fn theme(dark: bool) -> Theme {
@@ -33,7 +34,7 @@ fn theme(dark: bool) -> Theme {
 }
 
 fn render_math(tex: &str, dark: bool, scale: u32) -> Result<Graphic, String> {
-    render(&key(Kind::Math, tex, dark, scale), &theme(dark), "")
+    render(&key(Kind::Math, tex, dark, scale), &theme(dark))
 }
 
 /// A UI font that's installed, like `pick_fonts` would choose.
@@ -63,11 +64,7 @@ fn ui_font() -> &'static str {
 }
 
 fn render_mermaid(src: &str, dark: bool, scale: u32) -> Result<Graphic, String> {
-    render(
-        &key(Kind::Mermaid, src, dark, scale),
-        &theme(dark),
-        ui_font(),
-    )
+    render(&key(Kind::Mermaid, src, dark, scale), &theme(dark))
 }
 
 /// Straight-alpha RGBA pixels of a rendered image (GPUI's are BGRA).
@@ -490,7 +487,7 @@ fn example_documents_render() {
     for (file, kind, src) in all {
         for dark in [false, true] {
             let k = key(kind, &src, dark, 100);
-            let g = render(&k, &theme(dark), ui_font())
+            let g = render(&k, &theme(dark))
                 .unwrap_or_else(|e| panic!("{file}: {kind:?} failed: {e}\n{src}"));
             assert_visible(&file, &g);
             assert_within_max_side(&file, &g);
@@ -1666,18 +1663,14 @@ fn cache_tracks_pending_entries_by_kind() {
     assert!(!cache.has_pending(Some(Kind::Math)));
     assert!(!cache.has_pending(Some(Kind::Mermaid)));
 
-    let math_key = Key {
-        kind: Kind::Math,
-        source: "x".into(),
-        dark: true,
-        scale: 100,
-    };
-    let mermaid_key = Key {
-        kind: Kind::Mermaid,
-        source: "flowchart LR\nA-->B".into(),
-        dark: true,
-        scale: 100,
-    };
+    let math_key = cache_key(Kind::Math, &Arc::from("x"), true, 100, &"Sans".into());
+    let mermaid_key = cache_key(
+        Kind::Mermaid,
+        &Arc::from("flowchart LR\nA-->B"),
+        true,
+        100,
+        &"Sans".into(),
+    );
 
     assert!(matches!(cache.lookup(&math_key), Lookup::Missing));
     assert!(cache.has_pending(None));
@@ -1787,4 +1780,47 @@ fn flowchart_title_matches_custom_cluster_fill() {
         let backing = label.prev_sibling_element().unwrap();
         assert_eq!(backing.attribute("fill"), Some("#df95ce"));
     }
+}
+
+#[test]
+fn mermaid_cache_key_tracks_ui_font_while_math_reuses_entry() {
+    let mut cache = Cache::default();
+    let mut shown = Shown::default();
+
+    let diagram: Arc<str> = "flowchart LR\nA-->B".into();
+    let k1 = cache_key(Kind::Mermaid, &diagram, false, 100, &"Font A".into());
+    let k2 = cache_key(Kind::Mermaid, &diagram, false, 100, &"Font B".into());
+    assert_ne!(k1, k2);
+    assert_eq!(k1.font.as_ref(), "Font A");
+    assert_eq!(k2.font.as_ref(), "Font B");
+
+    let (_, render1) = show(&mut cache, &mut shown, &diagram, &k1);
+    assert!(render1);
+    cache.finish(k1.clone(), Ok(graphic(40, 20)));
+    let (state1, render1_again) = show(&mut cache, &mut shown, &diagram, &k1);
+    assert!(!render1_again);
+    assert!(matches!(state1, Show::Image(g) if pixel_size(&g) == (40, 20)));
+
+    // Switching the UI font starts a new Mermaid render while keeping the
+    // previous same-theme image visible in the meantime.
+    let (state2, render2) = show(&mut cache, &mut shown, &diagram, &k2);
+    assert!(render2);
+    assert!(matches!(state2, Show::Image(g) if pixel_size(&g) == (40, 20)));
+    cache.finish(k2.clone(), Ok(graphic(50, 20)));
+    let (state2_ready, render2_again) = show(&mut cache, &mut shown, &diagram, &k2);
+    assert!(!render2_again);
+    assert!(matches!(state2_ready, Show::Image(g) if pixel_size(&g) == (50, 20)));
+
+    // Display math uses embedded KaTeX fonts, so changing UI font hits the same key.
+    let math: Arc<str> = "x^2".into();
+    let m1 = cache_key(Kind::Math, &math, false, 100, &"Font A".into());
+    let m2 = cache_key(Kind::Math, &math, false, 100, &"Font B".into());
+    assert_eq!(m1, m2);
+    assert!(m1.font.is_empty());
+    let (_, math_render1) = show(&mut cache, &mut shown, &math, &m1);
+    assert!(math_render1);
+    cache.finish(m1, Ok(graphic(12, 8)));
+    let (math_state2, math_render2) = show(&mut cache, &mut shown, &math, &m2);
+    assert!(!math_render2);
+    assert!(matches!(math_state2, Show::Image(g) if pixel_size(&g) == (12, 8)));
 }

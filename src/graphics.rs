@@ -7,8 +7,9 @@
 //! GPUI's background executor the first time the block becomes visible, so it
 //! never delays startup or a frame: the block shows a placeholder meanwhile.
 //!
-//! Results live in a global LRU cache keyed by source, theme and scale, so
-//! scrolling back, switching tabs or reloading an unchanged file is free.
+//! Results live in a global LRU cache keyed by source, theme, scale and
+//! Mermaid font, so scrolling back, switching tabs or reloading an unchanged
+//! file is free.
 //! When an edited block's new image is still rendering, the block keeps
 //! showing its previous image (see [`Shown`]), so a live reload doesn't
 //! flash a placeholder or move the page.
@@ -48,6 +49,22 @@ struct Key {
     dark: bool,
     /// Device scale including magnification, in hundredths.
     scale: u32,
+    /// UI font family for Mermaid diagrams; empty for display math, which uses
+    /// embedded KaTeX fonts.
+    font: SharedString,
+}
+
+fn cache_key(kind: Kind, source: &Arc<str>, dark: bool, scale: u32, ui_font: &SharedString) -> Key {
+    Key {
+        kind,
+        source: source.clone(),
+        dark,
+        scale,
+        font: match kind {
+            Kind::Math => SharedString::default(),
+            Kind::Mermaid => ui_font.clone(),
+        },
+    }
 }
 
 struct Graphic {
@@ -393,12 +410,13 @@ pub fn element(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let key = Key {
+    let key = cache_key(
         kind,
-        source: source.clone(),
-        dark: rcx.theme.dark,
-        scale: raster_scale(window.scale_factor(), rcx.zoom),
-    };
+        source,
+        rcx.theme.dark,
+        raster_scale(window.scale_factor(), rcx.zoom),
+        &rcx.ui_font,
+    );
     let cache = cx.default_global::<Cache>();
     let (state, render) = show(cache, &mut rcx.shown.borrow_mut(), source, &key);
     if render {
@@ -472,11 +490,10 @@ pub fn element(
 
 fn spawn(key: Key, rcx: &RenderCx, cx: &mut App) {
     let theme = rcx.theme;
-    let font = rcx.ui_font.clone();
     let job = key.clone();
     let task = cx
         .background_executor()
-        .spawn(async move { guarded(|| render(&job, &theme, &font)) });
+        .spawn(async move { guarded(|| render(&job, &theme)) });
     let viewer = rcx.viewer.clone();
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -528,16 +545,16 @@ fn hex(c: Hsla) -> String {
     format!("#{:02x}{:02x}{:02x}", b(c.r), b(c.g), b(c.b))
 }
 
-fn render(key: &Key, theme: &Theme, ui_font: &str) -> Result<Graphic, String> {
+fn render(key: &Key, theme: &Theme) -> Result<Graphic, String> {
     let scale = key.scale as f32 / 100.;
     match key.kind {
         Kind::Math => {
-            let svg = math_svg(&key.source, rgb(theme.fg))?;
+            let svg = mdeditor_graphics::math_svg(MATH_EM, &key.source, rgb(theme.fg))?;
             rasterize(&svg, scale, &EMPTY_FONTS)
         }
         Kind::Mermaid => {
-            let fonts = mermaid_fonts(ui_font);
-            let svg = mermaid_svg(&key.source, theme, ui_font, &fonts)?;
+            let fonts = mermaid_fonts(&key.font);
+            let svg = mermaid_svg(&key.source, theme, &key.font, &fonts)?;
             rasterize(&svg, scale, &fonts.db)
         }
     }
@@ -545,29 +562,6 @@ fn render(key: &Key, theme: &Theme, ui_font: &str) -> Result<Graphic, String> {
 
 /// Math is drawn at KaTeX's default size: 1.21 × the body text.
 const MATH_EM: f64 = BASE_SIZE as f64 * 1.21;
-
-fn math_svg(tex: &str, [r, g, b]: [f32; 3]) -> Result<String, String> {
-    use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
-    use ratex_types::{Color, MathStyle};
-
-    let ast = ratex_parser::parser::parse(tex).map_err(|e| format!("Math error: {e}"))?;
-    let opts = LayoutOptions::default()
-        .with_style(MathStyle::Display)
-        .with_color(Color { r, g, b, a: 1.0 });
-    let lbox = layout(&ast, &opts);
-    validate_layout(&lbox).map_err(|e| format!("Math error: {e}"))?;
-    let list = to_display_list(&lbox);
-    Ok(ratex_svg::render_to_svg(
-        &list,
-        &ratex_svg::SvgOptions {
-            font_size: MATH_EM,
-            padding: 2.0,
-            stroke_width: 1.0,
-            embed_glyphs: true,
-            ..Default::default()
-        },
-    ))
-}
 
 /// Fonts for diagrams, shared across concurrent Mermaid renders on background
 /// threads and released once no Mermaid jobs remain pending so the system font
@@ -579,7 +573,7 @@ struct MermaidFonts {
     /// The UI font's regular and bold faces, so merman measures labels with
     /// the font they're drawn in. Without it, merman's built-in metrics
     /// (for "trebuchet ms") make wider fonts overflow their boxes.
-    measure: Option<merman::svg::export::NativeFontContext>,
+    measure: Option<mdeditor_graphics::NativeFontContext>,
 }
 
 static MERMAID_FONTS: Mutex<Option<Arc<MermaidFonts>>> = Mutex::new(None);
@@ -627,10 +621,10 @@ fn build_mermaid_fonts(ui_font: &str) -> MermaidFonts {
     }
     let measure = (!faces.is_empty())
         .then(|| {
-            merman::svg::export::NativeFontContext::from_font_bytes(
+            mdeditor_graphics::NativeFontContext::from_font_bytes(
                 faces,
                 Default::default(),
-                &merman::OperationControl::new(),
+                &mdeditor_graphics::OperationControl::new(),
             )
             .ok()
         })
@@ -690,134 +684,16 @@ fn mermaid_svg(
     ui_font: &str,
     fonts: &MermaidFonts,
 ) -> Result<String, String> {
-    use merman::{
-        Engine, MermaidConfig, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest,
-        svg::SvgPipeline,
-    };
-
-    let control = OperationControl::new();
-    let mut request = SvgRequest {
-        pipeline: Some(SvgPipeline::resvg_safe()),
-        ..Default::default()
-    };
-    if let Some(measure) = &fonts.measure {
-        request.environment = request
-            .environment
-            .with_native_font_context(measure.for_operation(&control))
-            .map_err(|e| e.to_string())?;
-    }
-    let config = MermaidConfig::from_value(mermaid_config(theme, ui_font));
-    let renderer = Renderer::new().with_engine(Engine::new().with_site_config(config));
-    match renderer.render(RenderRequest::svg(source, control, request)) {
-        Ok(RenderOutput::Svg(Some(svg))) => Ok(align_flowchart_titles(svg.svg(), theme)),
-        Ok(_) => Err("Not a Mermaid diagram".into()),
-        Err(e) => Err(format!("Mermaid error: {e}")),
-    }
+    mdeditor_graphics::mermaid_svg(
+        source,
+        mermaid_config(theme, ui_font),
+        fonts.measure.as_ref(),
+    )
+    .map(|svg| align_flowchart_titles(&svg, theme))
 }
 
-/// Merman centers subgraph titles and paints edges over them. Its resvg
-/// pipeline stores each measured label as an SVG referenced by a <use>.
-/// Paint the title after its local edges, with a backing the size of the
-/// label, so even a narrow group can have an incoming edge above a node.
 fn align_flowchart_titles(svg: &str, theme: &Theme) -> String {
-    use usvg::roxmltree::{Document, Node};
-    if !svg.contains(r#"class="cluster-label""#) {
-        return svg.to_owned();
-    }
-    let Ok(doc) = Document::parse(svg) else {
-        return svg.to_owned();
-    };
-    if doc.root_element().attribute("class") != Some("flowchart") {
-        return svg.to_owned();
-    }
-    let sizes: HashMap<_, _> = doc
-        .descendants()
-        .filter(|n| n.has_tag_name("svg"))
-        .filter_map(|n| {
-            let id = n.parent_element()?.attribute("id")?;
-            Some((
-                id,
-                (
-                    n.attribute("width")?.parse::<f64>().ok()?,
-                    n.attribute("height")?.parse::<f64>().ok()?,
-                ),
-            ))
-        })
-        .collect();
-    let title = |label: Node<'_, '_>| {
-        let rect = label
-            .prev_sibling_element()
-            .filter(|n| n.has_tag_name("rect"))?;
-        let left = rect.attribute("x")?.parse::<f64>().ok()?;
-        let transform = label.attribute_node("transform")?;
-        let (x, y) = transform
-            .value()
-            .strip_prefix("translate(")?
-            .strip_suffix(')')?
-            .split_once(',')?;
-        let x = x.parse::<f64>().ok()?.min(left + 12.);
-        let y = y.parse::<f64>().ok()?;
-        let range = label.range();
-        let mut group = svg[range.clone()].to_owned();
-        let pos = transform.range_value();
-        group.replace_range(
-            pos.start - range.start..pos.end - range.start,
-            &format!("translate({x},{y})"),
-        );
-        let edges = label
-            .parent_element()?
-            .parent_element()?
-            .next_sibling_element()
-            .filter(|n| n.attribute("class") == Some("edgePaths"));
-        let size = label
-            .descendants()
-            .find_map(|n| sizes.get(n.attribute("href")?.strip_prefix('#')?));
-        if let (Some(edges), Some((w, h))) = (edges, size) {
-            // Merman emits custom cluster colors as inline CSS. Copy only the
-            // fill so the title doesn't inherit the cluster border.
-            let fill = rect
-                .attribute("style")
-                .into_iter()
-                .flat_map(|style| style.split(';'))
-                .rev()
-                .find_map(|declaration| {
-                    let (name, value) = declaration.split_once(':')?;
-                    (name.trim() == "fill").then(|| value.trim_end_matches("!important").trim())
-                })
-                .or_else(|| rect.attribute("fill"))
-                .map(|color| {
-                    color
-                        .replace('&', "&amp;")
-                        .replace('"', "&quot;")
-                        .replace('<', "&lt;")
-                })
-                .unwrap_or_else(|| hex(theme.bar_bg));
-            let backing =
-                format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{fill}"/>"#);
-            Some((range, edges.range().end, backing + &group))
-        } else {
-            Some((range.clone(), range.end, group))
-        }
-    };
-    let mut edits = Vec::new();
-    for (range, dest, group) in doc
-        .descendants()
-        .filter(|n| n.attribute("class") == Some("cluster-label"))
-        .filter_map(title)
-    {
-        edits.push((range, String::new()));
-        edits.push((dest..dest, group));
-    }
-    edits.sort_by_key(|(range, _)| range.start);
-    let mut output = String::with_capacity(svg.len());
-    let mut cursor = 0;
-    for (range, replacement) in edits {
-        output.push_str(&svg[cursor..range.start]);
-        output.push_str(&replacement);
-        cursor = range.end;
-    }
-    output.push_str(&svg[cursor..]);
-    output
+    mdeditor_graphics::align_flowchart_titles(svg, &hex(theme.bar_bg))
 }
 
 /// Math SVGs contain only paths, so they need no fonts.

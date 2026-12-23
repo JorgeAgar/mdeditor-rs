@@ -1,0 +1,17 @@
+[package]
+name = "mdeditor-pdf"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+mdview-core = { path = "../mdview-core" }
+typst = "0.14.2"
+typst-pdf = "0.14.2"
+typst-kit = { version = "0.14.2", default-features = false, features = ["fonts", "embed-fonts"] }
+tempfile = "3"
+mdeditor-graphics = { path = "../mdeditor-graphics" }
+serde_json = "1"
+percent-encoding = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+unicode-segmentation = "1"

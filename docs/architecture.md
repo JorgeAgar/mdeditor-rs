@@ -9,7 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions and toolbar), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -24,6 +24,8 @@
 │       ├── markdown.rs    Markdown → block model (pulldown-cmark), plus parser tests
 │       ├── highlight.rs   Syntax highlighting for code blocks (hand-written lexers)
 │       └── latex.rs       Inline math: LaTeX → Unicode text
+├── crates/mdeditor-graphics/  RaTeX and merman SVG generation shared by both binaries
+├── crates/mdeditor-pdf/       Standalone CLI, print layout and in-memory Typst world
 ├── crates/gpui/       Vendored GPUI 0.2.2 with startup fixes (see gpui-fork.md)
 ├── patches/           Those fixes as a diff against upstream GPUI
 ├── examples/          Sample Markdown files for manual testing
@@ -103,6 +105,14 @@ flowchart TD
     main --> settings
     viewer --> files["viewer/files.rs<br/>Save and resume tab, window or quit requests"]
     viewer --> settings["viewer/settings.rs<br/>Preferences and modal"]
+    viewer --> export["viewer/export.rs<br/>On-demand snapshot"]
+    export -->|Markdown on stdin| helper["mdeditor-pdf<br/>Protocol 1"]
+    helper --> markdown
+    helper --> svggen["mdeditor-graphics<br/>RaTeX, merman and flowchart titles"]
+    graphics --> svggen
+    helper --> typst["Typst layout and PDF"]
+    typst -->|stdout| pdf["Signature check and atomic replacement"]
+    settings -->|Installed families| main
     settings --> theme
     settings -->|Document zoom| render
     viewer --> vim["viewer/vim.rs<br/>Normal, Insert, Replace, Visual, Command"]
@@ -298,6 +308,38 @@ classDiagram
   `serve_paths` shows the same dialog from the working directory and sends
   the chosen files down the path channel, like IPC.
 
+### PDF export
+
+The **Export to PDF** button shares the mode switch’s cached toolbar icons. Hover over the document with a down arrow to see its label.
+
+The editor checks for the helper when export is clicked, before opening the
+save dialog, first beside the running executable and then in absolute PATH
+entries. There is no implicit working-directory search or automatic download.
+It snapshots an existing buffer at click time, including unsaved edits. For a
+lazy preview it reads the file on the blocking pool after the save dialog and
+rejects a changed modification time. Cancellation does not load a buffer or
+start a process.
+
+Protocol 1 invokes `mdeditor-pdf --protocol 1 --base-dir DIR --font NAME
+--code-font NAME - -o -` without a shell. The editor pipes Markdown to
+stdin, directs stdout to a temporary file beside the destination and reads
+diagnostics from stderr. Only a successful exit and a PDF signature allow
+atomic replacement. Errors stay with the originating tab.
+
+The helper uses mdview-core to parse the input, then layout.rs maps blocks
+to fixed Typst templates. Strings use Typst literal quoting. Its World in
+world.rs exposes only generated markup, registered images and fonts.
+The helper reads local images relative to the document and never downloads
+remote images. Shared SVG generation handles display math and diagrams,
+with source text as fallback. Both renderers reposition subgraph titles
+after layout. The first Mermaid block creates a native measurement context
+from the regular and bold faces selected by Typst. Diagrams share it for
+the export, and the same font catalog is passed to the compiler. Very
+long words in rich text get zero-width break opportunities at grapheme
+boundaries without changing link targets. Typst discovers system fonts and includes
+fallback fonts in the helper. Neither Typst nor GPUI crosses the process
+boundary. The default Cargo build targets the editor only.
+
 ### Settings and input
 
 The preload worker reads `mdeditor/settings.json` under XDG_CONFIG_HOME
@@ -312,6 +354,11 @@ overrides map each default stroke to a replacement, so aliases remain independen
 Ctrl+1 through Ctrl+9 and Ctrl+0 dispatch SelectTab with indices 0–9 in both
 views, independently of Vim. Tabs ignores missing positions. When an existing
 binding uses a digit, the new tab action inherits the freed shortcut.
+
+The optional `ui_font` and `mono_font` family names take priority over
+environment overrides when installed. The picker builds its searchable
+list on demand. Saving a font change resets cached row measurements and
+keeps the logical scroll position and editing buffers.
 
 Document zoom is shared by tabs. Shortcuts and Ctrl+wheel change it for the
 session. Settings saves the percentage in `zoom` and limits it to 50–200

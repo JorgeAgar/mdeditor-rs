@@ -212,6 +212,35 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .child(self.render_tab_bar(&theme, cx))
+            .when(
+                !self.tabs.is_empty() && window.viewport_size().width >= px(460.),
+                |bar| {
+                    bar.child(
+                        div()
+                            .id("export-pdf")
+                            .debug_selector(|| "export-pdf".into())
+                            .flex_none()
+                            .h_full()
+                            .w(px(38.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.hover))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| ToolbarHint(theme, "Export to PDF".into()))
+                                    .into()
+                            })
+                            .child(toolbar_icon(toolbar_icon_image(
+                                ToolbarIcon::ExportPdf,
+                                theme,
+                                scale,
+                                cx,
+                            )))
+                            .on_click(cx.listener(|this, _, _, cx| this.export_pdf(cx))),
+                    )
+                },
+            )
             .when(self.vim_enabled() && !self.tabs.is_empty(), |bar| {
                 bar.child(
                     div()
@@ -249,8 +278,12 @@ impl Viewer {
             )
             .when_some(self.tabs.active(), |bar, tab| {
                 let key = self.prefs.hint("e");
-                let source = tab.editing();
-                let icon = mode_icon_image(source, theme, scale, cx);
+                let (kind, target) = if tab.editing() {
+                    (ToolbarIcon::Preview, "Show Preview")
+                } else {
+                    (ToolbarIcon::Source, "Show Source")
+                };
+                let icon = toolbar_icon_image(kind, theme, scale, cx);
                 bar.child(
                     div()
                         .id("mode-switch")
@@ -266,9 +299,10 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.hover))
                         .tooltip(move |_, cx| {
-                            cx.new(|_| ModeHint(source, theme, key.clone())).into()
+                            cx.new(|_| ToolbarHint(theme, format!("{target}  {key}")))
+                                .into()
                         })
-                        .child(mode_icon(icon))
+                        .child(toolbar_icon(icon))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
                 )
             })
@@ -502,58 +536,58 @@ impl Render for TabPathHint {
     }
 }
 
-struct ModeHint(bool, Theme, String);
+struct ToolbarHint(Theme, String);
 
-impl Render for ModeHint {
+impl Render for ToolbarHint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.1;
-        let target = if self.0 {
-            "Show Preview"
-        } else {
-            "Show Source"
-        };
-        let key = &self.2;
-        hint_box(theme).text_sm().child(format!("{target}  {key}"))
+        hint_box(self.0).text_sm().child(self.1.clone())
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ToolbarIcon {
+    Preview,
+    Source,
+    ExportPdf,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct ModeIconKey {
-    source: bool,
+struct ToolbarIconKey {
+    kind: ToolbarIcon,
     dark: bool,
     scale: u32,
 }
 
 #[derive(Default)]
-struct ModeIconCache(Vec<(ModeIconKey, Arc<gpui::RenderImage>)>);
+struct ToolbarIconCache(Vec<(ToolbarIconKey, Arc<gpui::RenderImage>)>);
 
-impl gpui::Global for ModeIconCache {}
+impl gpui::Global for ToolbarIconCache {}
 
-// Rasterize the 18x18 mode icon at native resolution into a tiny cached
+// Rasterize the 18x18 toolbar icon at native resolution into a tiny cached
 // RenderImage rather than calling `window.paint_path`, which would trigger
 // full-window 4x MSAA path intermediate GPU textures (~80 MiB on HiDPI).
-fn mode_icon_image(
-    source: bool,
+fn toolbar_icon_image(
+    kind: ToolbarIcon,
     theme: Theme,
     scale_factor: f32,
     cx: &mut App,
 ) -> Option<Arc<gpui::RenderImage>> {
-    let key = ModeIconKey {
-        source,
+    let key = ToolbarIconKey {
+        kind,
         dark: theme.dark,
         scale: (scale_factor * 100.).round() as u32,
     };
     if let Some((_, image)) = cx
-        .default_global::<ModeIconCache>()
+        .default_global::<ToolbarIconCache>()
         .0
         .iter()
         .find(|(k, _)| *k == key)
     {
         return Some(Arc::clone(image));
     }
-    let image = rasterize_mode_icon(source, theme.fg, scale_factor)?;
+    let image = rasterize_toolbar_icon(kind, theme.fg, scale_factor)?;
     let evicted = {
-        let cache = cx.default_global::<ModeIconCache>();
+        let cache = cx.default_global::<ToolbarIconCache>();
         cache.0.push((key, Arc::clone(&image)));
         const MAX_CACHED_ICONS: usize = 8;
         if cache.0.len() > MAX_CACHED_ICONS {
@@ -568,8 +602,8 @@ fn mode_icon_image(
     Some(image)
 }
 
-fn rasterize_mode_icon(
-    source: bool,
+fn rasterize_toolbar_icon(
+    kind: ToolbarIcon,
     fg: gpui::Hsla,
     scale_factor: f32,
 ) -> Option<Arc<gpui::RenderImage>> {
@@ -580,29 +614,48 @@ fn rasterize_mode_icon(
     let side = (18. * scale).ceil() as u32;
     let mut pixmap = Pixmap::new(side, side)?;
     let mut pb = PathBuilder::new();
-    if source {
-        // Preview window and magnifier.
-        pb.move_to(7., 14.);
-        pb.line_to(1.5, 14.);
-        pb.line_to(1.5, 2.5);
-        pb.line_to(16.5, 2.5);
-        pb.line_to(16.5, 8.);
-        pb.move_to(1.5, 5.5);
-        pb.line_to(16.5, 5.5);
-        pb.move_to(15., 11.5);
-        pb.cubic_to(15., 7.2, 8.5, 7.2, 8.5, 11.5);
-        pb.cubic_to(8.5, 15.8, 15., 15.8, 15., 11.5);
-        pb.move_to(14., 13.8);
-        pb.line_to(17., 16.8);
-    } else {
-        pb.move_to(5.5, 4.5);
-        pb.line_to(1., 9.);
-        pb.line_to(5.5, 13.5);
-        pb.move_to(11., 2.);
-        pb.line_to(7., 16.);
-        pb.move_to(12.5, 4.5);
-        pb.line_to(17., 9.);
-        pb.line_to(12.5, 13.5);
+    match kind {
+        ToolbarIcon::ExportPdf => {
+            pb.move_to(3., 16.5);
+            pb.line_to(3., 1.5);
+            pb.line_to(10.5, 1.5);
+            pb.line_to(15., 6.);
+            pb.line_to(15., 16.5);
+            pb.close();
+            pb.move_to(10.5, 1.5);
+            pb.line_to(10.5, 6.);
+            pb.line_to(15., 6.);
+            pb.move_to(9., 7.5);
+            pb.line_to(9., 13.5);
+            pb.move_to(6., 10.5);
+            pb.line_to(9., 13.5);
+            pb.line_to(12., 10.5);
+        }
+        ToolbarIcon::Preview => {
+            // Preview window and magnifier.
+            pb.move_to(7., 14.);
+            pb.line_to(1.5, 14.);
+            pb.line_to(1.5, 2.5);
+            pb.line_to(16.5, 2.5);
+            pb.line_to(16.5, 8.);
+            pb.move_to(1.5, 5.5);
+            pb.line_to(16.5, 5.5);
+            pb.move_to(15., 11.5);
+            pb.cubic_to(15., 7.2, 8.5, 7.2, 8.5, 11.5);
+            pb.cubic_to(8.5, 15.8, 15., 15.8, 15., 11.5);
+            pb.move_to(14., 13.8);
+            pb.line_to(17., 16.8);
+        }
+        ToolbarIcon::Source => {
+            pb.move_to(5.5, 4.5);
+            pb.line_to(1., 9.);
+            pb.line_to(5.5, 13.5);
+            pb.move_to(11., 2.);
+            pb.line_to(7., 16.);
+            pb.move_to(12.5, 4.5);
+            pb.line_to(17., 9.);
+            pb.line_to(12.5, 13.5);
+        }
     }
     let path = pb.finish()?;
     let c = gpui::Rgba::from(fg);
@@ -641,22 +694,26 @@ fn rasterize_mode_icon(
     )])))
 }
 
-fn mode_icon(icon: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {
+fn toolbar_icon(icon: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {
     div().size(px(18.)).when_some(icon, |d, img_data| {
         d.child(gpui::img(gpui::ImageSource::Render(img_data)).size(px(18.)))
     })
 }
 
 #[cfg(test)]
-mod mode_icon_tests {
+mod toolbar_icon_tests {
     use super::*;
 
     #[test]
-    fn mode_icons_rasterize_non_empty_pixels_for_both_modes_and_scales() {
+    fn toolbar_icons_rasterize_non_empty_pixels_at_both_scales() {
         let fg = Theme::dark().fg;
-        for source in [false, true] {
+        for kind in [
+            ToolbarIcon::Preview,
+            ToolbarIcon::Source,
+            ToolbarIcon::ExportPdf,
+        ] {
             for scale in [1.0, 2.0] {
-                let image = rasterize_mode_icon(source, fg, scale).expect("icon rasterizes");
+                let image = rasterize_toolbar_icon(kind, fg, scale).expect("icon rasterizes");
                 let expected_side = (18. * scale) as u32;
                 let size = image.size(0);
                 assert_eq!(size.width.0 as u32, expected_side);
@@ -670,7 +727,7 @@ mod mode_icon_tests {
                     .count();
                 assert!(
                     opaque > 20,
-                    "expected visible strokes for source={source} scale={scale}, got {opaque} px"
+                    "expected visible strokes for {kind:?} scale={scale}, got {opaque} px"
                 );
             }
         }

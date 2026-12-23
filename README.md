@@ -98,6 +98,45 @@ or quitting, Save and Discard continue through the remaining unsaved tabs.
 Cancel stops the close.
 There is no autosave.
 
+### Fonts and PDF (experimental)
+
+- Open **Settings** (gear), choose **Reading & interface font** or **Source & code font**,
+  type to filter installed families, click a name and **Save**. **Automatic**
+  restores the environment overrides and platform defaults.
+- Click the **Export to PDF** icon (document with a down arrow) and choose a destination ending in `.pdf`. Widen the
+  window to at least 460 px to see the PDF button.
+
+#### Optional PDF exporter
+
+The default build produces only the editor. To add PDF export, build the
+standalone helper and keep it beside the editor or in an absolute directory
+on your PATH. On Windows the helper is `mdeditor-pdf.exe`.
+
+```sh
+cargo build --locked --release -p mdeditor-pdf
+# Alternatively, install just the helper in Cargo's bin directory:
+cargo install --locked --path crates/mdeditor-pdf
+```
+
+The helper includes Typst. No separate Typst or LibreOffice installation
+is needed. Export includes unsaved edits, uses the selected fonts where
+available and lays out numbered A4 pages with 20 mm margins. Local images
+in their own paragraphs, display math and Mermaid are supported. Remote
+and unreadable images become text placeholders. Inline images use the
+preview's text representation. Mermaid measures labels with the print
+font and keeps flowchart titles clear of arrows. Long unbroken words can
+wrap in prose and table cells. Install system fonts for scripts outside the
+bundled fonts' coverage. The print layout can differ from the screen.
+
+The helper also works without the editor. A file defaults to a sibling
+`.pdf`. Use `-` for stdin or stdout and `--base-dir` for relative images.
+
+```sh
+mdeditor-pdf notes.md
+mdeditor-pdf notes.md -o report.pdf --page-size Letter --margin 15mm
+mdeditor-pdf - --base-dir examples --font "Inter" --code-font "JetBrains Mono" -o demo.pdf < examples/demo.md
+```
+
 | Key                                  | Action                                    |
 | ------------------------------------ | ----------------------------------------- |
 | `Ctrl+,` / `Cmd+,` | Open Settings |
@@ -216,7 +255,7 @@ jump to their footnote. Clean tabs in Preview reload automatically when they cha
 disk unless a block is being edited.
 
 `-n` / `--new` starts a separate instance. `MDVIEW_FONT` and `MDVIEW_MONO_FONT`
-override the fonts. macOS prefers Helvetica Neue when Inter and IBM Plex Sans
+override automatic font selection. macOS prefers Helvetica Neue when Inter and IBM Plex Sans
 are unavailable, preserving bold and italic formatting.
 
 ## Why it starts fast
@@ -277,6 +316,8 @@ crates/mdview-core/  the GUI-free core (no GPUI dependency, fast tests):
   src/markdown.rs   Markdown -> block model (pulldown-cmark)
   src/highlight.rs  syntax highlighting for code blocks (built-in lexers)
   src/latex.rs      inline math -> Unicode text
+crates/mdeditor-graphics/  shared SVG generation for math and Mermaid
+crates/mdeditor-pdf/  optional Typst exporter and CLI
 crates/gpui/     vendored GPUI 0.2.2 with startup fixes (see MDVIEW.md)
 patches/         those fixes as a diff against upstream gpui 0.2.2
 tests/           end-to-end tests of the binary, docs checks, guard snapshots

@@ -4,6 +4,7 @@ mod buffer;
 mod code;
 mod commands;
 mod editor;
+mod export;
 mod files;
 mod inline;
 mod live;

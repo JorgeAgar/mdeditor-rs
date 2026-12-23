@@ -504,8 +504,9 @@ metrics are shared across concurrent Mermaid renders and released once no
 Mermaid jobs remain pending, then freed allocator pages are trimmed back to
 the OS on Linux/glibc.
 
-The cache key is the kind, the source, light/dark, and the scale factor, so
-switching tabs or reloading an unchanged file never re-renders. Old entries
+The cache key is the kind, the source, light/dark, the scale factor, and
+(for Mermaid) the UI font, so switching tabs or reloading an unchanged file
+never re-renders. Old entries
 are evicted (and their GPU textures dropped with `cx.drop_image`) once the
 cached pixels exceed 128 MB, which matters when live-reloading a file while
 editing it.

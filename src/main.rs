@@ -266,16 +266,24 @@ fn select_font(
 
 /// Prefer available families without spawning fontconfig at startup.
 fn pick_fonts(cx: &App) -> Fonts {
-    let known_names = cx.text_system().all_font_names().into_iter().collect();
+    let prefs = cx.try_global::<viewer::Preferences>();
+    let known_names: std::collections::HashSet<String> =
+        cx.text_system().all_font_names().into_iter().collect();
     Fonts {
         ui: select_font(
             &known_names,
-            std::env::var("MDVIEW_FONT").ok().as_deref(),
+            prefs
+                .and_then(|p| p.ui_font.as_deref())
+                .filter(|name| known_names.contains(*name))
+                .or(std::env::var("MDVIEW_FONT").ok().as_deref()),
             UI_FONT_CANDIDATES,
         ),
         mono: select_font(
             &known_names,
-            std::env::var("MDVIEW_MONO_FONT").ok().as_deref(),
+            prefs
+                .and_then(|p| p.mono_font.as_deref())
+                .filter(|name| known_names.contains(*name))
+                .or(std::env::var("MDVIEW_MONO_FONT").ok().as_deref()),
             &[
                 "JetBrains Mono",
                 "Lilex",

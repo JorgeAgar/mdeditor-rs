@@ -6872,3 +6872,165 @@ fn long_tab_path_wraps_inside_a_narrow_window() {
     assert_eq!(hint.size.width, px(344.), "{hint:?}");
     assert!(hint.size.height > px(36.), "{hint:?}");
 }
+
+#[test]
+fn cancel_pdf_and_font_picker_keep_preview_lazy() {
+    let (v, cx) = open_docs(&["a.md"]);
+    cx.update(|_, cx| export::set_test_helper(cx, Some(PathBuf::from("mdeditor-pdf"))));
+    settings_click(cx, "export-pdf");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.dispatch_action(Settings);
+    for id in ["mono-font", "ui-font"] {
+        settings_click(cx, id);
+        cx.simulate_keystrokes("a space b backspace escape");
+        assert!(cx.debug_bounds("settings-panel").is_some());
+    }
+    settings_click(cx, "cancel-settings");
+    assert!(with_tab(&v, cx, |tab| tab.editor.is_none() && tab.warning.is_none()));
+}
+
+#[test]
+fn missing_pdf_helper_fails_before_opening_save_dialog() {
+    let (v, cx) = open_docs(&["a.md"]);
+    cx.update(|_, cx| export::set_test_helper(cx, None));
+    settings_click(cx, "export-pdf");
+    cx.run_until_parked();
+    assert!(with_tab(&v, cx, |tab| {
+        tab.editor.is_none()
+            && tab
+                .warning
+                .as_ref()
+                .is_some_and(|msg| msg.contains("Install mdeditor-pdf"))
+    }));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cx.simulate_new_path_selection(|_| None);
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn toolbar_only_offers_pdf_when_a_document_and_space_are_available() {
+    let (_, cx) = open(vec![]);
+    assert!(cx.debug_bounds("export-pdf").is_none());
+    cx.dispatch_action(NewFile);
+    for (width, visible) in [(459., false), (460., true)] {
+        cx.simulate_resize(size(px(width), px(500.)));
+        assert!(cx.debug_bounds("insert-image").is_none());
+        assert_eq!(cx.debug_bounds("export-pdf").is_some(), visible);
+    }
+}
+
+#[test]
+fn pdf_error_stays_with_the_original_unsaved_tab() {
+    let dir = TempDir::new("pdf-dialog");
+    let (v, cx) = open(vec![]);
+    cx.update(|_, cx| export::set_test_helper(cx, Some(PathBuf::from("mdeditor-pdf"))));
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("first draft");
+    settings_click(cx, "export-pdf");
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("second draft");
+    let source = dir.join("note.md");
+    std::fs::write(&source, "untouched").unwrap();
+    cx.simulate_new_path_selection(|_| Some(source.clone()));
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.update(|_, cx| v.read(cx).tabs.iter().any(|tab| tab.warning.is_some())) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(with_tab(&v, cx, |tab| tab.warning.is_none() && tab.dirty()));
+    cx.dispatch_action(PrevTab);
+    assert!(with_tab(&v, cx, |tab| tab
+        .warning
+        .as_ref()
+        .is_some_and(|s| s.contains(".pdf"))
+        && tab.dirty()));
+    assert_eq!(std::fs::read_to_string(source).unwrap(), "untouched");
+}
+
+#[test]
+fn zoom_invalidates_inactive_code_widths_only_when_changed() {
+    let dir = TempDir::new("cached-width");
+    let code = format!("```\n{}```", "example\n".repeat(90));
+    let (v, cx) = open(vec![(dir.join("code.md"), parsed(&code))]);
+    v.update(cx, |v, _| {
+        v.prefs = Preferences::read(Some(dir.join("prefs.json")))
+    });
+    let cache = with_tab(&v, cx, |tab| tab.code_scroll.clone());
+    assert!(!cache.borrow().is_empty());
+    cx.dispatch_action(NewFile);
+    cx.dispatch_action(Settings);
+    settings_click(cx, "save-settings");
+    assert!(!cache.borrow().is_empty());
+    cx.dispatch_action(Settings);
+    settings_click(cx, "zoom-in");
+    settings_click(cx, "save-settings");
+    assert!(cache.borrow().is_empty());
+}
+
+#[test]
+#[ignore = "requires mdeditor-pdf on PATH"]
+fn export_unsaved_draft_with_standalone_helper() {
+    let dir = TempDir::new("standalone-pdf");
+    let (v, cx) = open(vec![]);
+    cx.dispatch_action(NewFile);
+    cx.simulate_input("# Unsaved Bogotá");
+    let pdf = dir.join("draft.pdf");
+    settings_click(cx, "export-pdf");
+    cx.simulate_new_path_selection(|_| Some(pdf.clone()));
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if with_tab(&v, cx, |tab| tab.warning.is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    with_tab(&v, cx, |tab| {
+        assert_eq!(
+            tab.warning.as_ref().map(|s| s.as_ref()),
+            Some("PDF exported")
+        );
+        assert!(tab.dirty());
+        assert_eq!(tab.editor.as_ref().unwrap().buffer.text, "# Unsaved Bogotá");
+    });
+    assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF-"));
+}
+
+#[test]
+fn changing_ui_font_rerenders_mermaid_but_reuses_math_cache() {
+    let dir = TempDir::new("mermaid-ui-font");
+    let path = dir.join("doc.md");
+    std::fs::write(
+        &path,
+        "$$\nx^2 + y^2\n$$\n\n```mermaid\ngraph LR\nA --> B\n```\n",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let stats = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            (
+                graphics::cache_stats(cx, graphics::Kind::Math),
+                graphics::cache_stats(cx, graphics::Kind::Mermaid),
+            )
+        })
+    };
+    assert_eq!(stats(cx), ((1, 0, 0), (1, 0, 0)));
+
+    v.update(cx, |v, cx| {
+        v.fonts.ui = "Different UI Font".into();
+        cx.notify();
+    });
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if stats(cx).1.0 == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(stats(cx), ((1, 0, 0), (2, 0, 0)));
+}

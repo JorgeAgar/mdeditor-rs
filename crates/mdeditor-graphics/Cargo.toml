@@ -1,0 +1,17 @@
+[package]
+name = "mdeditor-graphics"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+# Display math: RaTeX (a Rust port of KaTeX), with the KaTeX fonts embedded.
+ratex-parser = "0.1.15"
+ratex-layout = "0.1.15"
+ratex-types = "0.1.15"
+ratex-svg = { version = "0.1.15", features = ["embed-fonts"] }
+# Mermaid diagrams: merman, the Rust Mermaid implementation Zed uses. No ELK
+# layout; native-fonts measures labels with the UI font (see graphics.rs).
+merman = { version = "0.9.3", default-features = false, features = ["svg", "all-diagrams", "layout-cytoscape", "native-fonts"] }
+serde_json = "1"
+roxmltree = "0.20"
