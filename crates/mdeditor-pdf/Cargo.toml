@@ -14,3 +14,4 @@ mdeditor-graphics = { path = "../mdeditor-graphics" }
 serde_json = "1"
 percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+unicode-segmentation = "1"

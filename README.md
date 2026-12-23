@@ -128,7 +128,10 @@ is needed. Export includes unsaved edits, uses the selected fonts where
 available and lays out numbered A4 pages with 20 mm margins. Local images
 in their own paragraphs, display math and Mermaid are supported. Remote
 and unreadable images become text placeholders. Inline images use the
-preview's text representation. The print layout can differ from the screen.
+preview's text representation. Mermaid measures labels with the print
+font and keeps flowchart titles clear of arrows. Long unbroken words can
+wrap in prose and table cells. Install system fonts for scripts outside the
+bundled fonts' coverage. The print layout can differ from the screen.
 
 The helper also works without the editor. A file defaults to a sibling
 `.pdf`. Use `-` for stdin or stdout and `--base-dir` for relative images.

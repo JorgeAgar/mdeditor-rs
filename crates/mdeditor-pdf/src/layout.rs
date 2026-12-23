@@ -12,6 +12,8 @@ use typst::{
 pub struct Page {
     pub source: String,
     pub images: HashMap<FileId, Bytes>,
+    pub fonts: std::sync::OnceLock<typst_kit::fonts::Fonts>,
+    diagram: std::sync::OnceLock<DiagramFont>,
 }
 
 pub fn document(doc: &Document, opts: &Options) -> Page {
@@ -40,7 +42,7 @@ pub fn document(doc: &Document, opts: &Options) -> Page {
 fn rich(text: &RichText) -> String {
     let mut out = String::new();
     for span in &text.spans {
-        let value = &text.text[span.range.clone()];
+        let value = wrap_long_words(&text.text[span.range.clone()]);
         let mut expr = if span.style & CODE != 0 {
             format!("raw({})", value.repr())
         } else {
@@ -115,7 +117,98 @@ fn local(base: &Path, url: &str) -> Option<Picture> {
     })
 }
 
+// Give Typst soft break opportunities in long tokens. Keep link targets
+// untouched and never break combining marks or emoji sequences apart.
+fn wrap_long_words(text: &str) -> std::borrow::Cow<'_, str> {
+    use unicode_segmentation::UnicodeSegmentation;
+    if !text
+        .split_whitespace()
+        .any(|word| word.chars().count() > 48)
+    {
+        return text.into();
+    }
+    let mut result = String::new();
+    for word in text.split_inclusive(char::is_whitespace) {
+        if word.trim_end().chars().count() > 48 {
+            for (i, g) in word.graphemes(true).enumerate() {
+                if i != 0 && i % 16 == 0 && !g.trim().is_empty() {
+                    result.push('\u{200b}');
+                }
+                result.push_str(g);
+            }
+        } else {
+            result.push_str(word);
+        }
+    }
+    result.into()
+}
+
+// Merman clips labels to their measured width. Use the same font files
+// Typst will use to shape SVG text, including the bundled fallback.
+struct DiagramFont {
+    family: String,
+    measure: Option<mdeditor_graphics::NativeFontContext>,
+}
+
+impl DiagramFont {
+    fn new(fonts: &typst_kit::fonts::Fonts, requested: &str) -> Self {
+        use typst::text::{FontVariant, FontWeight};
+        let family = if fonts.book.contains_family(&requested.to_lowercase()) {
+            requested
+        } else {
+            "Libertinus Serif"
+        };
+        let key = family.to_lowercase();
+        let faces = [FontWeight::REGULAR, FontWeight::BOLD]
+            .into_iter()
+            .filter_map(|weight| {
+                let id = fonts.book.select(
+                    &key,
+                    FontVariant {
+                        weight,
+                        ..Default::default()
+                    },
+                )?;
+                Some(fonts.fonts.get(id)?.get()?.data().to_vec())
+            });
+        let measure = mdeditor_graphics::NativeFontContext::from_font_bytes(
+            faces,
+            Default::default(),
+            &mdeditor_graphics::OperationControl::new(),
+        )
+        .ok();
+        Self {
+            family: family.to_owned(),
+            measure,
+        }
+    }
+
+    fn render(&self, source: &str) -> Result<String, String> {
+        let background = "#ffffde";
+        let config = serde_json::json!({
+            "theme":"default", "fontFamily":self.family,
+            "themeVariables":{
+                "fontFamily":self.family,
+                "clusterBkg":background,
+                "actorLineColor":"#bdc6d1"
+            },
+            "flowchart":{"subGraphTitleMargin":{"top":8,"bottom":22}}
+        });
+        mdeditor_graphics::mermaid_svg(source, config, self.measure.as_ref())
+            .map(|svg| mdeditor_graphics::align_flowchart_titles(&svg, background))
+    }
+}
+
 impl Page {
+    fn diagram_font(&self, requested: &str) -> &DiagramFont {
+        self.diagram.get_or_init(|| {
+            let fonts = self
+                .fonts
+                .get_or_init(|| typst_kit::fonts::Fonts::searcher().search());
+            DiagramFont::new(fonts, requested)
+        })
+    }
+
     fn picture(&mut self, img: Picture, alt: &str, opts: &Options) {
         let name = format!("image{}.{}", self.images.len(), img.ext);
         self.images
@@ -212,21 +305,20 @@ impl Page {
                     out.push(')');
                 }
                 Block::Math(s) | Block::Mermaid(s) => {
-                    let pic = std::panic::catch_unwind(|| match block {
-                        Block::Math(_) => mdeditor_graphics::math_svg(19.36, s, [0.1, 0.1, 0.1]),
-                        _ => mdeditor_graphics::mermaid_svg(
-                            s,
-                            serde_json::json!({"theme":"default","fontFamily":opts.font}),
-                            None,
-                        ),
-                    })
-                    .ok()
-                    .and_then(Result::ok)
-                    .and_then(|s| svg(s.into_bytes()));
+                    let pic =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match block {
+                            Block::Math(_) => {
+                                mdeditor_graphics::math_svg(19.36, s, [0.1, 0.1, 0.1])
+                            }
+                            _ => self.diagram_font(&opts.font).render(s),
+                        }))
+                        .ok()
+                        .and_then(Result::ok)
+                        .and_then(|s| svg(s.into_bytes()));
                     if let Some(img) = pic {
                         self.picture(img, s, opts)
                     } else {
-                        write!(out, "#raw({}, block: true)", s.repr()).unwrap()
+                        write!(self.source, "#raw({}, block: true)", s.repr()).unwrap()
                     }
                 }
                 Block::Images(images) => {
@@ -373,4 +465,89 @@ mod tests {
         assert!(page.source.contains("[Image: remote]"));
         assert!(page.images.is_empty());
     }
+}
+
+#[cfg(test)]
+mod diagrams {
+    use super::*;
+    use mdview_core::markdown::parse_editor;
+
+    fn render(source: &str, font: &str) -> String {
+        let doc = parse_editor(&format!("```mermaid\n{source}\n```"));
+        let page = document(
+            &doc,
+            &Options {
+                base: ".".into(),
+                font: font.into(),
+                mono: "Mono".into(),
+                margin: 20,
+                paper: "a4",
+            },
+        );
+        String::from_utf8(page.images.into_values().next().unwrap().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn state_labels_use_actual_font_metrics() {
+        let source = "stateDiagram-v2\n    Pendiente --> Confirmado: confirmación recibida";
+        let serif = render(source, "Libertinus Serif");
+        let mono = render(source, "DejaVu Sans Mono");
+        let width = |s: &str| {
+            s.split_once("viewBox=\"")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .nth(2)
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert!(
+            width(&mono) > width(&serif),
+            "{} vs {}",
+            width(&mono),
+            width(&serif)
+        );
+    }
+
+    #[test]
+    fn er_labels_use_the_print_fallback_for_an_unavailable_family() {
+        let source = "erDiagram\n CLIENTE {\n string nombre\n string correo UK\n }";
+        let page = render(source, "Missing Font 90412");
+        assert!(page.contains("Libertinus Serif"));
+        assert!(!page.contains("Missing Font 90412"));
+    }
+
+    #[test]
+    fn subgraph_heading_is_painted_above_edges() {
+        let svg = render(
+            "flowchart TB\n A --> B\n subgraph Plataforma[Plataforma de comercio]\n B --> C\n end",
+            "Libertinus Serif",
+        );
+        assert!(
+            svg.find("class=\"cluster-label\"").unwrap() > svg.find("class=\"edgePaths\"").unwrap()
+        );
+    }
+}
+
+#[test]
+fn long_unbroken_words_can_wrap_without_changing_link_targets() {
+    let short = "a".repeat(48);
+    assert_eq!(wrap_long_words(&short), short);
+    let emoji = "👩🏽‍💻";
+    let sample = format!("{}{} {} short", "a".repeat(15), emoji.repeat(36), short);
+    let wrapped = wrap_long_words(&sample);
+    assert_eq!(wrapped.matches(emoji).count(), 36);
+    assert_eq!(wrapped.matches('\u{200b}').count(), 3);
+    assert_eq!(wrapped.replace('\u{200b}', ""), sample);
+    let word = "abcdefghij".repeat(30);
+    let url = format!("https://example.org/{word}");
+    let doc = mdview_core::markdown::parse_editor(&format!("[{word}]({url})"));
+    let Block::Paragraph(t) = &doc.blocks[0] else {
+        panic!()
+    };
+    let code = rich(t);
+    assert!(code.contains(&url));
+    assert!(!code.contains(&format!("text({})", word.repr())));
+    assert!(code.contains("\u{200b}".repr().trim_matches('"')));
 }

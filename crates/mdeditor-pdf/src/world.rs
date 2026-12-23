@@ -49,7 +49,10 @@ impl World for PrintWorld {
 }
 
 pub fn compile(page: crate::layout::Page) -> Result<Vec<u8>, String> {
-    let Fonts { book, fonts } = Fonts::searcher().search();
+    let Fonts { book, fonts } = page
+        .fonts
+        .into_inner()
+        .unwrap_or_else(|| Fonts::searcher().search());
     let world = PrintWorld {
         source: Source::detached(page.source),
         images: page.images,

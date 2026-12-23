@@ -4047,6 +4047,7 @@ dependencies = [
  "ratex-parser",
  "ratex-svg",
  "ratex-types",
+ "roxmltree 0.20.0",
  "serde_json",
 ]
 
@@ -4063,6 +4064,7 @@ dependencies = [
  "typst",
  "typst-kit",
  "typst-pdf",
+ "unicode-segmentation",
 ]
 
 [[package]]

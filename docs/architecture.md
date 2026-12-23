@@ -109,7 +109,7 @@ flowchart TD
     viewer --> export["viewer/export.rs<br/>On-demand snapshot"]
     export -->|Markdown on stdin| helper["mdeditor-pdf<br/>Protocol 1"]
     helper --> markdown
-    helper --> svggen["mdeditor-graphics<br/>RaTeX and merman"]
+    helper --> svggen["mdeditor-graphics<br/>RaTeX, merman and flowchart titles"]
     graphics --> svggen
     helper --> typst["Typst layout and PDF"]
     typst -->|stdout| pdf["Signature check and atomic replacement"]
@@ -334,7 +334,12 @@ to fixed Typst templates. Strings use Typst literal quoting. Its World in
 world.rs exposes only generated markup, registered images and fonts.
 The helper reads local images relative to the document and never downloads
 remote images. Shared SVG generation handles display math and diagrams,
-with source text as fallback. Typst discovers system fonts and includes
+with source text as fallback. Both renderers reposition subgraph titles
+after layout. The first Mermaid block creates a native measurement context
+from the regular and bold faces selected by Typst. Diagrams share it for
+the export, and the same font catalog is passed to the compiler. Very
+long words in rich text get zero-width break opportunities at grapheme
+boundaries without changing link targets. Typst discovers system fonts and includes
 fallback fonts in the helper. Neither Typst nor GPUI crosses the process
 boundary. The default Cargo build targets the editor only.
 
