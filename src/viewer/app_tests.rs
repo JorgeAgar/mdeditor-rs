@@ -6977,3 +6977,37 @@ fn export_unsaved_draft_with_standalone_helper() {
     });
     assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF-"));
 }
+
+#[test]
+fn changing_ui_font_rerenders_mermaid_but_reuses_math_cache() {
+    let dir = TempDir::new("mermaid-ui-font");
+    let path = dir.join("doc.md");
+    std::fs::write(
+        &path,
+        "$$\nx^2 + y^2\n$$\n\n```mermaid\ngraph LR\nA --> B\n```\n",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let stats = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            (
+                graphics::cache_stats(cx, graphics::Kind::Math),
+                graphics::cache_stats(cx, graphics::Kind::Mermaid),
+            )
+        })
+    };
+    assert_eq!(stats(cx), ((1, 0, 0), (1, 0, 0)));
+
+    v.update(cx, |v, cx| {
+        v.fonts.ui = "Different UI Font".into();
+        cx.notify();
+    });
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if stats(cx).1.0 == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(stats(cx), ((1, 0, 0), (2, 0, 0)));
+}

@@ -7,8 +7,9 @@
 //! GPUI's background executor the first time the block becomes visible, so it
 //! never delays startup or a frame: the block shows a placeholder meanwhile.
 //!
-//! Results live in a global LRU cache keyed by source, theme and scale, so
-//! scrolling back, switching tabs or reloading an unchanged file is free.
+//! Results live in a global LRU cache keyed by source, theme, scale and
+//! Mermaid font, so scrolling back, switching tabs or reloading an unchanged
+//! file is free.
 //! When an edited block's new image is still rendering, the block keeps
 //! showing its previous image (see [`Shown`]), so a live reload doesn't
 //! flash a placeholder or move the page.
@@ -48,6 +49,22 @@ struct Key {
     dark: bool,
     /// Device scale including magnification, in hundredths.
     scale: u32,
+    /// UI font family for Mermaid diagrams; empty for display math, which uses
+    /// embedded KaTeX fonts.
+    font: SharedString,
+}
+
+fn cache_key(kind: Kind, source: &Arc<str>, dark: bool, scale: u32, ui_font: &SharedString) -> Key {
+    Key {
+        kind,
+        source: source.clone(),
+        dark,
+        scale,
+        font: match kind {
+            Kind::Math => SharedString::default(),
+            Kind::Mermaid => ui_font.clone(),
+        },
+    }
 }
 
 struct Graphic {
@@ -393,12 +410,13 @@ pub fn element(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let key = Key {
+    let key = cache_key(
         kind,
-        source: source.clone(),
-        dark: rcx.theme.dark,
-        scale: raster_scale(window.scale_factor(), rcx.zoom),
-    };
+        source,
+        rcx.theme.dark,
+        raster_scale(window.scale_factor(), rcx.zoom),
+        &rcx.ui_font,
+    );
     let cache = cx.default_global::<Cache>();
     let (state, render) = show(cache, &mut rcx.shown.borrow_mut(), source, &key);
     if render {
@@ -472,11 +490,10 @@ pub fn element(
 
 fn spawn(key: Key, rcx: &RenderCx, cx: &mut App) {
     let theme = rcx.theme;
-    let font = rcx.ui_font.clone();
     let job = key.clone();
     let task = cx
         .background_executor()
-        .spawn(async move { guarded(|| render(&job, &theme, &font)) });
+        .spawn(async move { guarded(|| render(&job, &theme)) });
     let viewer = rcx.viewer.clone();
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -528,7 +545,7 @@ fn hex(c: Hsla) -> String {
     format!("#{:02x}{:02x}{:02x}", b(c.r), b(c.g), b(c.b))
 }
 
-fn render(key: &Key, theme: &Theme, ui_font: &str) -> Result<Graphic, String> {
+fn render(key: &Key, theme: &Theme) -> Result<Graphic, String> {
     let scale = key.scale as f32 / 100.;
     match key.kind {
         Kind::Math => {
@@ -536,8 +553,8 @@ fn render(key: &Key, theme: &Theme, ui_font: &str) -> Result<Graphic, String> {
             rasterize(&svg, scale, &EMPTY_FONTS)
         }
         Kind::Mermaid => {
-            let fonts = mermaid_fonts(ui_font);
-            let svg = mermaid_svg(&key.source, theme, ui_font, &fonts)?;
+            let fonts = mermaid_fonts(&key.font);
+            let svg = mermaid_svg(&key.source, theme, &key.font, &fonts)?;
             rasterize(&svg, scale, &fonts.db)
         }
     }
@@ -872,13 +889,8 @@ fn print_image(block: &Block, font: &str) -> Option<image::RgbaImage> {
         Block::Mermaid(s) => (Kind::Mermaid, s),
         _ => return None,
     };
-    let key = Key {
-        kind,
-        source: source.clone(),
-        dark: false,
-        scale: 200,
-    };
-    let graphic = guarded(|| render(&key, &Theme::light(), font)).ok()?;
+    let key = cache_key(kind, source, false, 200, &font.to_owned().into());
+    let graphic = guarded(|| render(&key, &Theme::light())).ok()?;
     print_pixels(graphic)
 }
 
