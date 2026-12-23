@@ -485,7 +485,7 @@ impl gpui::Global for CodeIconCache {}
 
 // Rasterize the 14x14 copy / check icon at native resolution into a tiny
 // cached RenderImage rather than calling `window.paint_path` (same reason as
-// `mode_icon_image`: avoids full-window 4x MSAA path textures on HiDPI).
+// `toolbar_icon_image`: avoids full-window 4x MSAA path textures on HiDPI).
 fn code_copy_icon(
     copied: bool,
     theme: Theme,

@@ -100,10 +100,10 @@ There is no autosave.
 
 ### Fonts and PDF (experimental)
 
-- Open **Settings** (gear), choose **Reading & interface** or **Source & code**,
+- Open **Settings** (gear), choose **Reading & interface font** or **Source & code font**,
   type to filter installed families, click a name and **Save**. **Automatic**
   restores the environment overrides and platform defaults.
-- Click **PDF** and choose a destination ending in `.pdf`. Widen the
+- Click the **Export to PDF** icon (document with a down arrow) and choose a destination ending in `.pdf`. Widen the
   window to at least 460 px to see the PDF button.
 
 #### Optional PDF exporter

@@ -310,6 +310,8 @@ classDiagram
 
 ### PDF export
 
+The **Export to PDF** button shares the mode switch’s cached toolbar icons. Hover over the document with a down arrow to see its label.
+
 The editor snapshots an existing buffer at click time, including unsaved
 edits. For a lazy preview it reads the file on the blocking pool after the
 save dialog and rejects a changed modification time. Cancellation does not

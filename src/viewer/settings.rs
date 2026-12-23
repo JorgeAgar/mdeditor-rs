@@ -773,13 +773,13 @@ impl Viewer {
                 .child(row().py_2().child("Zoom").child(zoom))
                 .child(font_row(
                     "ui-font",
-                    "Reading & interface",
+                    "Reading & interface font",
                     false,
                     &p.draft.ui_font,
                 ))
                 .child(font_row(
                     "mono-font",
-                    "Source & code",
+                    "Source & code font",
                     true,
                     &p.draft.mono_font,
                 ))
