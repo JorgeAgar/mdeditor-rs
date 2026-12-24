@@ -7127,6 +7127,28 @@ fn image_completion_replaces_suffix_and_preserves_title() {
 }
 
 #[test]
+fn image_completion_ignores_inline_code() {
+    for source in [true, false] {
+        let (v, cx, _dir) = image_source_doc("Example: `![test]()`");
+        if !source {
+            cx.dispatch_action(ToggleEdit);
+        }
+        with_tab(&v, cx, |t| {
+            t.editor
+                .as_mut()
+                .unwrap()
+                .buffer
+                .goto("Example: `![test](".len(), false)
+        });
+        cx.simulate_keystrokes("i");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("image-completions").is_none());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(image_buffer(&v, cx), "Example: `![test](i\n)`");
+    }
+}
+
+#[test]
 fn image_completion_ignores_source_code() {
     let (v, cx, _dir) = image_source_doc("```text\n\n```");
     cx.simulate_keystrokes("down");

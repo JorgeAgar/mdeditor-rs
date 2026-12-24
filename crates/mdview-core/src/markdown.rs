@@ -331,16 +331,19 @@ pub fn is_dash_rule(line: &str) -> bool {
     line.len() >= 3 && line.bytes().all(|c| c == b'-')
 }
 
-/// Check an incomplete image destination against the current source buffer.
-/// The prefix includes the opening parenthesis, so even an unclosed fence
-/// has an unambiguous last byte to test.
-pub fn ends_in_code_block(prefix: &str) -> bool {
-    let src = prefix.trim_start_matches('\u{feff}');
+/// Whether a byte belongs to an inline code span or a code block.
+pub fn is_code_at(text: &str, byte: usize) -> bool {
+    let src = text.trim_start_matches('\u{feff}');
     let src = &src[front_matter_len(src)..];
+    let Some(offset) = byte.checked_sub(text.len() - src.len()) else {
+        return false;
+    };
     Parser::new_ext(src, document_options())
         .into_offset_iter()
+        .take_while(|(_, range)| range.start <= offset)
         .any(|(event, range)| {
-            matches!(event, Event::Start(Tag::CodeBlock(_))) && range.end == src.len()
+            matches!(event, Event::Start(Tag::CodeBlock(_)) | Event::Code(_))
+                && range.contains(&offset)
         })
 }
 
@@ -1244,10 +1247,20 @@ mod tests {
 
     #[test]
     fn image_completion_code_context() {
-        assert!(ends_in_code_block("```md\n![a]("));
-        assert!(ends_in_code_block("> ~~~~\n> ~~~\n> ![a]("));
-        assert!(!ends_in_code_block("```md\ncode\n```\n![a]("));
-        assert!(!ends_in_code_block("paragraph\n![a]("));
+        assert!(is_code_at("`a`", 0));
+        assert!(!is_code_at("---\ntitle: Example\n---\n`a`", 5));
+        let in_code = |s: &str| is_code_at(s, s.rfind('(').unwrap());
+        assert!(in_code("Example: `![a](i)`"));
+        assert!(in_code(
+            "\u{feff}---\ntitle: Example\n---\n``multi\n`![a](i)``"
+        ));
+        assert!(!in_code("`code` ![`alt`](i) `more`"));
+        assert!(!in_code("\\`![a](i)`"));
+        assert!(!in_code("`unmatched ![a](i)"));
+        assert!(in_code("```md\n![a]("));
+        assert!(in_code("> ~~~~\n> ~~~\n> ![a]("));
+        assert!(!in_code("```md\ncode\n```\n![a]("));
+        assert!(!in_code("paragraph\n![a]("));
     }
 
     #[test]

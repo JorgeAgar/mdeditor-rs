@@ -20,7 +20,8 @@ folders and images relative to the document. Type to filter, use **↑/↓**
 to select and **Tab** or **Enter** to complete. Choosing a folder lists its
 contents. Completing an existing name replaces the whole path component.
 Spaces are inserted as `%20`. **Esc**, scrolling or switching tabs dismisses
-suggestions. Code blocks keep their normal Tab and Enter behavior.
+suggestions. Inline code and code blocks keep their normal Tab and Enter
+behavior.
 
 Use **Ctrl+B**, **Ctrl+I** and **Ctrl+K** for bold, italic and links.
 Typing an opening bracket or Markdown delimiter can insert its closing
