@@ -35,8 +35,8 @@ contributing guide. The tarball does not bundle system libraries or drivers.
 
 ## Publish
 
-Before tagging, update both workspace package versions, refresh Cargo.lock
-and the [dependency snapshot](../tests/guards/runtime-deps.txt), run
+Before tagging, update the `mdview` and `mdview-core` package versions, refresh
+`Cargo.lock` and the [dependency snapshot](../tests/guards/runtime-deps.txt), run
 `scripts/check.sh --profile ci` and merge the changes to main. A release is an
 explicit maintainer action. Ordinary pushes do not publish anything.
 
