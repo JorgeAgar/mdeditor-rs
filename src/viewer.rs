@@ -3,6 +3,7 @@
 mod buffer;
 mod code;
 mod commands;
+mod completion;
 mod editor;
 mod export;
 mod files;
@@ -686,6 +687,7 @@ pub struct Viewer {
     selecting: Option<u64>,
     /// Where the context menu is open, in window coordinates.
     menu: Option<Point<Pixels>>,
+    completion: Option<Box<completion::Completion>>,
     /// Code block whose copy button is showing the "copied" check mark (`Tab::id`, block `Key`).
     copied_code: Option<(u64, selection::Key)>,
     copied_code_task: Option<gpui::Task<()>>,
@@ -743,6 +745,7 @@ impl Viewer {
             zoom_pixels: 0.,
             selecting: None,
             menu: None,
+            completion: Default::default(),
             copied_code: None,
             copied_code_task: None,
         };
@@ -921,6 +924,7 @@ impl Viewer {
     /// Mouse wheel and touchpad: a wheel step glides there smoothly, a
     /// touchpad follows the fingers and flings on when they let go.
     fn wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        self.dismiss_completion(cx);
         if event.modifiers.control {
             let dy = match event.delta {
                 ScrollDelta::Lines(lines) => lines.y,
@@ -1693,6 +1697,8 @@ impl Render for Viewer {
         } else {
             self.render_scrollbar(viewport, &theme, cx)
         };
+        // live_row takes the previous layout, so read its caret first.
+        let image_menu = self.image_menu(theme, window, cx);
         let content = match self.tabs.active() {
             Some(_) if editing => self.source_view(theme, cx).into_any_element(),
             Some(tab) => {
@@ -1853,6 +1859,9 @@ impl Render for Viewer {
             } else {
                 "Viewer"
             })
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.dismiss_completion(cx);
+            }))
             .on_key_down(cx.listener(Self::source_key))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(10, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-10, cx)))
@@ -2027,6 +2036,7 @@ impl Render for Viewer {
                     .filter(|t| t.confirm_close.is_some() && self.panel.is_none()),
                 |d, tab| d.child(self.confirm_close_dialog(tab, theme, cx)),
             )
+            .children(image_menu)
             .when_some(self.panel.as_ref(), |d, p| {
                 d.child(self.settings_panel(p, theme, cx))
             })

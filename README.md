@@ -15,6 +15,13 @@ macOS) to switch views. The `</>` icon opens Source and the magnifying
 glass opens Preview. Tabs scroll independently of the icon. Both views
 share the same undo history. Use **Ctrl+S** (**Cmd+S** on macOS) to save.
 
+In a saved Markdown file, type `![alt](` in Preview or Source to suggest
+folders and images relative to the document. Type to filter, use **↑/↓**
+to select and **Tab** or **Enter** to complete. Choosing a folder lists its
+contents. Completing an existing name replaces the whole path component.
+Spaces are inserted as `%20`. **Esc**, scrolling or switching tabs dismisses
+suggestions. Code blocks keep their normal Tab and Enter behavior.
+
 Use **Ctrl+B**, **Ctrl+I** and **Ctrl+K** for bold, italic and links.
 Typing an opening bracket or Markdown delimiter can insert its closing
 partner. Backspace between an empty pair removes both characters.
