@@ -9,7 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), files.rs (tab actions and toolbar), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), completion.rs (image paths), files.rs (tab actions and toolbar), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -85,6 +85,9 @@ flowchart TD
     live --> buffer
     live -->|Other rows| rows
     viewer --> editor["Source: visible source lines"]
+    editor --> completion["completion.rs: image path suggestions"]
+    live --> completion
+    completion -->|Accept relative path| buffer
     markdown -->|Block and child byte offsets| position["position.rs: map the top visible passage"]
     rows --> position
     position <-->|Source line| editor
@@ -663,3 +666,14 @@ the editor's top line and applies the fractional offset after GPUI measures
 the row. Within a multiline block this is an estimate. The beginning and end
 stay pinned. Each tab remembers the corresponding positions so toggling
 without moving preserves the exact scroll offset and source selection.
+
+
+## Image path completion
+
+After typing or deleting inside `![alt](…)`, the editor checks the current
+line up to the caret. For saved tabs, a background task lists only the
+requested directory relative to the Markdown file. A new request drops
+the previous task. The menu uses the same caret bounds as IME input in
+Preview and Source. Arrow keys move the selection, Escape dismisses it,
+and Tab or Enter replaces the typed filename prefix in one undoable edit.
+Selecting a directory appends a slash and starts another lookup.

@@ -65,6 +65,20 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn caret_bounds(&self, at: usize) -> Option<Bounds<Pixels>> {
+        if let Some(live) = &self.live {
+            return live.caret_bounds(at);
+        }
+        let (start, origin, line) = self
+            .visible
+            .iter()
+            .find(|(i, _, l)| (*i..=*i + l.text.len()).contains(&at))?;
+        Some(Bounds::new(
+            point(origin.x + line.x_for_index(at - start), origin.y),
+            size(px(1.), px(self.line_height())),
+        ))
+    }
+
     pub fn new(text: String) -> Self {
         Self {
             buffer: Buffer::new(text),
@@ -440,6 +454,11 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if self.completion_key(&e.keystroke, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.vim_key(&e.keystroke, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
@@ -605,6 +624,9 @@ impl Viewer {
             ed.vim.reset_insert(&ed.buffer);
         }
         self.reveal_caret();
+        if matches!(key, "backspace" | "delete") {
+            self.complete_image(cx);
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -781,7 +803,9 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.insert_text(r, text, cx);
+        if self.insert_text(r, text, cx).is_some() {
+            self.complete_image(cx);
+        }
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -836,17 +860,7 @@ impl EntityInputHandler for Viewer {
     ) -> Option<Bounds<Pixels>> {
         let ed = self.editor()?;
         let at = Buffer::bytes(&ed.buffer.text, r.start);
-        if let Some(live) = &ed.live {
-            return live.caret_bounds(at);
-        }
-        let (start, origin, line) = ed
-            .visible
-            .iter()
-            .find(|(i, _, l)| (*i..=*i + l.text.len()).contains(&at))?;
-        Some(Bounds::new(
-            point(origin.x + line.x_for_index(at - start), origin.y),
-            size(px(1.), px(ed.line_height())),
-        ))
+        ed.caret_bounds(at)
     }
     fn character_index_for_point(
         &mut self,

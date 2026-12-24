@@ -7034,3 +7034,39 @@ fn changing_ui_font_rerenders_mermaid_but_reuses_math_cache() {
     }
     assert_eq!(stats(cx), ((1, 0, 0), (2, 0, 0)));
 }
+
+#[test]
+fn image_completion_in_preview_and_source() {
+    let dir = TempDir::new("image-path");
+    std::fs::create_dir(dir.join("art")).unwrap();
+    for name in ["art/a.png", "art/b.jpg", "z.png"] {
+        std::fs::write(dir.join(name), []).unwrap();
+    }
+    for source in [false, true] {
+        let doc = dir.join("doc.md");
+        std::fs::write(&doc, "").unwrap();
+        let (v, cx) = open(vec![load(doc)]);
+        if source {
+            cx.dispatch_action(ToggleEdit);
+        }
+        let text = |cx: &mut VisualTestContext| {
+            with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
+        };
+        cx.simulate_input("![test]");
+        cx.simulate_keystrokes("(");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(text(cx), "![test](art/)");
+        assert!(cx.debug_bounds("image-completions").is_some());
+        cx.simulate_keystrokes("up down down enter");
+        assert_eq!(text(cx), "![test](art/b.jpg)");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(text(cx), "![test](art/)");
+        cx.simulate_input("a");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("b");
+        assert_eq!(text(cx), "![test](art/ab)");
+    }
+}
