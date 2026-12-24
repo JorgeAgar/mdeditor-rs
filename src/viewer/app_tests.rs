@@ -7097,6 +7097,7 @@ fn image_completion_scroll_dismisses_before_enter() {
     start_image(cx);
     assert!(cx.debug_bounds("image-completions").is_some());
     touchpad(cx, -100_000., TouchPhase::Moved);
+    assert!(cx.update(|_, cx| v.read(cx).completion.is_none()));
     redraw(&v, cx);
     assert!(with_tab(&v, cx, |t| t
         .editor
@@ -7161,4 +7162,18 @@ fn image_completion_reuses_one_listing_until_dismissed() {
     cx.simulate_keystrokes("a");
     cx.simulate_keystrokes("tab");
     assert_eq!(image_buffer(&v, cx), "![test](ia.png)");
+}
+
+#[test]
+fn image_completion_pending_scan_uses_latest_prefix() {
+    let (v, cx, dir) = image_source_doc("");
+    std::fs::write(dir.join("another.png"), []).unwrap();
+    cx.simulate_input("![test]");
+    cx.simulate_keystrokes("( i m");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(image_buffer(&v, cx), "![test](img.png)");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(image_buffer(&v, cx), "![test](im)");
+    cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(image_buffer(&v, cx), "![test](img.png)");
 }
