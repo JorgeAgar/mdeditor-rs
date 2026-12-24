@@ -331,6 +331,28 @@ pub fn is_dash_rule(line: &str) -> bool {
     line.len() >= 3 && line.bytes().all(|c| c == b'-')
 }
 
+/// Check an incomplete image destination against the current source buffer.
+/// The prefix includes the opening parenthesis, so even an unclosed fence
+/// has an unambiguous last byte to test.
+pub fn ends_in_code_block(prefix: &str) -> bool {
+    let src = prefix.trim_start_matches('\u{feff}');
+    let src = &src[front_matter_len(src)..];
+    Parser::new_ext(src, document_options())
+        .into_offset_iter()
+        .any(|(event, range)| {
+            matches!(event, Event::Start(Tag::CodeBlock(_))) && range.end == src.len()
+        })
+}
+
+fn document_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM
+        | Options::ENABLE_MATH
+}
+
 fn parse_document(src: &str, preserve_lines: bool) -> Document {
     let original_len = src.len();
     // Editors on Windows like to start UTF-8 files with a byte order mark;
@@ -341,12 +363,7 @@ fn parse_document(src: &str, preserve_lines: bool) -> Document {
     // document (really a rule and a setext heading), so cut it off here and
     // parse the rest without them.
     let src = &src[front_matter_len(src)..];
-    let opts = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_GFM
-        | Options::ENABLE_MATH;
+    let opts = document_options();
     let prefix = original_len - src.len();
     let mut events = Vec::new();
     let mut rule = None;
@@ -1223,6 +1240,14 @@ mod tests {
         // `*` runs mix strong and emphasis: odd counts leave one emphasis.
         let src = format!("a {}x{} b", "*".repeat(2 * n + 1), "*".repeat(2 * n + 1));
         assert_eq!(style_of(src), expect(BOLD | ITALIC));
+    }
+
+    #[test]
+    fn image_completion_code_context() {
+        assert!(ends_in_code_block("```md\n![a]("));
+        assert!(ends_in_code_block("> ~~~~\n> ~~~\n> ![a]("));
+        assert!(!ends_in_code_block("```md\ncode\n```\n![a]("));
+        assert!(!ends_in_code_block("paragraph\n![a]("));
     }
 
     #[test]

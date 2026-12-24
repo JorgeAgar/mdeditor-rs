@@ -87,6 +87,7 @@ flowchart TD
     viewer --> editor["Source: visible source lines"]
     editor --> completion["completion.rs: image path suggestions"]
     live --> completion
+    completion -->|Check Source code blocks| markdown
     completion -->|Accept relative path| buffer
     markdown -->|Block and child byte offsets| position["position.rs: map the top visible passage"]
     rows --> position
@@ -667,13 +668,17 @@ the row. Within a multiline block this is an estimate. The beginning and end
 stay pinned. Each tab remembers the corresponding positions so toggling
 without moving preserves the exact scroll offset and source selection.
 
-
 ## Image path completion
 
-After typing or deleting inside `![alt](…)`, the editor checks the current
-line up to the caret. For saved tabs, a background task lists only the
-requested directory relative to the Markdown file. A new request drops
-the previous task. The menu uses the same caret bounds as IME input in
-Preview and Source. Arrow keys move the selection, Escape dismisses it,
-and Tab or Enter replaces the typed filename prefix in one undoable edit.
-Selecting a directory appends a slash and starts another lookup.
+Typing or deleting inside `![alt](…)` in a saved document starts a completion
+session. Preview checks the active code row. In Source, a background task
+checks the current buffer through the opening parenthesis with the Markdown
+parser, so unsaved fence edits count. The task reads and sorts the requested
+directory once. Typing and backspacing filter the same listing in memory,
+including when the prefix changes before the scan returns.
+
+The popup and keyboard use the same caret bounds as IME input. Arrow keys
+move the selection. Tab or Enter replaces the path component on both sides
+of the caret in one undoable edit. Selecting a folder starts a new lookup.
+Escape, scrolling, switching views or changing tabs drops the session and
+cancels delivery of any pending results.

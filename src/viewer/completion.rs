@@ -2,27 +2,44 @@
 use super::*;
 use buffer::Buffer;
 
-#[derive(Default)]
+/// One directory snapshot, including a scan still in flight. Dropping the
+/// session cancels delivery, even if the filesystem operation has started.
 pub(super) struct Completion {
-    scan: Option<gpui::Task<()>>,
-    menu: Option<Menu>,
+    _scan: gpui::Task<()>,
+    tab: u64,
+    start: usize,
+    dir: PathBuf,
+    head: usize,
+    prefix: String,
+    entries: Vec<Entry>,
+    matches: Vec<usize>,
+    selected: usize,
+    needs_layout: bool,
+}
+
+struct Entry {
+    name: String,
+    lower: String,
 }
 
 impl Completion {
-    pub(super) fn dismiss(&mut self, cx: &mut Context<Viewer>) {
-        self.scan = None;
-        if self.menu.take().is_some() {
-            cx.notify();
-        }
+    fn filter(&mut self) {
+        self.selected = 0;
+        self.needs_layout = true;
+        self.matches.clear();
+        self.matches.extend(
+            self.entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| e.matches(&self.prefix).then_some(i)),
+        );
     }
 }
 
-struct Menu {
-    needs_layout: bool,
-    tab: u64,
-    head: usize,
-    items: Vec<String>,
-    selected: usize,
+impl Entry {
+    fn matches(&self, prefix: &str) -> bool {
+        self.lower.starts_with(prefix) && (!self.name.starts_with('.') || prefix.starts_with('.'))
+    }
 }
 
 fn destination(b: &Buffer) -> Option<&str> {
@@ -42,27 +59,28 @@ fn destination(b: &Buffer) -> Option<&str> {
     Some(path)
 }
 
-fn suggestions(base: &Path, path: &str) -> Vec<String> {
-    let (dir, prefix) = path.rsplit_once('/').unwrap_or(("", path));
-    let prefix = links::percent_decode(prefix).to_lowercase();
-    let dir = links::percent_decode(dir);
-    if Path::new(&dir).is_absolute() {
-        return vec![];
-    }
+fn split_path(path: &str) -> (PathBuf, String) {
+    let (dir, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+    (
+        PathBuf::from(links::percent_decode(dir)),
+        links::percent_decode(leaf).to_lowercase(),
+    )
+}
+
+fn listing(dir: &Path) -> Vec<Entry> {
     let mut items = Vec::new();
-    for entry in std::fs::read_dir(base.join(dir))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(mut name) = entry.file_name().into_string() else {
             continue;
         };
         let lower = name.to_lowercase();
-        if !lower.starts_with(&prefix) || name.starts_with('.') && !prefix.starts_with('.') {
-            continue;
-        }
-        let Ok(meta) = entry.path().metadata() else {
+        let Ok(meta) = entry.file_type().and_then(|kind| {
+            if kind.is_symlink() {
+                entry.path().metadata().map(|m| m.file_type())
+            } else {
+                Ok(kind)
+            }
+        }) else {
             continue;
         };
         if meta.is_dir() {
@@ -78,9 +96,14 @@ fn suggestions(base: &Path, path: &str) -> Vec<String> {
         {
             continue;
         }
-        items.push(name);
+        items.push(Entry { name, lower });
     }
-    items.sort_by_cached_key(|name| (!name.ends_with('/'), name.to_lowercase()));
+    items.sort_by(|a, b| {
+        b.name
+            .ends_with('/')
+            .cmp(&a.name.ends_with('/'))
+            .then_with(|| a.lower.cmp(&b.lower))
+    });
     items
 }
 
@@ -96,12 +119,28 @@ fn accept(b: &mut Buffer, name: &str) {
             encoded.push(ch);
         }
     }
-    b.edit(b.head - leaf.len()..b.head, &encoded);
+    // Replace the rest of the component too, preserving a title, closing
+    // delimiter and any following path components.
+    let tail = &b.text[b.head..];
+    let len = tail
+        .find(|c: char| c.is_whitespace() || matches!(c, '/' | ')' | '(' | '"' | '\'' | '|'))
+        .unwrap_or(tail.len());
+    let mut end = b.head + len;
+    if name.ends_with('/') && b.text[end..].starts_with('/') {
+        end += 1;
+    }
+    b.edit(b.head - leaf.len()..end, &encoded);
 }
 
 impl Viewer {
+    pub(super) fn dismiss_completion(&mut self, cx: &mut Context<Self>) {
+        if self.completion.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub(super) fn complete_image(&mut self, cx: &mut Context<Self>) {
-        self.completion = Default::default();
+        let old = self.completion.take();
         let Some(tab) = self
             .tabs
             .active()
@@ -115,39 +154,67 @@ impl Viewer {
         if ed.live.as_ref().is_some_and(|l| l.code.is_some()) {
             return;
         }
-        let Some(path) = destination(&ed.buffer).map(str::to_owned) else {
+        let Some(path) = destination(&ed.buffer) else {
             return;
         };
-        let base = tab.base_dir.clone();
         let head = ed.buffer.head;
+        let start = head - path.len();
+        let (dir, prefix) = split_path(path);
+        if dir.is_absolute() {
+            return;
+        }
+        let dir = tab.base_dir.join(dir);
+        if let Some(mut menu) = old.filter(|m| m.tab == tab.id && m.start == start && m.dir == dir)
+        {
+            menu.head = head;
+            menu.prefix = prefix;
+            menu.filter();
+            self.completion = Some(menu);
+            return;
+        }
+        // Source can contain new or deleted fences since the last Preview.
+        let source = ed.source.then(|| ed.buffer.text[..start].to_owned());
+        let folder = dir.clone();
         let tab = tab.id;
-        // Replacing this task cancels delivery of earlier scans.
-        self.completion.scan = Some(cx.spawn(async move |this, cx| {
-            let items = cx
+        let scan = cx.spawn(async move |this, cx| {
+            let entries = cx
                 .background_executor()
-                .spawn(async move { suggestions(&base, &path) })
-                .await;
-            if !items.is_empty() {
-                this.update(cx, |this, cx| {
-                    this.completion.menu = Some(Menu {
-                        tab,
-                        head,
-                        items,
-                        selected: 0,
-                        needs_layout: true,
-                    });
-                    cx.notify();
+                .spawn(async move {
+                    if source.as_deref().is_some_and(markdown::ends_in_code_block) {
+                        return Vec::new();
+                    }
+                    listing(&folder)
                 })
-                .ok();
-            }
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(menu) = this.completion.as_mut() {
+                    menu.entries = entries;
+                    menu.filter();
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.completion = Some(Box::new(Completion {
+            _scan: scan,
+            tab,
+            start,
+            dir,
+            head,
+            prefix,
+            entries: vec![],
+            matches: vec![],
+            selected: 0,
+            needs_layout: false,
         }));
     }
 
-    fn active_menu(&self) -> Option<(&Menu, &Editor)> {
-        let menu = self.completion.menu.as_ref()?;
+    fn active_menu(&self) -> Option<(&Completion, &Editor)> {
+        let menu = self.completion.as_deref()?;
         let tab = self.tabs.active()?;
         let ed = tab.editor.as_deref()?;
         (tab.id == menu.tab
+            && !menu.matches.is_empty()
             && ed.buffer.head == menu.head
             && (ed.source || ed.live.is_some())
             && destination(&ed.buffer).is_some())
@@ -155,27 +222,43 @@ impl Viewer {
     }
 
     pub(super) fn completion_key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        if self.active_menu().is_none() || key.modifiers != Default::default() {
-            self.completion = Default::default();
+        if self.completion.is_none() {
             return false;
         }
-        let menu = self.completion.menu.as_mut().unwrap();
-        let count = menu.items.len();
+        // Input and deletion refresh the prefix after the buffer changes.
+        if !key.modifiers.control
+            && !key.modifiers.platform
+            && (key.key.chars().count() <= 1
+                || matches!(key.key.as_str(), "space" | "backspace" | "delete"))
+        {
+            return false;
+        }
+        if key.modifiers != Default::default()
+            || self
+                .active_menu()
+                .and_then(|(menu, ed)| ed.caret_bounds(menu.head))
+                .is_none()
+        {
+            self.dismiss_completion(cx);
+            return false;
+        }
+        let menu = self.completion.as_mut().unwrap();
+        let count = menu.matches.len();
         match key.key.as_str() {
             "down" => menu.selected = (menu.selected + 1) % count,
             "up" => menu.selected = menu.selected.checked_sub(1).unwrap_or(count - 1),
             "tab" | "enter" => {
-                let name = menu.items[menu.selected].clone();
-                self.completion = Default::default();
+                let name = menu.entries[menu.matches[menu.selected]].name.clone();
+                self.completion = None;
                 accept(&mut self.editor().unwrap().buffer, &name);
                 self.reveal_caret();
                 if name.ends_with('/') {
                     self.complete_image(cx);
                 }
             }
-            "escape" => self.completion = Default::default(),
+            "escape" => self.completion = None,
             _ => {
-                self.completion = Default::default();
+                self.completion = None;
                 cx.notify();
                 return false;
             }
@@ -190,6 +273,11 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
+        let session = self.completion.as_ref()?;
+        if self.tabs.active().is_none_or(|tab| tab.id != session.tab) {
+            self.completion = None;
+            return None;
+        }
         if self.panel.is_some()
             || self.menu.is_some()
             || self.tabs.active()?.confirm_close.is_some()
@@ -197,13 +285,19 @@ impl Viewer {
             return None;
         }
         // The scan may finish before GPUI has painted the new text.
-        if std::mem::take(&mut self.completion.menu.as_mut()?.needs_layout) {
+        if std::mem::take(&mut self.completion.as_mut()?.needs_layout) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         let (menu, ed) = self.active_menu()?;
         let caret = ed.caret_bounds(menu.head)?;
         let first = menu.selected.saturating_sub(5);
-        let rows = menu.items.iter().enumerate().skip(first).take(6);
+        let rows = menu
+            .matches
+            .iter()
+            .map(|&i| &menu.entries[i].name)
+            .enumerate()
+            .skip(first)
+            .take(6);
         let above = caret.bottom() + px(160.) > window.viewport_size().height;
         Some(deferred(
             anchored()
@@ -283,6 +377,15 @@ mod tests {
     }
 
     #[test]
+    fn image_completion_replaces_a_directory_component() {
+        let mut b = Buffer::new("![x](../ołd/photo.jpg)".into());
+        b.goto("![x](../o".len(), false);
+        accept(&mut b, "other/");
+        assert_eq!(b.text, "![x](../other/photo.jpg)");
+        assert_eq!(b.head, "![x](../other/".len());
+    }
+
+    #[test]
     fn image_completion_local_entries() {
         let dir = TempDir::new("images");
         std::fs::create_dir(dir.join("My art")).unwrap();
@@ -295,6 +398,14 @@ mod tests {
         ] {
             std::fs::write(dir.join(name), []).unwrap();
         }
+        let suggestions = |base: &Path, path: &str| {
+            let (folder, prefix) = split_path(path);
+            listing(&base.join(folder))
+                .into_iter()
+                .filter(|e| e.matches(&prefix))
+                .map(|e| e.name)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(suggestions(&dir, ""), ["My art/", "a.svg", "my.jpeg"]);
         assert_eq!(suggestions(&dir, "my"), ["My art/", "my.jpeg"]);
         assert_eq!(suggestions(&dir, "."), [".hidden.gif"]);

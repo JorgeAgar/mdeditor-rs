@@ -66,6 +66,7 @@ impl Viewer {
     }
 
     pub(super) fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_completion(cx);
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
