@@ -172,15 +172,16 @@ impl Viewer {
             self.completion = Some(menu);
             return;
         }
-        // Source can contain new or deleted fences since the last Preview.
-        let source = ed.source.then(|| ed.buffer.text[..start].to_owned());
+        // Include closing backticks after the caret when checking the
+        // opening parenthesis in either view.
+        let source = ed.buffer.text.clone();
         let folder = dir.clone();
         let tab = tab.id;
         let scan = cx.spawn(async move |this, cx| {
             let entries = cx
                 .background_executor()
                 .spawn(async move {
-                    if source.as_deref().is_some_and(markdown::ends_in_code_block) {
+                    if markdown::is_code_at(&source, start - 1) {
                         return Vec::new();
                     }
                     listing(&folder)

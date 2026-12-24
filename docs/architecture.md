@@ -87,7 +87,7 @@ flowchart TD
     viewer --> editor["Source: visible source lines"]
     editor --> completion["completion.rs: image path suggestions"]
     live --> completion
-    completion -->|Check Source code blocks| markdown
+    completion -->|Check code blocks and inline code in both views| markdown
     completion -->|Accept relative path| buffer
     markdown -->|Block and child byte offsets| position["position.rs: map the top visible passage"]
     rows --> position
@@ -671,10 +671,12 @@ without moving preserves the exact scroll offset and source selection.
 ## Image path completion
 
 Typing or deleting inside `![alt](…)` in a saved document starts a completion
-session. Preview checks the active code row. In Source, a background task
-checks the current buffer through the opening parenthesis with the Markdown
-parser, so unsaved fence edits count. The task reads and sorts the requested
-directory once. Typing and backspacing filter the same listing in memory,
+session. Preview skips active code rows. In both views a background task
+checks the opening parenthesis against the current Markdown buffer, including
+closing backticks after the caret. Inside inline code or a code block it skips
+the directory scan so Tab and Enter retain their usual behavior. Otherwise
+the task reads and sorts the requested directory once. Typing and backspacing
+filter the same listing in memory,
 including when the prefix changes before the scan returns.
 
 The popup and keyboard use the same caret bounds as IME input. Arrow keys
