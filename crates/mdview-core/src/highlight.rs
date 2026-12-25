@@ -647,10 +647,11 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
     let mut line_start = true;
     let mut prev_word = "";
     let mut depth = 0i32; // brace depth, for CSS properties
+    let mut css_block_depth = 0i32; // CSS brace depth outside parens/brackets, for `!important`
     let mut paren_depth = 0i32; // paren depth, so CSS `url(...!important;...)` stays plain
     let mut bracket_depth = 0i32; // bracket depth, for CSS `[...]`
-    let mut in_decl_depth: Option<i32> = None; // CSS brace depth of active declaration
-    let mut custom_prop_depth: Option<i32> = None; // CSS brace depth of active `--*` property
+    let mut in_decl_depth: Option<i32> = None; // CSS block depth of active declaration
+    let mut custom_prop_depth: Option<i32> = None; // CSS block depth of active `--*` property
     let mut after_bang = false; // `!` followed only by whitespace/comments, for CSS `!important`
     let mut css_escaped = false; // previous char was an unescaped `\` in CSS
     while i < b.len() {
@@ -826,8 +827,8 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                 } else if after_bang
                     && paren_depth == 0
                     && bracket_depth == 0
-                    && in_decl_depth == Some(depth)
-                    && custom_prop_depth.is_none_or(|d| d == depth)
+                    && in_decl_depth == Some(css_block_depth)
+                    && custom_prop_depth.is_none_or(|d| d == css_block_depth)
                     && css_ends_declaration(b, j)
                     && has_word(l.keywords, word, true)
                 {
@@ -869,9 +870,9 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                     && bracket_depth == 0
                     && custom_prop_depth.is_none()
                 {
-                    in_decl_depth = Some(depth);
+                    in_decl_depth = Some(css_block_depth);
                     if word.starts_with("--") {
-                        custom_prop_depth = Some(depth);
+                        custom_prop_depth = Some(css_block_depth);
                     }
                 }
             }
@@ -882,30 +883,35 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             continue;
         }
 
+        match c {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
         let escaped = css_escaped;
         css_escaped = l.css && c == b'\\' && !escaped;
-        if !escaped {
+        if l.css && !escaped {
             match c {
-                b'{' if !l.css || (paren_depth == 0 && bracket_depth == 0) => {
-                    depth += 1;
+                b'{' if paren_depth == 0 && bracket_depth == 0 => {
+                    css_block_depth += 1;
                     in_decl_depth = None;
                 }
-                b'}' if !l.css || (paren_depth == 0 && bracket_depth == 0) => {
-                    depth -= 1;
-                    if custom_prop_depth.is_some_and(|d| depth < d) {
+                b'}' if paren_depth == 0 && bracket_depth == 0 => {
+                    css_block_depth = (css_block_depth - 1).max(0);
+                    if custom_prop_depth.is_some_and(|d| css_block_depth < d) {
                         custom_prop_depth = None;
                     }
-                    in_decl_depth = custom_prop_depth.filter(|&d| d == depth);
+                    in_decl_depth = custom_prop_depth.filter(|&d| d == css_block_depth);
                 }
                 b'(' => paren_depth += 1,
                 b')' => paren_depth = (paren_depth - 1).max(0),
-                b'[' if !l.css || paren_depth == 0 => bracket_depth += 1,
-                b']' if !l.css || paren_depth == 0 => bracket_depth = (bracket_depth - 1).max(0),
-                b';' if l.css && paren_depth == 0 && bracket_depth == 0 => {
-                    if in_decl_depth == Some(depth) {
+                b'[' if paren_depth == 0 => bracket_depth += 1,
+                b']' if paren_depth == 0 => bracket_depth = (bracket_depth - 1).max(0),
+                b';' if paren_depth == 0 && bracket_depth == 0 => {
+                    if in_decl_depth == Some(css_block_depth) {
                         in_decl_depth = None;
                     }
-                    if custom_prop_depth == Some(depth) {
+                    if custom_prop_depth == Some(css_block_depth) {
                         custom_prop_depth = None;
                     }
                 }
