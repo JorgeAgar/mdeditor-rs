@@ -18,7 +18,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 cd "$MDVIEW_ROOT"
 
 SNAPSHOT=tests/guards/binary-size.txt
-BIN=target/release/mdeditor
+TARGET_DIR=${CARGO_TARGET_DIR:-target}
+BIN=$TARGET_DIR/release/mdeditor
 TOLERANCE_PCT=3
 
 build=0 bless=0

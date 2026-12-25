@@ -85,7 +85,7 @@ if [[ -n $ref ]]; then
     build_ref "$ref"
     info "building ./target/release/mdeditor if it's out of date..." >&2
     (cd "$MDVIEW_ROOT" && cargo build --release --quiet) >&2 || die "release build failed"
-    NEW_BIN=$MDVIEW_ROOT/target/release/mdeditor
+    NEW_BIN=${CARGO_TARGET_DIR:-$MDVIEW_ROOT/target}/release/mdeditor
     NEW_LABEL="working tree ($(git -C "$MDVIEW_ROOT" rev-parse --short=9 HEAD)$(git -C "$MDVIEW_ROOT" diff --quiet HEAD -- src crates Cargo.toml Cargo.lock || echo '+dirty'))"
 else
     ((${#bins[@]} == 2)) || usage 1
