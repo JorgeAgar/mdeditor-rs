@@ -108,7 +108,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         fs::read(input)?
     };
-    let doc = mdview_core::markdown::parse_editor(&String::from_utf8_lossy(&bytes));
+    let doc = mdview_core::markdown::parse_editor_plain(&String::from_utf8_lossy(&bytes));
     let page = layout::document(
         &doc,
         &Options {

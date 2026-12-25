@@ -315,13 +315,20 @@ fn edit_ranges_preserve_nested_and_multibyte_text() {
 }
 
 pub fn parse(src: &str) -> Document {
-    parse_document(src, false)
+    parse_document(src, false, true)
 }
 
 /// In an editable document, a single Return stays visible when the caret
 /// leaves the line. CommonMark consumers keep the normal soft-break policy.
 pub fn parse_editor(src: &str) -> Document {
-    parse_document(src, true)
+    parse_document(src, true, true)
+}
+
+/// Same block structure and soft-break policy as [`parse_editor`], but skips
+/// syntax highlighting for consumers (such as the PDF exporter) that run their
+/// own highlighter.
+pub fn parse_editor_plain(src: &str) -> Document {
+    parse_document(src, true, false)
 }
 
 /// In Preview, a line of three or more dashes is a divider even when
@@ -356,7 +363,7 @@ fn document_options() -> Options {
         | Options::ENABLE_MATH
 }
 
-fn parse_document(src: &str, preserve_lines: bool) -> Document {
+fn parse_document(src: &str, preserve_lines: bool, syntax_highlight: bool) -> Document {
     let original_len = src.len();
     // Editors on Windows like to start UTF-8 files with a byte order mark;
     // left in, it would turn a first `# Heading` into a paragraph.
@@ -407,6 +414,7 @@ fn parse_document(src: &str, preserve_lines: bool) -> Document {
         ev: events,
         i: 0,
         slugs: HashMap::new(),
+        syntax_highlight,
     };
     p.blocks(&mut blocks, Capture::Root);
     Document {
@@ -431,6 +439,7 @@ struct P<'a> {
     /// Every heading slug handed out so far (nested headings included),
     /// with how many times its base slug was repeated.
     slugs: HashMap<String, usize>,
+    syntax_highlight: bool,
 }
 
 fn is_inline(ev: &Event) -> bool {
@@ -580,7 +589,11 @@ impl<'a> P<'a> {
                     out.push(Block::Mermaid(code.into()));
                     return;
                 }
-                let highlights = highlight(&lang, &code);
+                let highlights = if self.syntax_highlight {
+                    highlight(&lang, &code)
+                } else {
+                    Vec::new()
+                };
                 out.push(Block::Code {
                     lang,
                     code,
@@ -1596,6 +1609,7 @@ mod tests {
             children: HashMap::new(),
             i: 0,
             slugs: HashMap::new(),
+            syntax_highlight: true,
         };
         let (rt, _, _) = p.inlines(false, &mut Open::default());
         assert_eq!(
@@ -1619,6 +1633,26 @@ mod tests {
         };
         // `<Br/ >` isn't an HTML tag for CommonMark, so it stays text.
         assert_eq!(p.text, "a\nb\nc\nd\ne<Br/ >f\ng\nhijk");
+    }
+
+    #[test]
+    fn parse_editor_plain_skips_code_highlighting() {
+        let src = "line 1\nline 2\n\n```rust\nfn main() { let x = 1; }\n```\n";
+        let full = parse_editor(src);
+        let plain = parse_editor_plain(src);
+        assert_eq!(plain.blocks.len(), full.blocks.len());
+        assert_eq!(plain.blocks[0], full.blocks[0]);
+        let Block::Code {
+            lang,
+            code,
+            highlights,
+        } = &plain.blocks[1]
+        else {
+            panic!("expected code block");
+        };
+        assert_eq!(lang, "rust");
+        assert_eq!(code, "fn main() { let x = 1; }");
+        assert!(highlights.is_empty());
     }
 
     #[test]
