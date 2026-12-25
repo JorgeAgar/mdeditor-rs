@@ -20,13 +20,13 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
-      TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (version from rust-toolchain.toml)
         run: rustup toolchain install
       - name: Check release tag against package version
         run: |
+          test "$(uname -m)" = "x86_64"
           cargo metadata --locked --no-deps --format-version 1 | python3 -c '
           import json, os, re, sys
           tag = os.environ["GITHUB_REF_NAME"]
@@ -43,16 +43,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-linux-x86_64
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ startsWith(github.ref, 'refs/tags/v') }}
       - name: Full headless test suite, formatting, guards and clippy
         run: scripts/check.sh --profile ci
       - name: Build optimized binary
-        run: cargo build --locked --release --target "$TARGET"
+        run: cargo build --locked --release
       - name: Package and verify tarball
         run: |
           archive="mdeditor-${GITHUB_REF_NAME}-linux-x86_64"
           mkdir -p "$RUNNER_TEMP/dist/$archive"
-          cp "target/$TARGET/release/mdeditor" README.md "$RUNNER_TEMP/dist/$archive/"
+          cp "target/release/mdeditor" README.md "$RUNNER_TEMP/dist/$archive/"
           cp docs/releases.md "$RUNNER_TEMP/dist/$archive/RELEASES.md"
           cp assets/icon.svg "$RUNNER_TEMP/dist/$archive/"
           tar -C "$RUNNER_TEMP/dist" -czf "$RUNNER_TEMP/dist/$archive.tar.gz" "$archive"
