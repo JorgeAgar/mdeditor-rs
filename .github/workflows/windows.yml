@@ -18,6 +18,11 @@ jobs:
           key: windows-x86_64
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install NASM for AVIF decoding
+        run: |
+          choco install nasm -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
       - name: Full headless workspace tests
         run: cargo test --locked --workspace --profile ci
       - name: Clippy

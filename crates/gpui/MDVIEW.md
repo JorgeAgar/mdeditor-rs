@@ -168,3 +168,15 @@ Breakdown with all three changes on ANV:
 | Surface + pipelines                        | ~9–13 ms  |
 | First layout (text shaping + glyphs)       | ~20–25 ms |
 | First GPU frame acquire + present          | ~25 ms    |
+
+## X11 appearance changes and AVIF
+
+In `platform/linux/x11/client.rs`, copy the window handles before delivering
+an appearance event. A synchronous redraw may update the cursor and borrow
+the client again.
+
+In `elements/img.rs`, decode AVIF stills in the existing asynchronous image
+loader, including HEIF containers listing AVIF as a compatible brand.
+`Cargo.toml` adds avif-decode without its CLI feature because the
+existing image features only support encoding AVIF. The rav1d backend
+requires NASM at build time on x86 and x86-64.
