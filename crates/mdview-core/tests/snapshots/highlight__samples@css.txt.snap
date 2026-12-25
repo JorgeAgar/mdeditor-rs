@@ -10,7 +10,7 @@ input_file: crates/mdview-core/tests/code/css.txt
 |}
 |
 |.⟦tag|card⟧ > ⟦tag|h1⟧, #⟦tag|main⟧ ⟦tag|a⟧:⟦tag|hover⟧::⟦tag|after⟧ {
-|  ⟦prop|color⟧: ⟦fn|var⟧(--fg) !⟦kw|important⟧;
+|  ⟦prop|color⟧: ⟦fn|var⟧(--fg) !important;
 |  ⟦prop|margin⟧: ⟦num|0⟧ auto -⟦num|1.5rem⟧;
 |  ⟦prop|background⟧: ⟦fn|linear-gradient⟧(⟦num|90deg⟧, ⟦num|#fff⟧ ⟦num|0⟧%, ⟦fn|rgba⟧(⟦num|0⟧, ⟦num|0⟧, ⟦num|0⟧, ⟦num|.5⟧) ⟦num|100⟧%);
 |  ⟦prop|-webkit-font-smoothing⟧: antialiased;

@@ -389,7 +389,6 @@ fn lang_def(lang: &str) -> Option<&'static Lang> {
         ..SQL
     };
     static CSS: Lang = Lang {
-        keywords: "important",
         constants: "",
         block_comment: Some(("/*", "*/")),
         at_attrs: true,
@@ -628,42 +627,20 @@ fn next_non_space(b: &[u8], mut i: usize) -> Option<u8> {
     b.get(i).copied()
 }
 
-fn css_ends_declaration(b: &[u8], mut j: usize) -> bool {
-    while j < b.len() {
-        if b[j].is_ascii_whitespace() {
-            j += 1;
-        } else if b[j..].starts_with(b"/*") {
-            j = block_comment_end(b, j + 2, ("/*", "*/"), false);
-        } else {
-            return matches!(b[j], b';' | b'}');
-        }
-    }
-    true
-}
-
 fn generic(code: &str, l: &Lang, out: &mut Out) {
     let b = code.as_bytes();
     let mut i = 0;
     let mut line_start = true;
     let mut prev_word = "";
     let mut depth = 0i32; // brace depth, for CSS properties
-    let mut css_block_depth = 0i32; // CSS brace depth outside parens/brackets, for `!important`
-    let mut paren_depth = 0i32; // paren depth, so CSS `url(...!important;...)` stays plain
-    let mut bracket_depth = 0i32; // bracket depth, for CSS `[...]`
-    let mut in_decl_depth: Option<i32> = None; // CSS block depth of active declaration
-    let mut custom_prop_depth: Option<i32> = None; // CSS block depth of active `--*` property
-    let mut after_bang = false; // `!` followed only by whitespace/comments, for CSS `!important`
-    let mut css_escaped = false; // previous char was an unescaped `\` in CSS
     while i < b.len() {
         let c = b[i];
         if c == b'\n' {
             line_start = true;
-            css_escaped = false;
             i += 1;
             continue;
         }
-        if c == b' ' || c == b'\t' || c == b'\r' || (l.css && c == b'\x0c') {
-            css_escaped = false;
+        if c == b' ' || c == b'\t' || c == b'\r' {
             i += 1;
             continue;
         }
@@ -676,7 +653,6 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
         {
             let end = block_comment_end(b, i + open.len(), (open, close), l.nested_comments);
             out.push(i..end, Tok::Comment);
-            css_escaped = false;
             i = end;
             continue;
         }
@@ -756,8 +732,6 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                 Tok::String
             };
             out.push(i..end, tok);
-            after_bang = false;
-            css_escaped = false;
             i = end;
             continue;
         }
@@ -769,8 +743,6 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
         {
             let end = number_end(b, i + 1);
             out.push(i..end, Tok::Number);
-            after_bang = false;
-            css_escaped = false;
             i = end;
             continue;
         }
@@ -794,8 +766,6 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                     Tok::Attr
                 };
                 out.push(i..j, tok);
-                after_bang = false;
-                css_escaped = false;
                 i = j;
                 continue;
             }
@@ -824,15 +794,6 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                     Some(Tok::Tag)
                 } else if next == Some(b'(') {
                     Some(Tok::Function)
-                } else if after_bang
-                    && paren_depth == 0
-                    && bracket_depth == 0
-                    && in_decl_depth == Some(css_block_depth)
-                    && custom_prop_depth.is_none_or(|d| d == css_block_depth)
-                    && css_ends_declaration(b, j)
-                    && has_word(l.keywords, word, true)
-                {
-                    Some(Tok::Keyword)
                 } else {
                     None
                 }
@@ -864,21 +825,8 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             };
             if let Some(tok) = tok {
                 out.push(i..j, tok);
-                if l.css
-                    && tok == Tok::Property
-                    && paren_depth == 0
-                    && bracket_depth == 0
-                    && custom_prop_depth.is_none()
-                {
-                    in_decl_depth = Some(css_block_depth);
-                    if word.starts_with("--") {
-                        custom_prop_depth = Some(css_block_depth);
-                    }
-                }
             }
             prev_word = word;
-            after_bang = false;
-            css_escaped = false;
             i = j;
             continue;
         }
@@ -888,38 +836,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             b'}' => depth -= 1,
             _ => {}
         }
-        let escaped = css_escaped;
-        css_escaped = l.css && c == b'\\' && !escaped;
-        if l.css && !escaped {
-            match c {
-                b'{' if paren_depth == 0 && bracket_depth == 0 => {
-                    css_block_depth += 1;
-                    in_decl_depth = None;
-                }
-                b'}' if paren_depth == 0 && bracket_depth == 0 => {
-                    css_block_depth = (css_block_depth - 1).max(0);
-                    if custom_prop_depth.is_some_and(|d| css_block_depth < d) {
-                        custom_prop_depth = None;
-                    }
-                    in_decl_depth = custom_prop_depth.filter(|&d| d == css_block_depth);
-                }
-                b'(' => paren_depth += 1,
-                b')' => paren_depth = (paren_depth - 1).max(0),
-                b'[' if paren_depth == 0 => bracket_depth += 1,
-                b']' if paren_depth == 0 => bracket_depth = (bracket_depth - 1).max(0),
-                b';' if paren_depth == 0 && bracket_depth == 0 => {
-                    if in_decl_depth == Some(css_block_depth) {
-                        in_decl_depth = None;
-                    }
-                    if custom_prop_depth == Some(css_block_depth) {
-                        custom_prop_depth = None;
-                    }
-                }
-                _ => {}
-            }
-        }
         prev_word = "";
-        after_bang = l.css && c == b'!' && !escaped;
         // Skip one (possibly multi-byte) character.
         i += utf8_len(c);
     }
