@@ -168,10 +168,7 @@ impl W {
             }
             _ => self.s.push_str(s),
         }
-        self.last = Some(match class {
-            Class::Start => Class::Start,
-            c => c,
-        });
+        self.last = Some(class);
     }
 
     fn append(&mut self, other: W) {
@@ -362,15 +359,15 @@ impl Parser<'_> {
             '-' => w.sym("−", Class::Bin),
             '+' => w.sym("+", Class::Bin),
             '*' => w.sym("∗", Class::Bin),
-            '=' | '<' | '>' => w.sym(&c.to_string(), Class::Rel),
+            '=' | '<' | '>' => w.sym(c.encode_utf8(&mut [0; 4]), Class::Rel),
             ':' => w.sym(":", Class::Rel),
-            ',' | ';' => w.sym(&c.to_string(), Class::Punct),
+            ',' | ';' => w.sym(c.encode_utf8(&mut [0; 4]), Class::Punct),
             '(' | '[' => {
                 w.s.push(c);
                 w.last = Some(Class::Start);
             }
-            c if c.is_ascii_alphabetic() => w.ord(&c.to_string(), true),
-            c => w.ord(&c.to_string(), false),
+            c if c.is_ascii_alphabetic() => w.ord(c.encode_utf8(&mut [0; 4]), true),
+            c => w.ord(c.encode_utf8(&mut [0; 4]), false),
         }
     }
 
@@ -453,17 +450,13 @@ impl Parser<'_> {
                 wrap(w, a);
             }
             "text" | "textrm" | "textnormal" | "textup" | "mbox" | "hbox" | "textsf" | "texttt"
-            | "textmd" => {
+            | "textmd" | "textbf" => {
                 let s = self.raw_arg();
                 w.ord(&s, false);
             }
             "textit" | "emph" | "textsl" => {
                 let s = self.raw_arg();
                 w.ord(&s, true);
-            }
-            "textbf" => {
-                let s = self.raw_arg();
-                w.ord(&s, false);
             }
             "mathrm" | "mathup" | "mathbf" | "mathsf" | "mathtt" | "boldsymbol" | "bm"
             | "mathnormal" | "operatorname" | "mathop" => {

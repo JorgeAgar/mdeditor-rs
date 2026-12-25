@@ -68,7 +68,7 @@ impl Live {
         }
     }
 
-    pub fn hit(&self, _b: &Buffer, p: Point<Pixels>) -> Option<usize> {
+    pub fn hit(&self, p: Point<Pixels>) -> Option<usize> {
         let layout = self.layout.borrow();
         let rendered = self.rendered.borrow();
         let display = rendered.as_ref()?;
@@ -84,7 +84,7 @@ impl Live {
         if y < bounds.top() || y >= bounds.bottom() {
             return None;
         }
-        self.hit(b, point(caret.left(), y))
+        self.hit(point(caret.left(), y))
     }
 
     pub fn caret_bounds(&self, at: usize) -> Option<Bounds<Pixels>> {
@@ -105,6 +105,17 @@ impl Live {
 impl Tab {
     pub(super) fn live(&self) -> Option<&Live> {
         self.editor.as_ref()?.live.as_ref()
+    }
+
+    fn hit_source_offset(&self, ix: usize, h: &TextAt) -> usize {
+        let range = self.text_range(ix, &h.pos.key);
+        let raw = &self.editor.as_ref().unwrap().buffer.text[range.clone()];
+        range.start
+            + if self.code_body(ix).is_some() {
+                DisplayText::code(raw).source(h.pos.offset - h.base)
+            } else {
+                source_offset(raw, &h.text, h.pos.offset - h.base)
+            }
     }
 
     pub(super) fn is_link_at(&self, p: Point<Pixels>) -> bool {
@@ -966,12 +977,11 @@ impl Viewer {
                 cx.notify();
                 return;
             }
-            let ed = tab.editor.as_ref().unwrap();
             if let Some(l) = tab
                 .live()
                 .filter(|l| l.grid.is_none() && l.ix == ix && l.cell.is_some_and(|c| c.col == col))
             {
-                if let Some(at) = l.hit(&ed.buffer, e.position) {
+                if let Some(at) = l.hit(e.position) {
                     tab.editor.as_mut().unwrap().select_at(at, e);
                 }
             } else if let Some(range) =
@@ -1003,7 +1013,7 @@ impl Viewer {
                         .is_some_and(|layout| e.position.y >= layout.bounds().top()))
         }) {
             let ed = tab.editor.as_mut().unwrap();
-            if let Some(at) = ed.live.as_ref().unwrap().hit(&ed.buffer, e.position) {
+            if let Some(at) = ed.live.as_ref().unwrap().hit(e.position) {
                 ed.select_at(at, e);
             }
         } else {
@@ -1011,19 +1021,11 @@ impl Viewer {
                 tab.preview();
             }
             let ix = ix.min(tab.rows.len().saturating_sub(1));
-            let range = hit
+            let at = hit
                 .as_ref()
-                .map_or_else(|| tab.row_bytes(ix), |h| tab.text_range(ix, &h.pos.key));
-            let raw = &tab.editor.as_ref().unwrap().buffer.text[range.clone()];
-            let offset = hit.map_or(0, |h| {
-                if tab.code_body(ix).is_some() {
-                    DisplayText::code(raw).source(h.pos.offset - h.base)
-                } else {
-                    source_offset(raw, &h.text, h.pos.offset - h.base)
-                }
-            });
+                .map_or_else(|| tab.row_bytes(ix).start, |h| tab.hit_source_offset(ix, h));
             let anchor = tab.editor.as_ref().unwrap().buffer.anchor;
-            tab.activate(range.start + offset, false);
+            tab.activate(at, false);
             if e.modifiers.shift {
                 tab.editor.as_mut().unwrap().buffer.anchor = anchor;
                 tab.selection = tab.rendered_selection();
@@ -1047,20 +1049,11 @@ impl Viewer {
         }
         let Some(live) = tab.live() else { return };
         let ix = tab.row_at(e.position.y);
-        let b = &tab.editor.as_ref().unwrap().buffer;
         let at = if ix == live.ix {
-            live.hit(b, e.position)
+            live.hit(e.position)
         } else {
-            text_at(&tab.hits.borrow(), tab.list.viewport_bounds(), e.position).map(|h| {
-                let range = tab.text_range(ix, &h.pos.key);
-                let raw = &b.text[range.clone()];
-                range.start
-                    + if tab.code_body(ix).is_some() {
-                        DisplayText::code(raw).source(h.pos.offset - h.base)
-                    } else {
-                        source_offset(raw, &h.text, h.pos.offset - h.base)
-                    }
-            })
+            text_at(&tab.hits.borrow(), tab.list.viewport_bounds(), e.position)
+                .map(|h| tab.hit_source_offset(ix, &h))
         };
         if let Some(at) = at {
             tab.editor.as_mut().unwrap().buffer.goto(at, true);

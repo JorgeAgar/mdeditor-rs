@@ -752,14 +752,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
         if (l.at_attrs && c == b'@') || (l.dollar_vars && c == b'$') {
             let mut j = i + 1;
             if l.dollar_vars && matches!(b.get(j), Some(b'{') | Some(b'(')) {
-                let close = if b[j] == b'{' { b'}' } else { b')' };
-                while j < b.len() && b[j] != close && b[j] != b'\n' {
-                    j += 1;
-                }
-                // Unclosed: leave the newline to the main loop.
-                if b.get(j) == Some(&close) {
-                    j += 1;
-                }
+                j = dollar_group_end(b, j);
             } else {
                 while j < b.len() && (is_ident(b[j]) || b[j] == b'.' || b[j] == b'-') {
                     j += 1;
@@ -835,7 +828,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             if let Some(tok) = tok {
                 out.push(i..j, tok);
             }
-            prev_word = &code[i..j.min(i + word.len())];
+            prev_word = word;
             i = j;
             continue;
         }
@@ -1012,7 +1005,7 @@ fn shell(code: &str, out: &mut Out) {
         if c == b'\n' {
             cmd_pos = true;
             i += 1;
-            // A `$ ` or `> ` prompt at the start of a line.
+            // A `$ ` or `% ` prompt at the start of a line.
             if b[i..].starts_with(b"$ ") || b[i..].starts_with(b"% ") {
                 out.push(i..i + 1, Tok::Comment);
                 i += 2;
@@ -1045,16 +1038,7 @@ fn shell(code: &str, out: &mut Out) {
         if c == b'$' {
             let mut j = i + 1;
             match b.get(j) {
-                Some(b'{') | Some(b'(') => {
-                    let close = if b[j] == b'{' { b'}' } else { b')' };
-                    while j < b.len() && b[j] != close && b[j] != b'\n' {
-                        j += 1;
-                    }
-                    // Unclosed: leave the newline to the main loop.
-                    if b.get(j) == Some(&close) {
-                        j += 1;
-                    }
-                }
+                Some(b'{') | Some(b'(') => j = dollar_group_end(b, j),
                 _ => {
                     while j < b.len() && (is_ident(b[j]) || matches!(b[j], b'?' | b'@' | b'#')) {
                         j += 1;
@@ -1333,11 +1317,24 @@ fn value(line: &str, from: usize, base: usize, out: &mut Out) {
             ) {
                 out.push(base + i..base + j, Tok::Constant);
             }
-            i = j.max(i + 1);
+            i = j;
             continue;
         }
         i += 1;
     }
+}
+
+/// Scans `${...}` or `$(...)` starting at `{` or `(` (stopping before `\n`).
+fn dollar_group_end(b: &[u8], mut j: usize) -> usize {
+    let close = if b[j] == b'{' { b'}' } else { b')' };
+    while j < b.len() && b[j] != close && b[j] != b'\n' {
+        j += 1;
+    }
+    // Unclosed: leave the newline to the main loop.
+    if b.get(j) == Some(&close) {
+        j += 1;
+    }
+    j
 }
 
 #[cfg(test)]

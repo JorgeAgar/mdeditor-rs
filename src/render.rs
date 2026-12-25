@@ -288,7 +288,7 @@ pub fn render_row(
         Row::QuoteBlock {
             block,
             child,
-            first,
+            first: _,
             last,
         } => {
             let Block::Quote { callout, blocks } = &doc.blocks[*block] else {
@@ -300,7 +300,6 @@ pub fn render_row(
                 .when(callout.is_some(), |d| d.border_l_4().pl_4())
                 .when(callout.is_none(), |d| d.border_l_2().pl(px(11.)))
                 .border_color(color)
-                .when(*first && callout.is_some(), |d| d.pt_1())
                 .when(*last && callout.is_some(), |d| d.pb_1())
                 .when(!*last, |d| d.pb_3())
                 .child(render_block(&blocks[*child], rcx, &mut c, 1))
@@ -691,12 +690,7 @@ pub(crate) fn code_frame(
             let viewer = rcx.viewer.clone();
             let key = copy.key;
             let code = copy.code;
-            let selector = key
-                .0
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join("-");
+            let selector_key = key.clone();
             let hover_bg = t.hover;
             d.child(
                 div()
@@ -714,7 +708,15 @@ pub(crate) fn code_frame(
                         d.opacity(0.).group_hover("code-block", |s| s.opacity(1.))
                     })
                     .hover(move |s| s.opacity(1.).bg(hover_bg))
-                    .debug_selector(move || format!("code-copy-{selector}"))
+                    .debug_selector(move || {
+                        let selector = selector_key
+                            .0
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join("-");
+                        format!("code-copy-{selector}")
+                    })
                     .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         viewer
@@ -1171,7 +1173,7 @@ fn selectable(
     c: &Cx,
 ) -> (StyledText, TextHit) {
     let key = Key(c.path.clone());
-    let runs = selected_runs(
+    let mut runs = selected_runs(
         runs,
         &text,
         &key,
@@ -1179,7 +1181,6 @@ fn selectable(
         rcx.selection.as_deref(),
         rcx.theme.selection,
     );
-    let mut runs = runs;
     if rcx.visual
         && let Some(view) = rcx.viewer.upgrade()
     {
@@ -1365,9 +1366,9 @@ fn image(i: &Image, rcx: &RenderCx, ids: &mut IdGen) -> AnyElement {
     let follow = i.link.clone().map(|url| {
         let viewer = rcx.viewer.clone();
         let base = rcx.base_dir.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             cx.stop_propagation();
-            open_link(&viewer, &base, &url, window, cx)
+            open_link(&viewer, &base, &url, cx)
         }
     });
     if image_is_link(&i.url) {
@@ -1480,31 +1481,24 @@ fn rich_text(
     let links = rt.links.clone();
     let viewer = rcx.viewer.clone();
     let base = rcx.base_dir.clone();
-    let text =
-        InteractiveText::new(c.ids.next(), styled).on_click(ranges, move |ix, window, cx| {
-            // Dragging across a link to select text doesn't follow it.
-            if viewer.upgrade().is_some_and(|v| v.read(cx).has_selection()) {
-                return;
-            }
-            if let Some(link) = link_ids.get(ix).and_then(|i| links.get(*i as usize)) {
-                cx.stop_propagation();
-                follow_link(&viewer, &base, link, window, cx);
-            }
-        });
+    let text = InteractiveText::new(c.ids.next(), styled).on_click(ranges, move |ix, _, cx| {
+        // Dragging across a link to select text doesn't follow it.
+        if viewer.upgrade().is_some_and(|v| v.read(cx).has_selection()) {
+            return;
+        }
+        if let Some(link) = link_ids.get(ix).and_then(|i| links.get(*i as usize)) {
+            cx.stop_propagation();
+            follow_link(&viewer, &base, link, cx);
+        }
+    });
     Selectable::new(text.into_any_element(), hit, rcx).into_any_element()
 }
 
 /// What clicking a span with `link` does: a URL is routed by
 /// [`open_link`], a footnote reference scrolls to its definition.
-pub(crate) fn follow_link(
-    viewer: &WeakEntity<Viewer>,
-    base: &Path,
-    link: &Link,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(crate) fn follow_link(viewer: &WeakEntity<Viewer>, base: &Path, link: &Link, cx: &mut App) {
     match link {
-        Link::Url(url) => open_link(viewer, base, url, window, cx),
+        Link::Url(url) => open_link(viewer, base, url, cx),
         Link::Footnote(label) => {
             viewer
                 .update(cx, |v, cx| v.scroll_to_footnote(label, cx))
@@ -1513,13 +1507,7 @@ pub(crate) fn follow_link(
     }
 }
 
-pub(crate) fn open_link(
-    viewer: &WeakEntity<Viewer>,
-    base: &Path,
-    url: &str,
-    _: &mut Window,
-    cx: &mut App,
-) {
+pub(crate) fn open_link(viewer: &WeakEntity<Viewer>, base: &Path, url: &str, cx: &mut App) {
     match classify_link(base, url) {
         LinkTarget::Anchor(anchor) => {
             viewer

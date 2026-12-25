@@ -48,7 +48,7 @@ pub fn classify_link(base: &Path, url: &str) -> LinkTarget {
 }
 
 /// Whether `path` has a Markdown extension (case-insensitive).
-pub fn is_markdown(path: &Path) -> bool {
+fn is_markdown(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         MARKDOWN_EXTENSIONS
             .iter()

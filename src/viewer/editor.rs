@@ -222,7 +222,7 @@ impl Editor {
 
     fn hit(&self, p: Point<Pixels>) -> Option<usize> {
         if let Some(live) = &self.live {
-            return live.hit(&self.buffer, p);
+            return live.hit(p);
         }
         let (start, origin, line) = self
             .visible

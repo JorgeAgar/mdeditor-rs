@@ -26,7 +26,7 @@ use std::{
     io::{BufRead, BufReader, Read},
     os::unix::{ffi::OsStrExt, net::UnixListener},
     path::{Component, Path, PathBuf},
-    process::{Child, Command, ExitStatus, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -171,23 +171,21 @@ fn warm_path_keeps_newlines_carriage_returns_and_non_utf8_bytes() {
     for n in names {
         cmd.arg(OsStr::from_bytes(n));
     }
-    let (status, msgs) = serve(listener, cmd, 1);
-    assert!(status.success());
+    let msg = serve(listener, cmd);
     let base = canon(work.path());
     let want: Vec<PathBuf> = names
         .iter()
         .map(|n| base.join(OsStr::from_bytes(n)))
         .collect();
-    assert_eq!(msgs, [want]);
+    assert_eq!(msg, want);
 }
 
 #[test]
 fn warm_path_with_no_files_still_hands_off() {
     // `mdeditor` alone, with an instance running, just focuses that window.
     let rt = TempDir::new("rt");
-    let (status, msgs) = handoff_raw(&rt, rt.path(), &[], &[]);
-    assert!(status.success());
-    assert_eq!(msgs, [Vec::<PathBuf>::new()], "expected one empty message");
+    let msg = handoff_raw(&rt, rt.path(), &[]);
+    assert_eq!(msg, Vec::<PathBuf>::new(), "expected one empty message");
 }
 
 #[test]
@@ -198,24 +196,15 @@ fn warm_path_falls_back_to_tmpdir_without_xdg_runtime_dir() {
     for xdg in [None, Some(""), Some("relative/run")] {
         let tmp = TempDir::new("tmp");
         std::fs::write(tmp.join("x.md"), "x").unwrap();
-        let uid = std::fs::metadata(tmp.path()).unwrap().uid();
-        let dir = tmp.join(format!("mdeditor-{uid}"));
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = fallback_socket_dir(tmp.path(), 0o700);
         let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
-        let mut cmd = Command::new(BIN);
-        cmd.current_dir(&tmp)
-            .arg("x.md")
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("WAYLAND_DISPLAY")
-            .env_remove("DISPLAY")
-            .env("TMPDIR", tmp.path());
+        let mut cmd = mdeditor_tmpdir(tmp.path(), tmp.path());
+        cmd.arg("x.md");
         if let Some(xdg) = xdg {
             cmd.env("XDG_RUNTIME_DIR", xdg);
         }
-        let (out, msgs) = serve(listener, cmd, 1);
-        assert!(out.success());
-        assert_eq!(msgs, [vec![canon(&tmp.join("x.md"))]], "{xdg:?}");
+        let msg = serve(listener, cmd);
+        assert_eq!(msg, vec![canon(&tmp.join("x.md"))], "{xdg:?}");
     }
 }
 
@@ -226,19 +215,11 @@ fn warm_path_refuses_a_socket_dir_other_users_can_enter() {
     // must not hand that listener the paths; it says why and runs alone
     // (which, with no display, fails here).
     let tmp = TempDir::new("tmp");
-    let uid = std::fs::metadata(tmp.path()).unwrap().uid();
-    let dir = tmp.join(format!("mdeditor-{uid}"));
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let dir = fallback_socket_dir(tmp.path(), 0o777);
     let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut cmd = Command::new(BIN);
-    cmd.current_dir(&tmp)
-        .arg("x.md")
-        .env_remove("XDG_RUNTIME_DIR")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
-        .env("TMPDIR", tmp.path());
+    let mut cmd = mdeditor_tmpdir(tmp.path(), tmp.path());
+    cmd.arg("x.md");
     let out = run(&mut cmd, Duration::from_secs(20));
     assert!(listener.accept().is_err(), "sent paths to a planted socket");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -269,10 +250,7 @@ fn warm_path_ignores_an_xdg_runtime_dir_others_can_enter() {
     let planted = UnixListener::bind(rt.join(SOCKET)).unwrap();
     planted.set_nonblocking(true).unwrap();
     let tmp = TempDir::new("tmp");
-    let uid = std::fs::metadata(tmp.path()).unwrap().uid();
-    let dir = tmp.join(format!("mdeditor-{uid}"));
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let dir = fallback_socket_dir(tmp.path(), 0o700);
     let rx = accept_one(UnixListener::bind(dir.join(SOCKET)).unwrap());
     std::fs::write(tmp.join("x.md"), "x").unwrap();
     let mut cmd = mdeditor(&rt);
@@ -304,20 +282,12 @@ fn warm_path_refuses_a_tmpdir_others_can_rename_entries_in() {
     let tmp = TempDir::new("tmp");
     let shared = tmp.join("shared");
     std::fs::create_dir(&shared).unwrap();
-    let uid = std::fs::metadata(tmp.path()).unwrap().uid();
-    let dir = shared.join(format!("mdeditor-{uid}"));
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let dir = fallback_socket_dir(&shared, 0o700);
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
     let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut cmd = Command::new(BIN);
-    cmd.current_dir(&tmp)
-        .arg("x.md")
-        .env_remove("XDG_RUNTIME_DIR")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
-        .env("TMPDIR", &shared);
+    let mut cmd = mdeditor_tmpdir(tmp.path(), &shared);
+    cmd.arg("x.md");
     let out = run(&mut cmd, Duration::from_secs(20));
     assert!(
         listener.accept().is_err(),
@@ -339,9 +309,8 @@ fn warm_path_never_talks_to_a_version_1_instance() {
     let rt = TempDir::new("rt");
     let old = UnixListener::bind(rt.join("mdeditor.sock")).unwrap();
     old.set_nonblocking(true).unwrap();
-    let (status, msgs) = handoff_raw(&rt, rt.path(), &["a.md"], &[]);
-    assert!(status.success());
-    assert_eq!(msgs, [vec![canon(rt.path()).join("a.md")]]);
+    let msg = handoff_raw(&rt, rt.path(), &["a.md"]);
+    assert_eq!(msg, vec![canon(rt.path()).join("a.md")]);
     assert!(old.accept().is_err(), "wrote to a version 1 socket");
 }
 
@@ -351,21 +320,10 @@ fn unknown_flags_are_not_silently_dropped() {
     // name. Rejecting it with an error would also be fine; what must not
     // happen is a crash, a hang or a window.
     let rt = TempDir::new("rt");
-    let listener = UnixListener::bind(rt.join(SOCKET)).unwrap();
+    let rx = accept_one(UnixListener::bind(rt.join(SOCKET)).unwrap());
     let mut cmd = mdeditor(&rt);
     cmd.current_dir(&rt).arg("--frobnicate");
-    let child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        if let Ok((mut s, _)) = listener.accept() {
-            let _ = tx.send(read_handoff(&mut s));
-        }
-    });
-    let out = wait_with_timeout(child, WARM_TIMEOUT);
+    let out = run(&mut cmd, WARM_TIMEOUT);
     match rx.recv_timeout(Duration::from_millis(500)) {
         Ok(msg) => {
             assert!(out.status.success(), "{}", describe(&out));
@@ -624,93 +582,74 @@ fn mdeditor(rt: &TempDir) -> Command {
     cmd
 }
 
+fn mdeditor_tmpdir(cwd: &Path, tmpdir: &Path) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.current_dir(cwd)
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .env_remove("MDVIEW_TRACE_STARTUP")
+        .env("TMPDIR", tmpdir);
+    cmd
+}
+
+fn fallback_socket_dir(parent: &Path, mode: u32) -> PathBuf {
+    let uid = std::fs::metadata(parent).unwrap().uid();
+    let dir = parent.join(format!("mdeditor-{uid}"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    dir
+}
+
 /// Runs `mdeditor ARGS` in `cwd` against a fake running instance and returns
 /// the paths it received.
 fn handoff(cwd: &Path, args: &[&str]) -> Vec<PathBuf> {
     let rt = TempDir::new("rt");
-    let (status, msgs) = handoff_raw(&rt, cwd, args, &[]);
-    assert!(status.success());
-    assert_eq!(msgs.len(), 1, "expected exactly one connection: {msgs:?}");
-    msgs.into_iter().next().unwrap()
+    handoff_raw(&rt, cwd, args)
 }
 
 /// Decodes one handoff message, panicking on anything malformed.
 fn read_handoff(s: &mut impl Read) -> Vec<PathBuf> {
     let mut msg = Vec::new();
     s.read_to_end(&mut msg).unwrap();
-    let take = |msg: &mut &[u8], n: usize| {
+    fn take<'a>(msg: &mut &'a [u8], n: usize) -> &'a [u8] {
         assert!(msg.len() >= n, "truncated message");
         let (head, tail) = msg.split_at(n);
         *msg = tail;
-        head.to_vec()
-    };
-    let u32_le = |b: Vec<u8>| u32::from_le_bytes(b.try_into().unwrap()) as usize;
+        head
+    }
+    let u32_le = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as usize;
     let mut rest = msg.as_slice();
     let len = u32_le(take(&mut rest, 4));
     assert_eq!(len, rest.len(), "header doesn't match the body");
     let mut paths = Vec::new();
     while !rest.is_empty() {
         let n = u32_le(take(&mut rest, 4));
-        paths.push(PathBuf::from(OsStr::from_bytes(&take(&mut rest, n))));
+        paths.push(PathBuf::from(OsStr::from_bytes(take(&mut rest, n))));
     }
     paths
 }
 
-fn handoff_raw(
-    rt: &TempDir,
-    cwd: &Path,
-    args: &[&str],
-    env: &[(&str, &str)],
-) -> (ExitStatus, Vec<Vec<PathBuf>>) {
+fn handoff_raw(rt: &TempDir, cwd: &Path, args: &[&str]) -> Vec<PathBuf> {
     let listener = UnixListener::bind(rt.join(SOCKET)).unwrap();
     let mut cmd = mdeditor(rt);
     cmd.current_dir(cwd).args(args);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    serve(listener, cmd, 1)
+    serve(listener, cmd)
 }
 
-/// Accepts `expect` connections while `cmd` runs; returns its status and what
-/// each connection sent.
-fn serve(
-    listener: UnixListener,
-    mut cmd: Command,
-    expect: usize,
-) -> (ExitStatus, Vec<Vec<PathBuf>>) {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        for _ in 0..expect {
-            let Ok((mut s, _)) = listener.accept() else {
-                return;
-            };
-            // The subprocess/receiver deadlines bound this read. Setting a socket
-            // timeout after an empty client disconnects fails with EINVAL on macOS.
-            if tx.send(read_handoff(&mut s)).is_err() {
-                return;
-            }
-        }
-    });
+/// Accepts one connection while `cmd` runs; returns what it sent.
+fn serve(listener: UnixListener, mut cmd: Command) -> Vec<PathBuf> {
+    let rx = accept_one(listener);
     let start = Instant::now();
-    let child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let out = wait_with_timeout(child, WARM_TIMEOUT);
+    let out = run(&mut cmd, WARM_TIMEOUT);
     assert!(
         out.status.success(),
         "warm path failed ({:?}): {}",
         start.elapsed(),
         describe(&out)
     );
-    let msgs: Vec<Vec<PathBuf>> = (0..expect)
-        .map(|_| {
-            rx.recv_timeout(Duration::from_secs(2))
-                .expect("mdeditor exited without sending anything to the running instance")
-        })
-        .collect();
-    (out.status, msgs)
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("mdeditor exited without sending anything to the running instance")
 }
 
 fn run(cmd: &mut Command, timeout: Duration) -> Output {
@@ -820,7 +759,7 @@ fn lexical(p: &Path) -> PathBuf {
 }
 
 /// A temp directory removed on drop, mode 0700 so it passes as a private
-/// `XDG_RUNTIME_DIR`. std only: the tests add no dependencies.
+/// `XDG_RUNTIME_DIR`.
 struct TempDir(PathBuf);
 
 impl TempDir {

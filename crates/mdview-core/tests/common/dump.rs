@@ -1,6 +1,7 @@
-//! A compact, human-readable text dump of the parser output, used for the
-//! snapshot tests. Every field of the model shows up, so any change in what
-//! `parse` produces changes a snapshot.
+//! A compact, human-readable text dump of the parsed blocks, used for the
+//! snapshot tests. Every content field of the block model shows up (source
+//! byte offsets in `Document::starts` and `Document::children` are omitted),
+//! so any change in what `parse` produces changes a snapshot.
 //!
 //! Format (two spaces of indentation per nesting level):
 //!
@@ -154,7 +155,7 @@ fn block(out: &mut String, b: &Block, d: usize) {
 }
 
 /// One `"…"` line with the styled text, then one line per link.
-pub fn rich(out: &mut String, rt: &RichText, d: usize) {
+fn rich(out: &mut String, rt: &RichText, d: usize) {
     line(out, d, &format!("\"{}\"", styled(rt)));
     for (i, l) in rt.links.iter().enumerate() {
         match l {
@@ -207,7 +208,7 @@ pub fn tokens(code: &str, hs: &[Highlight]) -> String {
     s
 }
 
-pub fn tok_name(t: Tok) -> &'static str {
+fn tok_name(t: Tok) -> &'static str {
     match t {
         Tok::Keyword => "kw",
         Tok::Type => "ty",
@@ -232,7 +233,7 @@ pub fn source(out: &mut String, src: &str, d: usize) {
         let trimmed = l.trim_end_matches(' ');
         let mut s = String::from("|");
         for c in trimmed.chars() {
-            push_char(&mut s, c, false);
+            push_char(&mut s, c);
         }
         for _ in trimmed.len()..l.len() {
             s.push('␠');
@@ -244,14 +245,14 @@ pub fn source(out: &mut String, src: &str, d: usize) {
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        push_char(&mut out, c, true);
+        push_char(&mut out, c);
     }
     out
 }
 
-fn push_char(out: &mut String, c: char, newline: bool) {
+fn push_char(out: &mut String, c: char) {
     match c {
-        '\n' if newline => out.push('⏎'),
+        '\n' => out.push('⏎'),
         '\t' => out.push('⇥'),
         '\r' => out.push('␍'),
         c if invisible(c) => write!(out, "⟨U+{:04X}⟩", c as u32).unwrap(),

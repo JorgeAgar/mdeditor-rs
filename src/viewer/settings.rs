@@ -1010,7 +1010,7 @@ impl Viewer {
     }
 }
 
-pub(super) fn build_label(version: &str, release: bool) -> String {
+fn build_label(version: &str, release: bool) -> String {
     if release {
         format!("v{version}")
     } else {
@@ -1018,7 +1018,7 @@ pub(super) fn build_label(version: &str, release: bool) -> String {
     }
 }
 
-pub(super) fn current_build_label() -> String {
+fn current_build_label() -> String {
     build_label(
         env!("CARGO_PKG_VERSION"),
         env!("MDVIEW_BUILD_RELEASE") == "1",

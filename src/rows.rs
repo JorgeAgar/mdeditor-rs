@@ -102,7 +102,7 @@ impl Rows {
         Self::from_blocks(&doc.blocks)
     }
 
-    pub fn from_blocks(blocks: &[Block]) -> Self {
+    fn from_blocks(blocks: &[Block]) -> Self {
         let mut rows = Vec::with_capacity(blocks.len());
         let mut block_start = Vec::with_capacity(blocks.len());
         for (block_ix, block) in blocks.iter().enumerate() {
@@ -183,7 +183,7 @@ impl Rows {
     }
 
     /// First list row belonging to top-level block `block_ix`.
-    pub fn row_for_block(&self, block_ix: usize) -> Option<usize> {
+    fn row_for_block(&self, block_ix: usize) -> Option<usize> {
         self.block_start.get(block_ix).copied()
     }
 
@@ -292,7 +292,7 @@ pub struct RemappedRow {
 
 /// Where an element of an old sequence is in its new version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Moved {
+enum Moved {
     /// Found unchanged at this index.
     Same(usize),
     /// Edited: the element at this index stands where it was.
@@ -312,7 +312,7 @@ pub enum Moved {
 /// a copy of it there, nearest to where it would be, wins over copies
 /// elsewhere (repeated headings like `### Added`); with no copy it was
 /// edited in place, or removed when the window is empty.
-pub fn find_moved<T: Hash + Eq>(old: &[T], new: &[T], ix: usize) -> Option<Moved> {
+fn find_moved<T: Hash + Eq>(old: &[T], new: &[T], ix: usize) -> Option<Moved> {
     if new.is_empty() || ix >= old.len() {
         return None;
     }
@@ -491,7 +491,7 @@ impl Index<usize> for Rows {
 ///
 /// Chunk boundaries fall on `'\n'` separators (excluded from both adjacent
 /// chunks), so joining the slices with `'\n'` reproduces `code` verbatim.
-pub fn code_chunks(code: &str, max_lines: usize) -> Option<Vec<Range<usize>>> {
+fn code_chunks(code: &str, max_lines: usize) -> Option<Vec<Range<usize>>> {
     debug_assert!(max_lines > 0);
     let mut chunks = Vec::new();
     let mut chunk_start = 0;
