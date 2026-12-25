@@ -652,14 +652,17 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
     let mut in_decl_depth: Option<i32> = None; // CSS brace depth of active declaration
     let mut custom_prop_depth: Option<i32> = None; // CSS brace depth of active `--*` property
     let mut after_bang = false; // `!` followed only by whitespace/comments, for CSS `!important`
+    let mut css_escaped = false; // previous char was an unescaped `\` in CSS
     while i < b.len() {
         let c = b[i];
         if c == b'\n' {
             line_start = true;
+            css_escaped = false;
             i += 1;
             continue;
         }
         if c == b' ' || c == b'\t' || c == b'\r' || (l.css && c == b'\x0c') {
+            css_escaped = false;
             i += 1;
             continue;
         }
@@ -672,6 +675,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
         {
             let end = block_comment_end(b, i + open.len(), (open, close), l.nested_comments);
             out.push(i..end, Tok::Comment);
+            css_escaped = false;
             i = end;
             continue;
         }
@@ -752,6 +756,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             };
             out.push(i..end, tok);
             after_bang = false;
+            css_escaped = false;
             i = end;
             continue;
         }
@@ -764,6 +769,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             let end = number_end(b, i + 1);
             out.push(i..end, Tok::Number);
             after_bang = false;
+            css_escaped = false;
             i = end;
             continue;
         }
@@ -788,6 +794,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                 };
                 out.push(i..j, tok);
                 after_bang = false;
+                css_escaped = false;
                 i = j;
                 continue;
             }
@@ -870,38 +877,30 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             }
             prev_word = word;
             after_bang = false;
+            css_escaped = false;
             i = j;
             continue;
         }
 
-        let escaped = l.css && {
-            let mut bs = 0;
-            while bs < i && b[i - 1 - bs] == b'\\' {
-                bs += 1;
-            }
-            bs % 2 == 1
-        };
+        let escaped = css_escaped;
+        css_escaped = l.css && c == b'\\' && !escaped;
         if !escaped {
             match c {
-                b'{' => {
+                b'{' if !l.css || (paren_depth == 0 && bracket_depth == 0) => {
                     depth += 1;
-                    if paren_depth == 0 && bracket_depth == 0 {
-                        in_decl_depth = None;
-                    }
+                    in_decl_depth = None;
                 }
-                b'}' => {
+                b'}' if !l.css || (paren_depth == 0 && bracket_depth == 0) => {
                     depth -= 1;
-                    if paren_depth == 0 && bracket_depth == 0 {
-                        if custom_prop_depth.is_some_and(|d| depth < d) {
-                            custom_prop_depth = None;
-                        }
-                        in_decl_depth = custom_prop_depth.filter(|&d| d == depth);
+                    if custom_prop_depth.is_some_and(|d| depth < d) {
+                        custom_prop_depth = None;
                     }
+                    in_decl_depth = custom_prop_depth.filter(|&d| d == depth);
                 }
                 b'(' => paren_depth += 1,
                 b')' => paren_depth = (paren_depth - 1).max(0),
-                b'[' => bracket_depth += 1,
-                b']' => bracket_depth = (bracket_depth - 1).max(0),
+                b'[' if !l.css || paren_depth == 0 => bracket_depth += 1,
+                b']' if !l.css || paren_depth == 0 => bracket_depth = (bracket_depth - 1).max(0),
                 b';' if l.css && paren_depth == 0 && bracket_depth == 0 => {
                     if in_decl_depth == Some(depth) {
                         in_decl_depth = None;
