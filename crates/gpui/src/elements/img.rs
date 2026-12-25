@@ -598,7 +598,7 @@ impl Asset for ImageAssetLoader {
         let svg_renderer = cx.svg_renderer();
         let asset_source = cx.asset_source().clone();
         async move {
-            let bytes = match source.clone() {
+            let mut bytes = match source.clone() {
                 Resource::Path(uri) => fs::read(uri.as_ref())?,
                 Resource::Uri(uri) => {
                     let mut response = client
@@ -630,6 +630,17 @@ impl Asset for ImageAssetLoader {
                     }
                 }
             };
+
+            // mdview: Both format detection and the decoder expect the AVIF
+            // brand first. Some HEIF containers list it as compatible instead.
+            if matches!(bytes.get(4..12), Some(b"ftypmif1" | b"ftypavis")) {
+                let end = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+                if bytes.get(16..end).is_some_and(|brands| {
+                    brands.chunks_exact(4).any(|brand| brand == b"avif")
+                }) {
+                    bytes[8..12].copy_from_slice(b"avif");
+                }
+            }
 
             let data = if let Ok(format) = image::guess_format(&bytes) {
                 let data = match format {
@@ -677,8 +688,12 @@ impl Asset for ImageAssetLoader {
                         }
                     }
                     _ => {
-                        let mut data =
-                            image::load_from_memory_with_format(&bytes, format)?.into_rgba8();
+                        // mdview: image's default AVIF feature only encodes.
+                        let mut data = if format == ImageFormat::Avif {
+                            decode_avif(&bytes)?
+                        } else {
+                            image::load_from_memory_with_format(&bytes, format)?.into_rgba8()
+                        };
 
                         // Convert from RGBA to BGRA.
                         for pixel in data.chunks_exact_mut(4) {
@@ -764,4 +779,29 @@ impl From<image::ImageError> for ImageCacheError {
     fn from(value: image::ImageError) -> Self {
         Self::Image(Arc::new(value))
     }
+}
+
+// mdview: convert the decoded still, including alpha and high-bit-depth images.
+fn decode_avif(bytes: &[u8]) -> Result<image::RgbaImage, ImageCacheError> {
+    use avif_decode::{Decoder, Image};
+    let decoded = Decoder::from_avif(bytes)
+        .and_then(Decoder::to_image)
+        .context("decoding AVIF")?;
+    macro_rules! convert {
+        ($img:expr, $p:ident, $channels:expr) => {
+            ImageBuffer::from_fn($img.width() as u32, $img.height() as u32, |x, y| {
+                let $p = $img[(x as usize, y as usize)];
+                Rgba($channels)
+            })
+        };
+    }
+    let high = |n: u16| (n >> 8) as u8;
+    Ok(match decoded {
+        Image::Rgb8(i) => convert!(i, p, [p.r, p.g, p.b, 255]),
+        Image::Rgba8(i) => convert!(i, p, [p.r, p.g, p.b, p.a]),
+        Image::Gray8(i) => convert!(i, p, [p.value(), p.value(), p.value(), 255]),
+        Image::Rgb16(i) => convert!(i, p, [high(p.r), high(p.g), high(p.b), 255]),
+        Image::Rgba16(i) => convert!(i, p, [high(p.r), high(p.g), high(p.b), high(p.a)]),
+        Image::Gray16(i) => convert!(i, p, [high(p.value()), high(p.value()), high(p.value()), 255]),
+    })
 }

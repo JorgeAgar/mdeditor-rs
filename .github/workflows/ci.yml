@@ -23,6 +23,7 @@ env:
   # are linked; fontconfig, freetype, Wayland and the Vulkan loader are
   # loaded or built against.
   GPUI_DEPS: >-
+    nasm
     pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
     libfontconfig-dev libfreetype-dev libvulkan1
 
@@ -36,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $GPUI_DEPS \
-            fonts-dejavu-core
+            fonts-dejavu-core poppler-utils
       - name: Install Rust (version from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2

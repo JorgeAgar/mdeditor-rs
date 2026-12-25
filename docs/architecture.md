@@ -88,7 +88,8 @@ flowchart TD
     editor --> completion["completion.rs: image path suggestions"]
     live --> completion
     completion -->|Check code blocks and inline code in both views| markdown
-    completion -->|Accept relative path| buffer
+    completion -->|Replace filename and keep query and fragment| buffer
+    editor -->|Check fenced code before continuing lists| markdown
     markdown -->|Block and child byte offsets| position["position.rs: map the top visible passage"]
     rows --> position
     position <-->|Source line| editor
@@ -114,7 +115,7 @@ flowchart TD
     helper --> markdown
     helper --> svggen["mdeditor-graphics<br/>RaTeX, merman and flowchart titles"]
     graphics --> svggen
-    helper --> typst["Typst layout and PDF"]
+    helper --> typst["Typst highlighting, layout and PDF"]
     typst -->|stdout| pdf["Signature check and atomic replacement"]
     settings -->|Installed families| main
     settings --> theme
@@ -299,7 +300,9 @@ classDiagram
   math and diagram blocks keep their previous image while they render again
   (`Shown::carry_over`, see
   [rendering.md](rendering.md#images-rendered-in-the-background)). Live
-  reload and `Ctrl+R` both use it. Then `forget_images` drops the document's
+  reload and `Ctrl+R` both use it for changed files. Explicit reload skips
+  replacement when the buffer is dirty or matches the bytes on disk. This
+  keeps the editing mode, history and caret intact. Then `forget_images` drops the document's
   local images from GPUI's cache so they're read again: all of them for
   `Ctrl+R`, and those whose on-disk state changed (appeared, vanished, or
   changed mtime/size) for live reload (see
@@ -307,10 +310,13 @@ classDiagram
 - The open-file dialog (`Ctrl+O` / `Cmd+O`, `viewer::prompt_open`) starts in
   the active tab's parent directory, falling back to `last_open_dir`
   (in-memory only, updated as files are opened) and then the process working
-  directory. The focused viewer handles `Open` and stops it there. When no
-  viewer does (no window, or focus elsewhere), an app-level handler in
-  `serve_paths` shows the same dialog from the working directory and sends
-  the chosen files down the path channel, like IPC.
+  directory. The app-level handler in `serve_paths` sends selected paths
+  down the IPC path channel. Cancellation is silent. A failed picker shows
+  a dismissible warning even when the window has no tabs.
+- A link into an open Source tab uses the current buffer's heading position
+  and reveals the caret. Vertical movement retains the preferred grapheme
+  column across short lines. Vim repeat records inserted text on both sides
+  of the caret so it includes closing delimiters.
 
 ### PDF export
 
@@ -330,18 +336,25 @@ stdin, directs stdout to a temporary file beside the destination and reads
 diagnostics from stderr. Only a successful exit and a PDF signature allow
 atomic replacement. Errors stay with the originating tab.
 
-The helper uses mdview-core to parse the input, then layout.rs maps blocks
+The helper calls `parse_editor_plain` to leave highlighting to Typst.
+Then layout.rs maps blocks
 to fixed Typst templates. Strings use Typst literal quoting. Its World in
 world.rs exposes only generated markup, registered images and fonts.
+Heading slugs become Typst labels. Only resolved fragments and supported
+external destinations become links, including on standalone images.
+Long unbroken code uses adjacent boxes so wrap points add no characters.
+Lines with runs over 24 graphemes use plain monospace text so wrapping
+works across syntax tokens.
 The helper reads local images relative to the document and never downloads
-remote images. Shared SVG generation handles display math and diagrams,
+remote images. Valid PNG, JPEG, GIF and WebP images within 1200 × 1600 pixels
+keep their original encoding. Shared SVG generation handles display math and diagrams,
 with source text as fallback. Both renderers reposition subgraph titles
 after layout. The first Mermaid block creates a native measurement context
 from the regular and bold faces selected by Typst. Diagrams share it for
 the export, and the same font catalog is passed to the compiler. Very
 long words in rich text get zero-width break opportunities at grapheme
-boundaries without changing link targets. Typst discovers system fonts and includes
-fallback fonts in the helper. Neither Typst nor GPUI crosses the process
+boundaries without changing link targets. The helper tries bundled fonts first and searches
+system fonts when a selected family or glyph is missing. Neither Typst nor GPUI crosses the process
 boundary. The default Cargo build targets the editor only.
 
 ### Settings and input
@@ -675,7 +688,7 @@ session. Preview skips active code rows. In both views a background task
 checks the opening parenthesis against the current Markdown buffer, including
 closing backticks after the caret. Inside inline code or a code block it skips
 the directory scan so Tab and Enter retain their usual behavior. Otherwise
-the task reads and sorts the requested directory once. Typing and backspacing
+the task reads and sorts all regular files and folders once, regardless of extension. Typing and backspacing
 filter the same listing in memory,
 including when the prefix changes before the scan returns.
 
@@ -683,4 +696,4 @@ The popup and keyboard use the same caret bounds as IME input. Arrow keys
 move the selection. Tab or Enter replaces the path component on both sides
 of the caret in one undoable edit. Selecting a folder starts a new lookup.
 Escape, scrolling, switching views or changing tabs drops the session and
-cancels delivery of any pending results.
+cancels delivery of any pending results. In Vim Insert mode, Escape also returns to Normal.

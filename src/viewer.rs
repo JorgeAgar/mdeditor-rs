@@ -84,15 +84,22 @@ pub fn load(path: PathBuf) -> Loaded {
     // newer than the mtime and the next live-reload poll reads it again.
     // The other order would pair the new mtime with the old content.
     let mtime = modified(&path);
-    let res = std::fs::read(&path)
+    let bytes = std::fs::read(&path);
+    (path, parse_file(bytes, mtime))
+}
+
+fn parse_file(
+    bytes: std::io::Result<Vec<u8>>,
+    mtime: Option<SystemTime>,
+) -> Result<(Document, Option<SystemTime>), String> {
+    bytes
         .map(|bytes| {
             (
                 markdown::parse_editor(&String::from_utf8_lossy(&bytes)),
                 mtime,
             )
         })
-        .map_err(|e| e.to_string());
-    (path, res)
+        .map_err(|e| e.to_string())
 }
 
 /// The file's modification time, if it can be read.
@@ -253,6 +260,24 @@ impl Tab {
             selection: None,
             hits: Hits::default(),
         }
+    }
+
+    // Return the old document so explicit reload can evict its images
+    // even when preserving an existing editing session.
+    fn reload_markdown(&mut self) -> Arc<Document> {
+        if self.dirty() {
+            return self.doc.clone();
+        }
+        let mtime = modified(&self.path);
+        let bytes = std::fs::read(&self.path);
+        if let (Some(ed), Ok(data)) = (&self.editor, &bytes)
+            && ed.buffer.text.as_bytes() == data
+        {
+            self.mtime = mtime;
+            return self.doc.clone();
+        }
+        self.editor = None;
+        self.replace(parse_file(bytes, mtime)).0
     }
 
     /// The estimated height above the viewport and of the whole document,
@@ -653,7 +678,7 @@ fn resolve_open_directory(
 pub fn prompt_open(
     directory: Option<PathBuf>,
     cx: &mut App,
-) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + use<> {
+) -> impl std::future::Future<Output = Result<Option<Vec<PathBuf>>, ()>> + use<> {
     let rx = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
@@ -661,7 +686,7 @@ pub fn prompt_open(
         prompt: Some("Open Markdown".into()),
         directory,
     });
-    async move { rx.await.ok()?.ok()? }
+    async move { rx.await.map_err(|_| ())?.map_err(|_| ()) }
 }
 
 /// Where the Open dialog starts when no viewer can suggest a directory.
@@ -688,6 +713,7 @@ pub struct Viewer {
     /// Where the context menu is open, in window coordinates.
     menu: Option<Point<Pixels>>,
     completion: Option<Box<completion::Completion>>,
+    open_error: bool,
     /// Code block whose copy button is showing the "copied" check mark (`Tab::id`, block `Key`).
     copied_code: Option<(u64, selection::Key)>,
     copied_code_task: Option<gpui::Task<()>>,
@@ -746,6 +772,7 @@ impl Viewer {
             selecting: None,
             menu: None,
             completion: Default::default(),
+            open_error: false,
             copied_code: None,
             copied_code_task: None,
         };
@@ -818,15 +845,30 @@ impl Viewer {
         cx.notify();
     }
 
+    pub fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.open_error = true;
+        cx.notify();
+    }
+
     /// Scrolls the tab showing `path` (the current tab for `None`) to the
     /// heading whose slug is `anchor`, wherever it's nested.
     pub fn scroll_to_anchor(&mut self, path: Option<&Path>, anchor: &str, cx: &mut Context<Self>) {
-        self.jump(path, |blocks| links::heading_place(blocks, anchor), cx);
+        self.jump(
+            path,
+            Some(anchor),
+            |blocks| links::heading_place(blocks, anchor),
+            cx,
+        );
     }
 
     /// Scrolls the current tab to the definition of the footnote `label`.
     pub fn scroll_to_footnote(&mut self, label: &str, cx: &mut Context<Self>) {
-        self.jump(None, |blocks| links::footnote_place(blocks, label), cx);
+        self.jump(
+            None,
+            None,
+            |blocks| links::footnote_place(blocks, label),
+            cx,
+        );
     }
 
     /// Scrolls the tab showing `path` (the current tab for `None`) to the
@@ -834,6 +876,7 @@ impl Viewer {
     fn jump(
         &mut self,
         path: Option<&Path>,
+        anchor: Option<&str>,
         find: impl FnOnce(&[Block]) -> Option<Place>,
         cx: &mut Context<Self>,
     ) {
@@ -845,6 +888,16 @@ impl Viewer {
             None => self.tabs.active_mut(),
         };
         let Some(tab) = tab else { return };
+        if let Some(anchor) = anchor
+            && let Some(ed) = tab.editor.as_mut().filter(|e| e.source)
+        {
+            if let Some(at) = markdown::heading_offset(&ed.buffer.text, anchor) {
+                ed.buffer.goto(at, false);
+                ed.reveal = true;
+                cx.notify();
+            }
+            return;
+        }
         if tab.live().is_some() {
             tab.preview();
         }
@@ -1626,7 +1679,7 @@ impl Render for Viewer {
                 });
             }
         }
-        let notice = self.tabs.active().is_some_and(|t| t.warning.is_some());
+        let notice = self.open_error || self.tabs.active().is_some_and(|t| t.warning.is_some());
         let viewport = if notice {
             self.tabs
                 .active()
@@ -1909,12 +1962,10 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &Reload, window, cx| {
                 if let Some(tab) = this.tabs.active_mut() {
-                    if tab.dirty() || tab.path.as_os_str().is_empty() {
+                    if tab.path.as_os_str().is_empty() {
                         return;
                     }
-                    tab.editor = None;
-                    let (_, res) = load(tab.path.clone());
-                    let (old, _) = tab.replace(res);
+                    let old = tab.reload_markdown();
                     // An explicit reload reads every image again.
                     forget_images([&old, &tab.doc], &tab.base_dir, None, Some(window), cx);
                     cx.notify();

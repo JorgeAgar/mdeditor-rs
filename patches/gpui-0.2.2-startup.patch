@@ -1,3 +1,18 @@
+diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/Cargo.toml gpui-0.2.2-mdview/Cargo.toml
+--- gpui-0.2.2/Cargo.toml
++++ gpui-0.2.2-mdview/Cargo.toml
+@@ -278,6 +278,11 @@
+ version = "0.2.2"
+ package = "gpui_http_client"
+ 
++# mdview: decode AVIF inside the existing background image loader.
++[dependencies.avif-decode]
++version = "3"
++default-features = false
++
+ [dependencies.image]
+ version = "0.25.1"
+ 
 diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/app/test_context.rs gpui-0.2.2-mdview/src/app/test_context.rs
 --- gpui-0.2.2/src/app/test_context.rs
 +++ gpui-0.2.2-mdview/src/app/test_context.rs
@@ -49,6 +64,80 @@ diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/app.r
      /// Asynchronously load an asset, if the asset hasn't finished loading this will return None.
      ///
      /// Note that the multiple calls to this method will only result in one `Asset::load` call at a
+diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/elements/img.rs gpui-0.2.2-mdview/src/elements/img.rs
+--- gpui-0.2.2/src/elements/img.rs
++++ gpui-0.2.2-mdview/src/elements/img.rs
+@@ -598,7 +598,7 @@
+         let svg_renderer = cx.svg_renderer();
+         let asset_source = cx.asset_source().clone();
+         async move {
+-            let bytes = match source.clone() {
++            let mut bytes = match source.clone() {
+                 Resource::Path(uri) => fs::read(uri.as_ref())?,
+                 Resource::Uri(uri) => {
+                     let mut response = client
+@@ -631,6 +631,17 @@
+                 }
+             };
+ 
++            // mdview: Both format detection and the decoder expect the AVIF
++            // brand first. Some HEIF containers list it as compatible instead.
++            if matches!(bytes.get(4..12), Some(b"ftypmif1" | b"ftypavis")) {
++                let end = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
++                if bytes.get(16..end).is_some_and(|brands| {
++                    brands.chunks_exact(4).any(|brand| brand == b"avif")
++                }) {
++                    bytes[8..12].copy_from_slice(b"avif");
++                }
++            }
++
+             let data = if let Ok(format) = image::guess_format(&bytes) {
+                 let data = match format {
+                     ImageFormat::Gif => {
+@@ -677,8 +688,12 @@
+                         }
+                     }
+                     _ => {
+-                        let mut data =
+-                            image::load_from_memory_with_format(&bytes, format)?.into_rgba8();
++                        // mdview: image's default AVIF feature only encodes.
++                        let mut data = if format == ImageFormat::Avif {
++                            decode_avif(&bytes)?
++                        } else {
++                            image::load_from_memory_with_format(&bytes, format)?.into_rgba8()
++                        };
+ 
+                         // Convert from RGBA to BGRA.
+                         for pixel in data.chunks_exact_mut(4) {
+@@ -765,3 +780,28 @@
+         Self::Image(Arc::new(value))
+     }
+ }
++
++// mdview: convert the decoded still, including alpha and high-bit-depth images.
++fn decode_avif(bytes: &[u8]) -> Result<image::RgbaImage, ImageCacheError> {
++    use avif_decode::{Decoder, Image};
++    let decoded = Decoder::from_avif(bytes)
++        .and_then(Decoder::to_image)
++        .context("decoding AVIF")?;
++    macro_rules! convert {
++        ($img:expr, $p:ident, $channels:expr) => {
++            ImageBuffer::from_fn($img.width() as u32, $img.height() as u32, |x, y| {
++                let $p = $img[(x as usize, y as usize)];
++                Rgba($channels)
++            })
++        };
++    }
++    let high = |n: u16| (n >> 8) as u8;
++    Ok(match decoded {
++        Image::Rgb8(i) => convert!(i, p, [p.r, p.g, p.b, 255]),
++        Image::Rgba8(i) => convert!(i, p, [p.r, p.g, p.b, p.a]),
++        Image::Gray8(i) => convert!(i, p, [p.value(), p.value(), p.value(), 255]),
++        Image::Rgb16(i) => convert!(i, p, [high(p.r), high(p.g), high(p.b), 255]),
++        Image::Rgba16(i) => convert!(i, p, [high(p.r), high(p.g), high(p.b), high(p.a)]),
++        Image::Gray16(i) => convert!(i, p, [high(p.value()), high(p.value()), high(p.value()), 255]),
++    })
++}
 diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/elements/list.rs gpui-0.2.2-mdview/src/elements/list.rs
 --- gpui-0.2.2/src/elements/list.rs
 +++ gpui-0.2.2-mdview/src/elements/list.rs
@@ -1246,6 +1335,20 @@ diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platf
  
          let resource_database = x11rb::resource_manager::new_from_default(&xcb_connection)
              .context("Failed to create resource database")?;
+@@ -457,8 +463,11 @@
+                 move |event, _, client| match event {
+                     XDPEvent::WindowAppearance(appearance) => {
+                         client.with_common(|common| common.appearance = appearance);
+-                        for window in client.0.borrow_mut().windows.values_mut() {
+-                            window.window.set_appearance(appearance);
++                        // mdview: redraw can re-enter the client to update the cursor.
++                        let windows: Vec<_> = client.0.borrow().windows.values()
++                            .map(|w| w.window.clone()).collect();
++                        for mut window in windows {
++                            window.set_appearance(appearance);
+                         }
+                     }
+                     XDPEvent::CursorTheme(_) | XDPEvent::CursorSize(_) => {
 diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platform/mac/platform.rs gpui-0.2.2-mdview/src/platform/mac/platform.rs
 --- gpui-0.2.2/src/platform/mac/platform.rs
 +++ gpui-0.2.2-mdview/src/platform/mac/platform.rs

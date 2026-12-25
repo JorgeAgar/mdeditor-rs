@@ -310,9 +310,18 @@ impl Viewer {
     }
 
     pub(super) fn notice(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = self.tabs.active().unwrap();
-        let theme_text = tab.warning.clone().unwrap_or_default();
+        let theme_text = if self.open_error {
+            "Could not open the file dialog".into()
+        } else {
+            self.tabs
+                .active()
+                .and_then(|tab| tab.warning.clone())
+                .unwrap_or_default()
+        };
         div()
+            .when(self.open_error, |d| {
+                d.debug_selector(|| "open-error".into())
+            })
             .flex()
             .items_center()
             .px_3()
@@ -326,10 +335,12 @@ impl Viewer {
                     .cursor_pointer()
                     .child("Dismiss")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(t) = this.tabs.active_mut() {
+                        if this.open_error {
+                            this.open_error = false;
+                        } else if let Some(t) = this.tabs.active_mut() {
                             t.warning = None;
-                            cx.notify();
                         }
+                        cx.notify();
                     })),
             )
     }

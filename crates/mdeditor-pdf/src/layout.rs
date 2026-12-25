@@ -38,6 +38,18 @@ pub fn document(doc: &Document, opts: &Options) -> Page {
 #show heading: set text(fill: rgb("#16385b"))
 #show link: set text(fill: rgb("#165fa3"))
 #show raw: set text(font: ({}, "DejaVu Sans Mono"), size: 9pt)
+// Boxes allow wrapping without putting invisible characters in copied code.
+#show raw.line: it => {{
+  let parts = it.text.matches(regex("\\S+|\\s+"))
+  if not parts.any(p => p.text.clusters().len() > 24) {{ return it.body }}
+  // One long run may span several syntax tokens.
+  for part in parts {{
+    let glyphs = part.text.clusters()
+    if glyphs.len() <= 24 {{ text(part.text) }} else {{
+      for chunk in glyphs.chunks(12) {{ box(text(chunk.join())) }}
+    }}
+  }}
+}}
 #set table(stroke: 0.5pt + rgb("#c7d0db"), inset: 5pt)
 "##,
         opts.paper,
@@ -46,18 +58,57 @@ pub fn document(doc: &Document, opts: &Options) -> Page {
         opts.mono.repr()
     )
     .unwrap();
-    page.blocks(&doc.blocks, opts);
+    let mut headings = std::collections::HashSet::new();
+    collect_headings(&doc.blocks, &mut headings);
+    page.blocks(&doc.blocks, opts, &headings);
     page
 }
 
-fn rich(text: &RichText) -> String {
+type Headings<'a> = std::collections::HashSet<&'a str>;
+
+fn collect_headings<'a>(blocks: &'a [Block], headings: &mut Headings<'a>) {
+    for block in blocks {
+        match block {
+            Block::Heading { slug, .. } => {
+                headings.insert(slug);
+            }
+            Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
+                collect_headings(blocks, headings)
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    collect_headings(&item.blocks, headings);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn target(url: &str, headings: &Headings) -> Option<String> {
+    if let Some(anchor) = url.strip_prefix('#').filter(|s| !s.is_empty()) {
+        let id = percent_encoding::percent_decode_str(anchor)
+            .decode_utf8()
+            .ok()?
+            .to_lowercase();
+        return headings
+            .contains(id.as_str())
+            .then(|| format!("label({})", id.repr()));
+    }
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|p| url.starts_with(p))
+        .then(|| url.repr().to_string())
+}
+
+fn rich(text: &RichText, headings: &Headings) -> String {
     let mut out = String::new();
     for span in &text.spans {
-        let value = wrap_long_words(&text.text[span.range.clone()]);
+        let value = &text.text[span.range.clone()];
         let mut expr = if span.style & CODE != 0 {
             format!("raw({})", value.repr())
         } else {
-            format!("text({})", value.repr())
+            format!("text({})", wrap_long_words(value).repr())
         };
         for (style, func) in [(BOLD, "strong"), (ITALIC, "emph"), (STRIKE, "strike")] {
             if span.style & style != 0 {
@@ -65,11 +116,9 @@ fn rich(text: &RichText) -> String {
             }
         }
         if let Some(Link::Url(url)) = span.link.and_then(|i| text.links.get(i as usize))
-            && ["https://", "http://", "mailto:"]
-                .iter()
-                .any(|p| url.starts_with(p))
+            && let Some(dest) = target(url, headings)
         {
-            expr = format!("link({}, {expr})", url.repr());
+            expr = format!("link({dest}, {expr})");
         }
         write!(out, "#{expr}").unwrap();
     }
@@ -282,14 +331,17 @@ impl Page {
         .unwrap();
     }
 
-    fn blocks(&mut self, blocks: &[Block], opts: &Options) {
+    fn blocks(&mut self, blocks: &[Block], opts: &Options, headings: &Headings) {
         for block in blocks {
             let out = &mut self.source;
             match block {
-                Block::Heading { level, text, .. } => {
-                    write!(out, "#heading(level: {level})[{}]", rich(text)).unwrap()
+                Block::Heading { level, text, slug } => {
+                    write!(out, "#heading(level: {level})[{}]", rich(text, headings)).unwrap();
+                    if !slug.is_empty() {
+                        write!(out, "#label({})", slug.repr()).unwrap();
+                    }
                 }
-                Block::Paragraph(text) => out.push_str(&rich(text)),
+                Block::Paragraph(text) => out.push_str(&rich(text, headings)),
                 Block::Rule => out.push_str("#line(length: 100%)"),
                 Block::Code { lang, code, .. } => write!(
                     out,
@@ -303,12 +355,12 @@ impl Page {
                     if let Some(kind) = callout {
                         write!(out, "#strong[{:?}] ", kind).unwrap();
                     }
-                    self.blocks(blocks, opts);
+                    self.blocks(blocks, opts, headings);
                     self.source.push(']');
                 }
                 Block::Footnote { label, blocks } => {
                     write!(out, "#super({}) ", label.repr()).unwrap();
-                    self.blocks(blocks, opts);
+                    self.blocks(blocks, opts, headings);
                 }
                 Block::List { start, items } => {
                     if let Some(n) = start {
@@ -325,7 +377,7 @@ impl Page {
                                 r#"#text("[ ] ")"#
                             });
                         }
-                        self.blocks(&item.blocks, opts);
+                        self.blocks(&item.blocks, opts, headings);
                         self.source.push_str("],");
                     }
                     self.source.push(')');
@@ -345,11 +397,11 @@ impl Page {
                     }
                     out.push_str("),table.header(");
                     for cell in header {
-                        write!(out, "[#strong[{}]],", rich(cell)).unwrap();
+                        write!(out, "[#strong[{}]],", rich(cell, headings)).unwrap();
                     }
                     out.push_str("),");
                     for cell in rows.iter().flatten() {
-                        write!(out, "[{}],", rich(cell)).unwrap();
+                        write!(out, "[{}],", rich(cell, headings)).unwrap();
                     }
                     out.push(')');
                 }
@@ -377,11 +429,18 @@ impl Page {
                         } else {
                             &image.alt
                         };
+                        let dest = image.link.as_deref().and_then(|url| target(url, headings));
+                        if let Some(ref url) = dest {
+                            write!(self.source, "#link({url})[").unwrap();
+                        }
                         if let Some(pic) = local(&opts.base, &image.url) {
-                            self.picture(pic, alt, opts)
+                            self.picture(pic, alt, opts);
                         } else {
                             write!(self.source, "#text({})", format!("[Image: {alt}]").repr())
                                 .unwrap()
+                        }
+                        if dest.is_some() {
+                            self.source.push(']');
                         }
                         self.source.push('\n');
                     }
@@ -408,6 +467,28 @@ mod tests {
                 paper: "a4",
             },
         )
+    }
+
+    #[test]
+    fn links_and_code_survive_export() {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::new(8, 8)
+            .save(dir.path().join("b.png"))
+            .unwrap();
+        let token = "abcdef".repeat(30);
+        let page = sample(
+            dir.path(),
+            &format!(
+                "[![b](b.png)](https://example.org)\n\n[![remote](https://example.org/b.png)](https://example.org/runs)\n\n[Go](#Section) [nested](#section-1) [missing](#absent)\n\n## Section\n\n> - parent\n>   ## Section\n\n`{token}`\n\n```txt\n{token}\n```"
+            ),
+        );
+        assert!(page.source.contains("https://example.org\""));
+        assert!(page.source.contains("https://example.org/runs"));
+        assert_eq!(page.source.matches("link(label(").count(), 2);
+        assert_eq!(page.source.matches("#label(").count(), 2);
+        assert!(!page.source.contains("absent"));
+        assert!(!page.source.contains("\u{200b}".repr().trim_matches('"')));
+        assert!(crate::world::compile(page).unwrap().starts_with(b"%PDF-"));
     }
 
     #[test]
@@ -616,7 +697,7 @@ fn long_unbroken_words_can_wrap_without_changing_link_targets() {
     let Block::Paragraph(t) = &doc.blocks[0] else {
         panic!()
     };
-    let code = rich(t);
+    let code = rich(t, &Headings::new());
     assert!(code.contains(&url));
     assert!(!code.contains(&format!("text({})", word.repr())));
     assert!(code.contains("\u{200b}".repr().trim_matches('"')));
