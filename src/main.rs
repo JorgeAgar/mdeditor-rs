@@ -83,15 +83,7 @@ fn main() {
         tx.clone(),
     );
     app.run(move |cx: &mut App| {
-        let (loaded, preferences) = preload.join().unwrap_or_else(|_| {
-            let _ = std::thread::Builder::new().spawn(|| {
-                let _ = std::io::Write::write_all(
-                    &mut std::io::stderr(),
-                    b"mdeditor: preload thread panicked; starting with default preferences\n",
-                );
-            });
-            Default::default()
-        });
+        let (loaded, preferences) = preload.join().unwrap_or_default();
         preferences.install(cx);
         #[cfg(not(target_os = "macos"))]
         cx.on_window_closed(|cx| {
