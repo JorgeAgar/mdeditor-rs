@@ -1118,6 +1118,36 @@ fn fallback_skips_excluded_faces_and_needs_a_base() {
 }
 
 #[test]
+fn fallback_preserves_insertion_order_tie_breaking_across_equal_ranks() {
+    let mut db = Database::new();
+    let base = face(
+        &mut db,
+        "Main-Regular",
+        "Test Sans",
+        Style::Normal,
+        400,
+        false,
+    );
+    let first = face(
+        &mut db,
+        "AMS-Regular",
+        "Alpha Symbols",
+        Style::Normal,
+        400,
+        false,
+    );
+    let _second = face(
+        &mut db,
+        "AMS-Regular",
+        "Beta Symbols",
+        Style::Normal,
+        400,
+        false,
+    );
+    assert_eq!(fallback(db, CHECK, base), Some(first));
+}
+
+#[test]
 fn fallback_avoids_mismatched_style_latin_takeover_and_preserves_italics_end_to_end() {
     // When an upright symbol face (lacking Latin) and an upright full-Latin
     // face in the same family both have `→`, prefer the symbol face so usvg
