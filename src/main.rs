@@ -155,8 +155,16 @@ fn serve_paths(
             .or_else(viewer::default_open_directory);
         let chosen = viewer::prompt_open(dir, cx);
         let tx = tx.clone();
-        cx.spawn(async move |_| {
-            if let Some(paths) = chosen.await {
+        let viewer = open_tracked.borrow().1.clone();
+        cx.spawn(async move |cx| {
+            let paths = match chosen.await {
+                Ok(paths) => paths,
+                Err(()) => {
+                    viewer.update(cx, Viewer::open_failed).ok();
+                    return;
+                }
+            };
+            if let Some(paths) = paths {
                 let paths: Vec<_> = viewer::openable(paths).collect();
                 if !paths.is_empty() {
                     tx.unbounded_send(paths).ok();

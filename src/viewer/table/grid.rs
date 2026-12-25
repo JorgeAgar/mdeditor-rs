@@ -119,11 +119,56 @@ fn clipboard_grid(text: &str) -> Option<Matrix> {
             );
         }
     }
-    text.contains('\t').then(|| {
-        text.lines()
-            .map(|s| s.split('\t').map(encode).collect())
-            .collect()
-    })
+    if !text.contains('\t') {
+        return None;
+    }
+    let literal = || {
+        Some(
+            text.lines()
+                .map(|line| line.split('\t').map(encode).collect())
+                .collect(),
+        )
+    };
+    if !text.contains('"') {
+        return literal();
+    }
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut chars = text.chars().peekable();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                field.push('"');
+                chars.next();
+            }
+            '"' if quoted => {
+                if !matches!(chars.peek(), None | Some('\t' | '\r' | '\n')) {
+                    return literal();
+                }
+                quoted = false;
+            }
+            '"' if field.is_empty() => quoted = true,
+            '\t' | '\n' | '\r' if !quoted => {
+                row.push(encode(&field));
+                field.clear();
+                if c != '\t' {
+                    if c == '\r' && chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    rows.push(std::mem::take(&mut row));
+                }
+            }
+            _ => field.push(c),
+        }
+    }
+    if quoted {
+        return literal();
+    }
+    row.push(encode(&field));
+    rows.push(row);
+    Some(rows)
 }
 
 impl Cell {
@@ -287,8 +332,15 @@ impl Tab {
             } else if let Some(grid) = grid {
                 self.paste_grid(grid.corner(), vec![vec![encode(&text)]]);
             } else {
+                let range = b.selection();
+                let (mut value, pad) = cell_input(b, live.range.start, &range, &text);
+                let head = range.start + value.len();
+                if pad {
+                    value.push(' ');
+                }
                 let b = &mut self.editor.as_mut().unwrap().buffer;
-                b.edit(b.selection(), &encode(&text));
+                b.edit(range, &value);
+                b.goto(head, false);
                 self.update_live();
             }
             return true;
@@ -366,7 +418,7 @@ impl Tab {
         true
     }
 
-    pub(in crate::viewer) fn drag_grid(&mut self, p: Point<Pixels>, vim: bool) -> bool {
+    pub(in crate::viewer) fn drag_grid(&mut self, p: Point<Pixels>, vim: bool, zoom: f32) -> bool {
         let Some(live) = self.live() else {
             return false;
         };
@@ -386,7 +438,7 @@ impl Tab {
         let Some(bounds) = self.list.bounds_for_item(ix) else {
             return true;
         };
-        let max_width = render::table_width(&self.doc.blocks[self.rows[first].block()]);
+        let max_width = render::table_width(&self.doc.blocks[self.rows[first].block()], zoom);
         let gutter = if vim && self.editor.is_some() {
             32.
         } else {
@@ -502,6 +554,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let vim = self.vim_enabled();
+        let zoom = self.zoom_factor();
         if let Some(tab) = self.tabs.active_mut()
             && tab
                 .live()
@@ -509,7 +562,7 @@ impl Viewer {
                 .is_some_and(|g| g.drag.is_some())
         {
             if tab.list.viewport_bounds().contains(&e.position) {
-                tab.drag_grid(e.position, vim);
+                tab.drag_grid(e.position, vim, zoom);
                 tab.drop_grid();
             } else {
                 tab.cancel_grid_drag();
@@ -570,6 +623,26 @@ mod tests {
         assert_eq!(
             toggle_cell_marker("**a** and **b**", "**"),
             "****a** and **b****"
+        );
+    }
+
+    #[test]
+    fn quoted_spreadsheet_cells() {
+        assert_eq!(
+            clipboard_grid("\"Line 1\r\nLine 2\"\t\"Done \"\"ok\"\"\"\r\n").unwrap(),
+            [["Line 1<br>Line 2", "Done \"ok\""]]
+        );
+    }
+
+    #[test]
+    fn literal_quotes_in_unquoted_tsv() {
+        assert_eq!(
+            clipboard_grid("\"5 degrees\t20").unwrap(),
+            [["\"5 degrees", "20"]]
+        );
+        assert_eq!(
+            clipboard_grid("\"5\" degrees\t20").unwrap(),
+            [["\"5\" degrees", "20"]]
         );
     }
 }

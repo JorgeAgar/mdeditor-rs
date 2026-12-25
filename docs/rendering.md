@@ -28,7 +28,7 @@ flowchart LR
     E -->|"Code"| K
     K --> GPU
     A --> GPU
-    E -->|"HTTP(S) images, async + cached"| H["http.rs → GPUI image loader"]
+    E -->|"HTTP(S) images including AVIF, async + cached"| H["http.rs → GPUI image loader"]
     E -->|"layout + paint"| GPU["GPU frame"]
 ```
 
@@ -44,7 +44,8 @@ When the rule has focus the caret overlay draws a line after the editable
 markers. Leaving the row shows the full-width divider.
 
 Top-level tables keep their virtual rows while editing. The renderer sizes
-the grid using the header and up to 16 body rows. Only the active cell
+the grid using the header and up to 16 body rows. Drawing, clicks and drag
+selection share the same zoom-adjusted column widths. Only the active cell
 receives the editor overlay. On demand, `markdown::table_cells` returns
 the source ranges between unescaped pipes, excluding padding. The header
 and body share a column count. Navigation skips the alignment line.
@@ -64,7 +65,9 @@ the corresponding columns during column moves.
 
 Copy serializes a rectangle as Markdown with its first row as the header.
 Paste accepts Markdown tables or tab-separated values, growing the table
-from the top left of the selection. Cut, Delete, bold, italic, paste and
+from the top left of the selection. Quoted spreadsheet fields retain tabs
+and encode embedded line breaks as `<br>`. Typing and pasting both pad a
+trailing backslash before a compact cell separator. Cut, Delete, bold, italic, paste and
 reorder each use one buffer edit. Undo restores the original source bytes.
 
 For prose, `viewer/live.rs` replaces one row with wrapped Markdown.

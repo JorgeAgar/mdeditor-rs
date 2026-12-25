@@ -8,6 +8,7 @@ This guide is for people and AI agents. Agents: also read
 You need:
 
 - **Rust**, recent stable (the code uses edition 2024 and `let` chains).
+- **NASM** on x86 and x86-64 for the AVIF decoder. Put `nasm` on PATH.
 - **Linux system libraries** for GPUI: Wayland and/or X11 client libraries,
   `libxkbcommon`, `fontconfig`, `freetype2`, and a Vulkan loader. Arch:
   `sudo pacman -S wayland libxkbcommon libxcb fontconfig freetype2 vulkan-icd-loader`.

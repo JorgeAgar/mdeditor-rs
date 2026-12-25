@@ -129,6 +129,7 @@ impl State {
             });
             self.repeat = key.into();
             self.typed.clear();
+            self.after_caret = 0;
         }
         let ranges: Vec<_> = if kind == Kind::Block {
             rows.clone().map(|r| self.selection(b, r)).collect()
@@ -197,7 +198,7 @@ impl State {
                 b.edit(span.clone(), &value);
             }
             if key == "c" {
-                self.insert = Some(span.start);
+                self.insert = Some(super::Insertion::new(b, span.start));
                 if kind == Kind::Block {
                     self.block_rows = rows.len() - 1;
                 }

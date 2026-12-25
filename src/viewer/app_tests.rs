@@ -7199,3 +7199,219 @@ fn image_completion_pending_scan_uses_latest_prefix() {
     cx.simulate_keystrokes("ctrl-y");
     assert_eq!(image_buffer(&v, cx), "![test](img.png)");
 }
+
+#[test]
+fn vertical_motion_restores_column_after_short_line() {
+    let (v, cx, _dir) = image_source_doc("abcdefghij\nx\nABCDEFGHIJ");
+    cx.simulate_keystrokes("right right right right right right right down down");
+    cx.simulate_input("Z");
+    assert!(image_buffer(&v, cx).ends_with("ABCDEFGZHIJ"));
+}
+
+#[test]
+fn vim_vertical_motion_restores_column_after_short_line() {
+    let (v, cx, _dir) = vim_preview_doc("abcdefghij\nx\nABCDEFGHIJ");
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("l l l l l l l j 1 j i");
+    cx.simulate_input("Z");
+    assert!(image_buffer(&v, cx).ends_with("ABCDEFGZHIJ"));
+}
+
+#[test]
+fn source_respects_fences_and_quoted_lists() {
+    let (v, cx, _dir) = image_source_doc("```txt\n  * literal\n```");
+    cx.simulate_keystrokes("down end enter");
+    assert_eq!(image_buffer(&v, cx), "```txt\n  * literal\n  \n```");
+    let (v, cx, _dir) = image_source_doc("~~~\n    printf example\n~~~");
+    cx.simulate_keystrokes("down end enter");
+    assert_eq!(image_buffer(&v, cx), "~~~\n    printf example\n    \n~~~");
+    let (v, cx, _dir) = image_source_doc("> - Parent\n> - Child");
+    cx.simulate_keystrokes("down end tab");
+    assert!(image_buffer(&v, cx).ends_with(">     - Child"));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(image_buffer(&v, cx).ends_with("> - Child"));
+}
+
+#[test]
+fn unchanged_reload_keeps_source_and_undo() {
+    let (v, cx, _dir) = image_source_doc("saved");
+    cx.simulate_input("new");
+    cx.dispatch_action(Save);
+    cx.run_until_parked();
+    cx.dispatch_action(Reload);
+    assert!(with_tab(&v, cx, |t| t.editing() && !t.dirty()));
+    cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-z");
+    assert_eq!(image_buffer(&v, cx), "saved");
+}
+
+#[test]
+fn vim_dot_repeats_auto_pair() {
+    let (v, cx, _dir) = vim_preview_doc("first\nsecond");
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("shift-a ( escape j .");
+    assert_eq!(image_buffer(&v, cx), "first()\nsecond()");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        "first()\nsecond".len()
+    );
+}
+
+#[test]
+fn vim_escape_dismisses_completion_and_leaves_insert() {
+    let (v, cx, dir) = vim_preview_doc("");
+    std::fs::write(dir.join("cat.png"), []).unwrap();
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("i");
+    start_image(cx);
+    cx.simulate_input("ca");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("image-completions").is_some());
+    cx.simulate_keystrokes("escape j");
+    assert_eq!(image_buffer(&v, cx), "![test](ca)");
+}
+
+#[test]
+fn compact_cell_paste_protects_separator() {
+    let dir = TempDir::new("compact");
+    let path = dir.join("a.md");
+    std::fs::write(&path, "|A|B|\n|---|---|\n|x|y|").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("\\".into()));
+    cx.simulate_keystrokes("end ctrl-v");
+    assert!(image_buffer(&v, cx).starts_with("|A\\ |B|"));
+}
+
+#[test]
+fn preview_decodes_avif_still() {
+    let dir = TempDir::new("avif");
+    let path = normalize(&dir).join("red.avif");
+    image::RgbImage::from_pixel(16, 16, image::Rgb([255, 0, 0]))
+        .save(&path)
+        .unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[16..20].copy_from_slice(b"avif");
+    bytes[8..12].copy_from_slice(b"mif1");
+    let compatible = path.with_file_name("compatible.avif");
+    std::fs::write(&compatible, bytes).unwrap();
+    let doc = dir.join("a.md");
+    std::fs::write(&doc, "![red](red.avif)\n\n![red](compatible.avif)").unwrap();
+    let (_v, cx) = open(vec![load(doc)]);
+    cx.run_until_parked();
+    assert!(matches!(
+        cached_image(cx, &compatible),
+        Some(Ok(([0..=8, 0..=8, 245..=255, 255], _)))
+    ));
+    assert!(matches!(
+        cached_image(cx, &path),
+        Some(Ok(([0..=8, 0..=8, 245..=255, 255], _)))
+    ));
+}
+
+#[test]
+fn completion_keeps_fragment_and_query() {
+    let (v, cx, _dir) = image_source_doc("![test](old.png?q#anchor)");
+    with_tab(&v, cx, |t| t.editor.as_mut().unwrap().buffer.goto(8, false));
+    cx.simulate_keystrokes("i");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    assert_eq!(image_buffer(&v, cx), "![test](img.png?q#anchor)");
+}
+
+#[test]
+fn source_anchor_uses_current_text() {
+    let (v, cx, dir) = image_source_doc("# A\n\n## Destination");
+    cx.simulate_input("extra\n");
+    v.update(cx, |v, cx| {
+        v.scroll_to_anchor(Some(&dir.join("doc.md")), "destination", cx)
+    });
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        "extra\n# A\n\n".len()
+    );
+}
+
+#[test]
+fn dirty_reload_refreshes_images_only() {
+    let dir = TempDir::new("dirty-reload");
+    let image = normalize(&dir).join("pic.svg");
+    std::fs::write(&image, square_svg("red")).unwrap();
+    let path = dir.join("a.md");
+    std::fs::write(&path, "text\n\n![test](pic.svg)").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.run_until_parked();
+    assert!(matches!(cached_image(cx, &image), Some(Ok((RED, _)))));
+    cx.simulate_input("extra");
+    cx.simulate_keystrokes("escape");
+    std::fs::write(&image, square_svg("blue")).unwrap();
+    cx.dispatch_action(Reload);
+    cx.run_until_parked();
+    assert!(matches!(cached_image(cx, &image), Some(Ok((BLUE, _)))));
+    assert!(with_tab(&v, cx, |t| t.dirty()));
+    assert!(image_buffer(&v, cx).contains("extra"));
+}
+
+#[test]
+fn table_zoom_expands_columns() {
+    let doc = markdown::parse_editor("| Alpha | Beta |\n| --- | --- |\n| One | Two |");
+    let width = |zoom| render::table_width(&doc.blocks[0], zoom);
+    assert!(width(1.5) > width(1.));
+    assert!(width(1.5) < width(2.));
+}
+
+#[test]
+fn source_preserves_quote_container_but_not_literal_greater_than() {
+    for (prefix, expected) in [("> ", "> "), ("", "")] {
+        let doc = format!("{prefix}```\n{prefix}> - literal\n{prefix}```");
+        let (v, cx, _dir) = image_source_doc(&doc);
+        cx.simulate_keystrokes("down end enter");
+        assert_eq!(
+            image_buffer(&v, cx),
+            format!("{prefix}```\n{prefix}> - literal\n{expected}\n{prefix}```")
+        );
+    }
+}
+
+#[test]
+fn source_anchor_in_quoted_list() {
+    let (v, cx, _dir) = image_source_doc("> - parent\n>   ## Inside");
+    v.update(cx, |v, cx| v.scroll_to_anchor(None, "inside", cx));
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        "> - parent\n>   ".len()
+    );
+}
+
+#[test]
+fn vim_pair_repeat_after_delete_keeps_caret_inside_pair() {
+    let (v, cx, _dir) = vim_preview_doc("x\ny");
+    cx.dispatch_action(ToggleEdit);
+    cx.simulate_keystrokes("i delete ( escape j .");
+    assert_eq!(image_buffer(&v, cx), "()\n()y");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        3
+    );
+}
+
+#[test]
+fn source_tab_does_not_rewrite_literal_lists_or_move_before_prefix() {
+    let (v, cx, _dir) = image_source_doc("```\n> - literal\n```");
+    cx.simulate_keystrokes("down end tab");
+    assert_eq!(image_buffer(&v, cx), "```\n> - literal    \n```");
+    let (v, cx, _dir) = image_source_doc("> - item");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        0
+    );
+}
+
+#[test]
+fn open_failure_with_no_active_tab() {
+    let (v, cx) = open(vec![]);
+    v.update(cx, |v, cx| v.open_failed(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("open-error").is_some());
+}

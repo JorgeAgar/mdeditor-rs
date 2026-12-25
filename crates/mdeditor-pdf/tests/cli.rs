@@ -120,3 +120,39 @@ fn file_and_stdin_can_replace_a_separate_pdf() {
         "Notes"
     );
 }
+
+#[test]
+fn copied_code_keeps_the_original_characters() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = "--project=department-reports-quarterly-archive-2026-final";
+    let chain = format!("{}THE_END", "foo.bar.baz.qux.".repeat(12));
+    let line = format!("BEGIN_{}END_OF_CODE", "1234567890_".repeat(14));
+    fs::write(
+        dir.path().join("code.md"),
+        format!("`{token}`\n\n```txt\n{line}\n```\n\n```rust\n{chain}\n```"),
+    )
+    .unwrap();
+    assert!(
+        cli()
+            .current_dir(dir.path())
+            .arg("code.md")
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Exercise the PDF text layer on systems with Poppler installed.
+    let output = match Command::new("pdftotext")
+        .current_dir(dir.path())
+        .args(["-layout", "code.pdf", "-"])
+        .output()
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        result => result.unwrap(),
+    };
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(token), "{text}");
+    let joined = text.lines().map(str::trim).collect::<String>();
+    assert!(joined.contains(&line), "{text}");
+    assert!(joined.contains(&chain), "{text}");
+}

@@ -278,6 +278,11 @@ package = "gpui-macros"
 version = "0.2.2"
 package = "gpui_http_client"
 
+# mdview: decode AVIF inside the existing background image loader.
+[dependencies.avif-decode]
+version = "3"
+default-features = false
+
 [dependencies.image]
 version = "0.25.1"
 

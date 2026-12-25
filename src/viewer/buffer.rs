@@ -21,6 +21,7 @@ pub(super) struct Buffer {
     pub text: String,
     pub lines: Vec<usize>,
     pub head: usize,
+    preferred_column: Option<usize>,
     pub anchor: usize,
     pub marked: Option<Range<usize>>,
     pub stale: bool,
@@ -104,9 +105,7 @@ impl Buffer {
     }
     pub fn vertical(&self, delta: isize) -> usize {
         let row = self.row(self.head);
-        let col = self.text[self.lines[row]..self.head]
-            .graphemes(true)
-            .count();
+        let col = self.preferred_column.unwrap_or_else(|| self.column());
         let dest = self.line(row.saturating_add_signed(delta).min(self.lines.len() - 1));
         self.text[dest.clone()]
             .grapheme_indices(true)
@@ -114,7 +113,24 @@ impl Buffer {
             .map_or(dest.end, |(i, _)| dest.start + i)
     }
 
+    fn column(&self) -> usize {
+        self.text[self.lines[self.row(self.head)]..self.head]
+            .graphemes(true)
+            .count()
+    }
+
+    pub fn move_vertical(&mut self, delta: isize, extend: bool) {
+        self.goto_vertical(self.vertical(delta), extend);
+    }
+
+    pub fn goto_vertical(&mut self, at: usize, extend: bool) {
+        let column = self.preferred_column.unwrap_or_else(|| self.column());
+        self.goto(at, extend);
+        self.preferred_column = Some(column);
+    }
+
     pub fn goto(&mut self, at: usize, extend: bool) {
+        self.preferred_column = None;
         self.marked = None;
         self.head = at;
         if !extend {
@@ -186,6 +202,18 @@ impl Buffer {
             self.history_bytes -= c.old.len() + c.new.len();
         }
         self.apply(range, insert, self.serial);
+    }
+
+    // Include inserted closing delimiters even when a deletion or selection
+    // replacement changed the amount of original text after the caret.
+    pub fn insertion_end(&self, mark: u64, start: usize) -> usize {
+        let first = self.undo.partition_point(|edit| edit.after <= mark);
+        self.undo
+            .range(first..)
+            .fold(start, |end, edit| {
+                edit.start + edit.new.len() + end.saturating_sub(edit.start + edit.old.len())
+            })
+            .max(self.head)
     }
 
     pub fn history_mark(&self) -> u64 {

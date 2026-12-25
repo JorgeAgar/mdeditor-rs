@@ -724,32 +724,55 @@ fn fallback_font(
 ) -> Option<usvg::fontdb::ID> {
     let db = &**db;
     let base = db.face(*exclude.first()?)?;
-    let base_group = base.families.first()?.0.split(' ').next()?.to_string();
-    let has_char = |id, ch| {
-        db.with_face_data(id, |data, index| {
-            ttf_parser::Face::parse(data, index)
-                .ok()
-                .and_then(|f| f.glyph_index(ch))
-                .is_some()
-        })
-        .unwrap_or(false)
-    };
-    db.faces()
-        .filter(|f| !exclude.contains(&f.id))
-        .filter(|f| has_char(f.id, c))
-        .min_by_key(|f| {
+    let base_group = base.families.first()?.0.split(' ').next()?;
+
+    // Pre-rank candidates by cheap in-memory metadata so we parse only the
+    // highest-priority font files until no remaining face can beat the best
+    // match found so far. `order` preserves exact `db.faces()` tie-breaking.
+    type Key = (bool, bool, u8, bool, bool, u16, usize);
+    let mut candidates: Vec<(Key, usvg::fontdb::ID)> = db
+        .faces()
+        .enumerate()
+        .filter(|(_, f)| !exclude.contains(&f.id))
+        .map(|(order, f)| {
             let family = f.families.first().map_or("", |f| f.0.as_str());
             let style = style_distance(f.style, base.style);
-            (
+            let lower_bound = (
                 f.monospaced || family.contains("Mono"),
-                style > 0 && has_char(f.id, 'a'),
+                false,
                 style,
-                !family.starts_with(&base_group),
+                !family.starts_with(base_group),
                 !family.contains("Symbol"),
                 f.weight.0.abs_diff(base.weight.0),
-            )
+                order,
+            );
+            (lower_bound, f.id)
         })
-        .map(|f| f.id)
+        .collect();
+    candidates.sort_unstable_by_key(|(lb, _)| *lb);
+
+    let mut best: Option<(Key, usvg::fontdb::ID)> = None;
+    for (lb, id) in candidates {
+        if best.is_some_and(|(best_key, _)| lb >= best_key) {
+            break;
+        }
+        let style = lb.2;
+        let Some(latin_takeover) = db
+            .with_face_data(id, |data, index| {
+                let face = ttf_parser::Face::parse(data, index).ok()?;
+                face.glyph_index(c)?;
+                Some(style > 0 && face.glyph_index('a').is_some())
+            })
+            .flatten()
+        else {
+            continue;
+        };
+        let actual = (lb.0, latin_takeover, lb.2, lb.3, lb.4, lb.5, lb.6);
+        if best.is_none_or(|(best_key, _)| actual < best_key) {
+            best = Some((actual, id));
+        }
+    }
+    best.map(|(_, id)| id)
 }
 
 /// How far a fallback face's style is from the label's: 0 for the same

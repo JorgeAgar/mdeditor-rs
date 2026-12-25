@@ -151,11 +151,13 @@ scripts/mutants.sh --all         # everything: about an hour, for rare audits
 ```
 
 Timings on a 12-core laptop: a change in `mdview-core` takes seconds. A change
-in `src/` takes about 6 minutes the first time, because GPUI is compiled once
-in the script's scratch worktree (under `~/.cache/mdeditor-mutants`), and well
-under a minute after that. The script never touches your working tree, and it
-caps each process with `ulimit -v`, because some mutants turn a loop into one
-that allocates without end. Run raw `cargo mutants` only through the script.
+in `src/` or `crates/mdeditor-pdf/` compiles only the affected crate using the
+`ci` profile (unoptimized dependencies, no debug info) in the script's scratch
+worktree under `~/.cache/mdeditor-mutants` (or reuses an existing `target/ci`
+directory when `CARGO_TARGET_DIR` is set), skipping unrelated workspace crates
+on every mutant. The script never touches your working tree, and it caps each
+process with `ulimit -v`, because some mutants turn a loop into one that
+allocates without end. Run raw `cargo mutants` only through the script.
 
 When a mutant survives, add a test that fails for it. If it really can't
 change any output (an *equivalent* mutant), exclude it in the workspace-root
@@ -178,16 +180,16 @@ pasted into a commit message. See [startup.md](startup.md).
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. The
-target is under 10 minutes even with an empty cache, so CI builds with the
-`ci` cargo profile (unoptimized dependencies, no debug info), builds once per
-job, and runs two Linux jobs in parallel:
+`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. To
+keep Actions compute low, CI builds with the `ci` cargo profile (unoptimized
+dependencies, no debug info) and runs one Linux job (`test`) that reuses a
+single runner and build cache for formatting, guards, clippy and all headless
+tests:
 
-- **test:** `scripts/check.sh --profile ci --no-clippy` (fmt, guards, every
-  headless test). Linux real-window tests run locally via
-  `scripts/check.sh --e2e`. The Windows job checks GPU presentation
-  and captures desktop evidence.
-- **clippy:** `cargo clippy --workspace --all-targets -D warnings`.
+- **test:** `scripts/check.sh --profile ci` (fmt, guards,
+  `cargo clippy --workspace --all-targets -D warnings`, and every headless
+  test). Linux real-window tests run locally via `scripts/check.sh --e2e`. The
+  Windows job checks GPU presentation and captures desktop evidence.
 
 To reproduce a CI failure locally: `scripts/check.sh --profile ci`.
 
@@ -196,15 +198,15 @@ alike. Bump it in its own commit. Build caches are saved only from `main`:
 pull requests restore `main`'s cache but don't save their own, so they can't
 push it out of GitHub's 10 GB per-repository cache limit.
 
-The Windows job runs on every push to `main` and on
-manual runs. On pull requests it runs only if the PR changes one of:
+The Windows job runs on manual runs, on release tags, and on pull requests or
+pushes to `main` that change one of:
 `src/platform/`, `crates/gpui/`, `patches/`, `packaging/`,
 `scripts/validation/`, `assets/icon.*`, `build.rs`, `rust-toolchain.toml`,
-`Cargo.lock`, any `Cargo.toml`, `tests/windows_cli.rs`, `.gitattributes`, or
-the `ci` and `windows` workflows. If a PR touches Windows-specific branches
-in shared code under `src/`, start the CI
-workflow by hand on the PR's branch (Actions → CI → Run workflow) to run the
-Windows job before merging.
+`Cargo.lock`, any `Cargo.toml`, `tests/windows_cli.rs`, `.gitattributes`,
+the `ci` and `windows` workflows, or Windows-specific `cfg`/`Win32` lines in
+`src/` or `crates/`. If a change still needs a Windows check without touching
+those paths, start the CI workflow by hand on the branch (Actions → CI → Run
+workflow).
 
 Mutation testing is deliberately not in CI (it's slow); see above.
 
@@ -216,7 +218,8 @@ CRLF fixture is exempt so newline handling remains tested without changing
 expected snapshots.
 
 Windows runs the full headless workspace suite and clippy, builds an optimized
-DirectX executable and smoke-tests the actual installer (install, upgrade,
+DirectX executable (`fast-release` with thin LTO in CI, full LTO `release` on
+release tags) and smoke-tests the actual installer (install, upgrade,
 installed help, uninstall). `tests/windows_cli.rs` tests binary handoff to a
 real named pipe; transport tests cover malformed frames and UTF-16 paths.
 Windows API crates are target-specific and already present in GPUI's tree;
