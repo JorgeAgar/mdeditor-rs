@@ -182,11 +182,12 @@ impl Cache {
                 .iter()
                 .filter(|(k, _)| **k != key)
                 .filter_map(|(k, s)| match s {
-                    Slot::Ready { used, .. } => Some((*used, k.clone())),
+                    Slot::Ready { used, .. } => Some((*used, k)),
                     _ => None,
                 })
-                .min_by_key(|(used, _)| *used);
-            let Some((_, k)) = oldest else { break };
+                .min_by_key(|(used, _)| *used)
+                .map(|(_, k)| k.clone());
+            let Some(k) = oldest else { break };
             if let Some(Slot::Ready { graphic, .. }) = self.slots.remove(&k) {
                 self.bytes -= bytes(&graphic.image);
                 evicted.push(graphic.image.clone());
@@ -444,12 +445,8 @@ pub fn element(
             frame.style().aspect_ratio = aspect_ratio(g.size);
             let mut viewport = div().id(ids.next()).w_full().flex().overflow_x_scroll();
             viewport.style().restrict_scroll_to_axis = Some(true);
-            div()
-                .w_full()
-                .child(
-                    viewport
-                        .child(frame.child(img(ImageSource::Render(g.image.clone())).size_full())),
-                )
+            viewport
+                .child(frame.child(img(ImageSource::Render(g.image.clone())).size_full()))
                 .into_any_element()
         }
         Show::Placeholder => match kind {
@@ -482,7 +479,7 @@ pub fn element(
                 div()
                     .font_family(rcx.mono_font.clone())
                     .text_color(t.muted)
-                    .child(SharedString::from(source.to_string())),
+                    .child(SharedString::from(source.clone())),
             )
             .into_any_element(),
     }
@@ -689,11 +686,7 @@ fn mermaid_svg(
         mermaid_config(theme, ui_font),
         fonts.measure.as_ref(),
     )
-    .map(|svg| align_flowchart_titles(&svg, theme))
-}
-
-fn align_flowchart_titles(svg: &str, theme: &Theme) -> String {
-    mdeditor_graphics::align_flowchart_titles(svg, &hex(theme.bar_bg))
+    .map(|svg| mdeditor_graphics::align_flowchart_titles(&svg, &hex(theme.bar_bg)))
 }
 
 /// Math SVGs contain only paths, so they need no fonts.

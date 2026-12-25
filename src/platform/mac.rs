@@ -1,7 +1,7 @@
 //! LaunchServices delivers file-open events separately from argv on macOS.
 use std::path::PathBuf;
 
-pub fn finder_paths(urls: Vec<String>) -> Vec<PathBuf> {
+fn finder_paths(urls: Vec<String>) -> Vec<PathBuf> {
     urls.into_iter()
         .filter_map(|url| reqwest::Url::parse(&url).ok()?.to_file_path().ok())
         .collect()

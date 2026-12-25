@@ -140,10 +140,6 @@ fn count_doc(blocks: &[Block], c: &mut Counts) {
     }
 }
 
-/// Examples where mdview's structure legitimately differs from the spec's
-/// HTML, with the reason. Everything else must match exactly.
-const STRUCTURE_EXCEPTIONS: &[(&str, usize, &str)] = &[];
-
 #[test]
 fn structure_matches_the_spec_html() {
     let mut checked = 0;
@@ -171,20 +167,10 @@ fn structure_matches_the_spec_html() {
         let mut got = Counts::default();
         count_doc(&parse_and_check(md).blocks, &mut got);
         let want = count_html(&e.html);
-        let excepted = STRUCTURE_EXCEPTIONS
-            .iter()
-            .any(|(s, n, _)| *s == e.spec && *n == e.number);
-        if (got != want) != excepted {
+        if got != want {
             failures.push(format!(
-                "{} example {} ({}): {md:?}\n  spec: {want:?}\n  ours: {got:?}{}",
-                e.spec,
-                e.number,
-                e.section,
-                if excepted {
-                    " (listed as an exception, but matches)"
-                } else {
-                    ""
-                }
+                "{} example {} ({}): {md:?}\n  spec: {want:?}\n  ours: {got:?}",
+                e.spec, e.number, e.section
             ));
         }
     }

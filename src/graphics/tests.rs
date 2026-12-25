@@ -17,7 +17,7 @@ use std::{
 use image::RgbaImage;
 
 use super::*;
-use crate::markdown::{self, Block};
+use crate::markdown;
 
 fn key(kind: Kind, source: &str, dark: bool, scale: u32) -> Key {
     cache_key(
@@ -43,9 +43,9 @@ fn ui_font() -> &'static str {
     FONT.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
         db.load_system_fonts();
-        let families: Vec<String> = db
+        let families: Vec<&str> = db
             .faces()
-            .flat_map(|f| f.families.iter().map(|(n, _)| n.clone()))
+            .flat_map(|f| f.families.iter().map(|(n, _)| n.as_str()))
             .collect();
         [
             "Inter",
@@ -56,10 +56,11 @@ fn ui_font() -> &'static str {
             "Liberation Sans",
         ]
         .iter()
-        .find(|f| families.iter().any(|n| n == *f))
-        .map(|f| f.to_string())
-        .or_else(|| families.first().cloned())
-        .unwrap_or_else(|| "sans-serif".into())
+        .find(|f| families.contains(f))
+        .copied()
+        .or_else(|| families.first().copied())
+        .unwrap_or("sans-serif")
+        .to_owned()
     })
 }
 
@@ -413,27 +414,12 @@ fn example_graphics() -> Vec<(String, Kind, String)> {
         .filter(|p| p.extension().is_some_and(|e| e == "md"))
         .collect();
     files.sort();
-    fn walk(blocks: &[Block], name: &str, out: &mut Vec<(String, Kind, String)>) {
-        for b in blocks {
-            match b {
-                Block::Math(s) => out.push((name.into(), Kind::Math, s.to_string())),
-                Block::Mermaid(s) => out.push((name.into(), Kind::Mermaid, s.to_string())),
-                Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
-                    walk(blocks, name, out)
-                }
-                Block::List { items, .. } => {
-                    for i in items {
-                        walk(&i.blocks, name, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
     for f in files {
         let doc = markdown::parse(&std::fs::read_to_string(&f).unwrap());
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        walk(&doc.blocks, &name, &mut out);
+        for (kind, src) in super::graphics_in(&doc.blocks) {
+            out.push((name.clone(), kind, src.to_string()));
+        }
     }
     out
 }
@@ -721,7 +707,7 @@ fn k(name: &str) -> Key {
     key(Kind::Math, name, false, 100)
 }
 
-fn is_ready(cache: &mut Cache, name: &str) -> bool {
+fn is_ready(cache: &Cache, name: &str) -> bool {
     matches!(cache.slots.get(&k(name)), Some(Slot::Ready { .. }))
 }
 
@@ -766,8 +752,8 @@ fn cache_evicts_least_recently_used() {
     cache.lookup(&k("c"));
     let evicted = cache.finish(k("c"), Ok(graphic(10, 1)));
     assert_eq!(evicted.len(), 1);
-    assert!(!is_ready(&mut cache, "b"));
-    assert!(is_ready(&mut cache, "a") && is_ready(&mut cache, "c"));
+    assert!(!is_ready(&cache, "b"));
+    assert!(is_ready(&cache, "a") && is_ready(&cache, "c"));
     assert_eq!(cache.bytes, 80);
     assert!(
         matches!(cache.lookup(&k("b")), Lookup::Missing),
@@ -778,7 +764,7 @@ fn cache_evicts_least_recently_used() {
     cache.lookup(&k("d"));
     let evicted = cache.finish(k("d"), Ok(graphic(20, 1)));
     assert_eq!(evicted.len(), 2);
-    assert!(is_ready(&mut cache, "d"));
+    assert!(is_ready(&cache, "d"));
     assert_eq!(cache.bytes, 80);
 }
 
@@ -801,12 +787,12 @@ fn cache_keeps_the_new_image_even_over_budget() {
     cache.finish_within(k("a"), Ok(graphic(1, 1)), 10);
     let evicted = cache.finish_within(k("huge"), Ok(graphic(100, 100)), 10);
     assert_eq!(evicted.len(), 1);
-    assert!(is_ready(&mut cache, "huge"));
+    assert!(is_ready(&cache, "huge"));
     assert_eq!(cache.bytes, 100 * 100 * 4);
     // The next one evicts it, though.
     let evicted = cache.finish_within(k("b"), Ok(graphic(1, 1)), 10);
     assert_eq!(evicted.len(), 1);
-    assert!(!is_ready(&mut cache, "huge"));
+    assert!(!is_ready(&cache, "huge"));
     assert_eq!(cache.bytes, 4);
 }
 
@@ -942,10 +928,9 @@ fn fallback_prefers_the_label_style_when_several_faces_have_it() {
     for style in [Style::Italic, Style::Oblique, Style::Normal] {
         let mut db = Database::new();
         let base = face(&mut db, "AMS-Regular", "Test Sans", style, 400, false);
-        let mut others = Vec::new();
         for s in [Style::Normal, Style::Italic, Style::Oblique] {
             if s != style {
-                others.push(face(&mut db, "Main-Regular", "Other", s, 400, false));
+                face(&mut db, "Main-Regular", "Other", s, 400, false);
             }
         }
         let same = face(&mut db, "Main-Regular", "Other", style, 400, false);
@@ -1791,10 +1776,16 @@ fn flowchart_subgraph_title_is_inset_from_the_top_left() {
 #[test]
 fn flowchart_titles_respect_tight_bounds_and_other_diagrams() {
     let svg = r#"<svg class="flowchart"><g><g><rect x="10"/><g class="cluster-label" transform="translate(13,8)"/></g><g><rect x="10"/><g class="cluster-label" transform="translate(90,8)"/></g></g></svg>"#;
-    let t = theme(false);
-    assert_eq!(align_flowchart_titles(svg, &t), svg.replace("90,8", "22,8"));
+    let bg = hex(theme(false).bar_bg);
+    assert_eq!(
+        mdeditor_graphics::align_flowchart_titles(svg, &bg),
+        svg.replace("90,8", "22,8")
+    );
     let other = svg.replace("flowchart", "stateDiagram");
-    assert_eq!(align_flowchart_titles(&other, &t), other);
+    assert_eq!(
+        mdeditor_graphics::align_flowchart_titles(&other, &bg),
+        other
+    );
 }
 
 #[test]

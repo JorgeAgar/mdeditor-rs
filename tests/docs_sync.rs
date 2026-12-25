@@ -17,10 +17,6 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-/// Bindings that are known to be missing from a doc. Fix the doc and remove
-/// the entry; the test fails if an entry here is no longer needed.
-const KNOWN_GAPS: &[(&str, &str)] = &[];
-
 /// Markdown files whose links and paths are checked.
 fn doc_files() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = [
@@ -80,14 +76,9 @@ fn readme_key_table_matches_key_bindings() {
     let table = readme_key_table(&readme);
     let mut problems = Vec::new();
 
-    let mut gaps_used = BTreeSet::new();
     for b in &bindings {
         let forms = human_forms(&b.keys);
         if forms.iter().any(|f| table.contains(f)) {
-            continue;
-        }
-        if KNOWN_GAPS.contains(&("README.md", b.keys.as_str())) {
-            gaps_used.insert(b.keys.clone());
             continue;
         }
         problems.push(format!(
@@ -102,13 +93,6 @@ fn readme_key_table_matches_key_bindings() {
                 "README.md: the key table lists `{key}`, but no KeyBinding in src/ produces it. \
                  Remove it, or bind it (known forms: {}).",
                 join(&all_forms)
-            ));
-        }
-    }
-    for (doc, keys) in KNOWN_GAPS {
-        if *doc == "README.md" && !gaps_used.contains(*keys) {
-            problems.push(format!(
-                "tests/docs_sync.rs: KNOWN_GAPS entry ({doc}, {keys}) isn't needed any more. Remove it."
             ));
         }
     }
@@ -797,33 +781,29 @@ impl Fences {
     }
 }
 
-/// Contents of the `code spans` in a line.
-fn code_spans(line: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut rest = line;
+fn visit_code_spans<'a>(mut rest: &'a str, mut on_span: impl FnMut(&'a str, &'a str)) -> &'a str {
     while let Some(i) = rest.find('`') {
         let ticks = rest[i..].chars().take_while(|c| *c == '`').count();
         let fence = &rest[i..i + ticks];
         let after = &rest[i + ticks..];
         let Some(end) = after.find(fence) else { break };
-        out.push(after[..end].trim());
+        on_span(&rest[..i], &after[..end]);
         rest = &after[end + ticks..];
     }
+    rest
+}
+
+/// Contents of the `code spans` in a line.
+fn code_spans(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    visit_code_spans(line, |_, code| out.push(code.trim()));
     out
 }
 
 fn strip_code_spans(line: &str) -> String {
     let mut out = String::new();
-    let mut rest = line;
-    while let Some(i) = rest.find('`') {
-        let ticks = rest[i..].chars().take_while(|c| *c == '`').count();
-        let fence = &rest[i..i + ticks];
-        let after = &rest[i + ticks..];
-        let Some(end) = after.find(fence) else { break };
-        out.push_str(&rest[..i]);
-        rest = &after[end + ticks..];
-    }
-    out.push_str(rest);
+    let tail = visit_code_spans(line, |before, _| out.push_str(before));
+    out.push_str(tail);
     out
 }
 

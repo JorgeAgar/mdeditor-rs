@@ -591,11 +591,6 @@ impl<'a> P<'a> {
 
     fn block(&mut self, tag: Tag<'a>, out: &mut Vec<Block>, root: bool) {
         match tag {
-            Tag::Paragraph => {
-                let mut ignored = Vec::new();
-                self.paragraph(out, &mut ignored);
-                self.next(); // End(Paragraph)
-            }
             Tag::Heading { level, .. } => {
                 let (mut text, _, _) = self.inlines(false, &mut Open::default());
                 self.next();
@@ -976,7 +971,7 @@ impl<'a> P<'a> {
                 }
                 Event::Start(Tag::Image { dest_url, .. }) => {
                     image = Some(Image {
-                        url: cow(dest_url),
+                        url: dest_url.to_string(),
                         alt: String::new(),
                         link: match target.as_ref() {
                             Some(Link::Url(u)) => Some(u.clone()),
@@ -1073,10 +1068,6 @@ fn is_br(html: &str) -> bool {
         .and_then(|h| h.strip_suffix('>'))
         .map(|h| h.trim_end().strip_suffix('/').unwrap_or(h).trim_end())
         .is_some_and(|h| h.eq_ignore_ascii_case("br"))
-}
-
-fn cow(s: CowStr) -> String {
-    s.to_string()
 }
 
 /// `images` is `Some` when the paragraph is made only of images (see

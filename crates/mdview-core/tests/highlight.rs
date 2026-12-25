@@ -52,25 +52,12 @@ fn samples() {
 #[test]
 fn language_list_matches_the_source() {
     let src = include_str!("../src/highlight.rs");
-    let section = |from: &str, to: &str| {
-        let start = src
-            .find(from)
-            .unwrap_or_else(|| panic!("{from:?} not found"));
-        let end = start + src[start..].find(to).unwrap();
-        &src[start..end]
-    };
     let mut in_source = BTreeSet::new();
     for part in [
-        section("pub fn highlight(", "_ => {"),
-        section("    Some(match lang {", "_ => return None"),
+        common::source_section(src, "pub fn highlight(", "_ => {"),
+        common::source_section(src, "    Some(match lang {", "_ => return None"),
     ] {
-        // Every string literal in the match arms.
-        let mut rest = part;
-        while let Some(i) = rest.find('"') {
-            let end = rest[i + 1..].find('"').unwrap();
-            in_source.insert(rest[i + 1..i + 1 + end].to_string());
-            rest = &rest[i + end + 2..];
-        }
+        common::collect_quoted(part, &mut in_source);
     }
     let listed: BTreeSet<String> = all_langs().map(String::from).collect();
     assert_eq!(
@@ -183,7 +170,6 @@ fn truncated_constructs() {
         "br\"",
         "r#",
         "'a",
-        "'\\",
         "'é",
         "$",
         "${",

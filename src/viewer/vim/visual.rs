@@ -166,11 +166,6 @@ impl State {
             if matches!(key, "d" | "x" | "c" | "y") {
                 reg.kind = kind;
                 reg.crlf = kind == Kind::Line && b.line_ending() == "\r\n";
-                reg.text = ranges
-                    .iter()
-                    .map(|r| &b.text[r.clone()])
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 if kind == Kind::Line {
                     reg.text = b.text[b.lines[rows.start]..b.line(rows.end - 1).end].into();
                     if key == "c" {
@@ -178,6 +173,12 @@ impl State {
                     } else if rows.end == b.lines.len() && rows.start > 0 && key != "y" {
                         span.start = b.line(rows.start - 1).end;
                     }
+                } else {
+                    reg.text = ranges
+                        .iter()
+                        .map(|r| &b.text[r.clone()])
+                        .collect::<Vec<_>>()
+                        .join("\n");
                 }
             }
             if key != "y" {

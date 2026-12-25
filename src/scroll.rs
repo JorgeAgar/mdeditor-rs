@@ -26,7 +26,7 @@ const FLING_MAX: f32 = 15_000.;
 const VELOCITY_WINDOW: Duration = Duration::from_millis(100);
 
 /// Scroll motion of one list: wheel glides and touchpad flings, advanced
-/// once per frame by [`Motion::tick`].
+/// once per frame by [`Motion::tick_within`].
 #[derive(Debug, Default)]
 pub struct Motion {
     anim: Option<Anim>,
@@ -263,7 +263,7 @@ impl Measured {
 }
 
 /// Shortest scrollbar thumb.
-pub const MIN_THUMB: f32 = 24.;
+const MIN_THUMB: f32 = 24.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Thumb {

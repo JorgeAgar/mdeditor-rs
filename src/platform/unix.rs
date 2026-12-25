@@ -448,10 +448,11 @@ fn should_disable_software_vulkan(
         return false;
     };
     for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !name.starts_with("renderD") {
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with("renderD"))
+        {
             continue;
         }
         let vendor_path = entry.path().join("device/vendor");

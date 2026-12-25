@@ -50,5 +50,4 @@ fn binary_help_and_handoff_preserve_paths() {
     assert!(result.status.success(), "{:?}", result.stderr);
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), vec![path]);
     thread.join().unwrap();
-    ipc::cleanup();
 }

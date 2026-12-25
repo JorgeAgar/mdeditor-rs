@@ -26,12 +26,12 @@ mod viewer;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use futures::{StreamExt, channel::mpsc};
-// Re-exported at the crate root so the rest of the app can keep writing
-// `crate::markdown`.
 use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WeakEntity, WindowBounds,
     WindowDecorations, WindowHandle, WindowOptions, px, size,
 };
+// Re-exported at the crate root so the rest of the app can keep writing
+// `crate::highlight` and `crate::markdown`.
 use mdview_core::{highlight, markdown};
 
 use viewer::{Fonts, Open, Quit, Viewer};

@@ -460,25 +460,12 @@ fn commands() {
 #[test]
 fn symbol_list_matches_the_source() {
     let src = include_str!("../src/latex.rs");
-    let section = |from: &str, to: &str| {
-        let start = src
-            .find(from)
-            .unwrap_or_else(|| panic!("{from:?} not found"));
-        let end = start + src[start..].find(to).unwrap();
-        &src[start..end]
-    };
     let literals = |part: &str| {
         let mut out = BTreeSet::new();
         for line in part.lines() {
             // Only the names on the left of `=>`.
-            let Some((names, _)) = line.split_once("=>") else {
-                continue;
-            };
-            let mut rest = names;
-            while let Some(i) = rest.find('"') {
-                let end = rest[i + 1..].find('"').unwrap();
-                out.insert(rest[i + 1..i + 1 + end].replace("\\\\", "\\"));
-                rest = &rest[i + end + 2..];
+            if let Some((names, _)) = line.split_once("=>") {
+                common::collect_quoted(names, &mut out);
             }
         }
         out
@@ -486,20 +473,25 @@ fn symbol_list_matches_the_source() {
     let set = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     assert_eq!(
         set(SYMBOLS),
-        literals(section("fn symbol(name", "_ => return None"))
+        literals(common::source_section(
+            src,
+            "fn symbol(name",
+            "_ => return None"
+        ))
     );
     assert_eq!(
         set(ACCENTS),
-        literals(section("fn accent(name", "_ => return None"))
+        literals(common::source_section(
+            src,
+            "fn accent(name",
+            "_ => return None"
+        ))
     );
     // `is_function` is one `matches!` with `|`-separated names.
-    let f = section("fn is_function", "\n}\n");
     let mut funcs = BTreeSet::new();
-    let mut rest = f;
-    while let Some(i) = rest.find('"') {
-        let end = rest[i + 1..].find('"').unwrap();
-        funcs.insert(rest[i + 1..i + 1 + end].to_string());
-        rest = &rest[i + end + 2..];
-    }
+    common::collect_quoted(
+        common::source_section(src, "fn is_function", "\n}\n"),
+        &mut funcs,
+    );
     assert_eq!(set(FUNCTIONS), funcs);
 }

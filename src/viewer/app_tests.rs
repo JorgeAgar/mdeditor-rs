@@ -311,7 +311,6 @@ fn reload_keeps_the_section_when_blocks_change_above_it() {
     let path = normalize(&dir.join("long.md"));
     std::fs::write(&path, long_doc()).unwrap();
     let (v, cx) = open(vec![load(path.clone())]);
-    v.update(cx, |v, cx| v.scroll_to_anchor(None, "section-30", cx));
     with_tab(&v, cx, |tab| {
         tab.list.scroll_to(ListOffset {
             item_ix: 61,
@@ -365,8 +364,11 @@ fn anchors_scroll_to_headings() {
     assert_eq!(scroll_top(&v, cx), (5, 0.));
     // A path that isn't open: nothing.
     v.update(cx, |v, cx| {
-        v.scroll_to_anchor(Some(Path::new("/x/nope.md")), "section-2", cx)
+        v.scroll_to_anchor(Some(Path::new("/x/nope.md")), "section-10", cx)
     });
+    assert_eq!(scroll_top(&v, cx), (5, 0.));
+    assert_eq!(active(&v, cx).as_deref(), Some("long.md"));
+    assert_eq!(titles(&v, cx), ["long.md", "other.md"]);
 }
 
 #[test]
@@ -386,22 +388,22 @@ fn clicking_links_opens_tabs_and_scrolls() {
     .unwrap();
     let (v, cx) = open(vec![load(base.join("index.md"))]);
     let weak = v.downgrade();
-    cx.update(|window, cx| render::open_link(&weak, &base, "b%20c.md#Part-2", window, cx));
+    cx.update(|_, cx| render::open_link(&weak, &base, "b%20c.md#Part-2", cx));
     assert_eq!(titles(&v, cx), ["index.md", "b c.md"]);
     assert_eq!(active(&v, cx).as_deref(), Some("b c.md"));
     assert_eq!(scroll_top(&v, cx), (81, 0.));
     // An anchor link scrolls the current tab.
-    cx.update(|window, cx| render::open_link(&weak, &base, "#part-1", window, cx));
+    cx.update(|_, cx| render::open_link(&weak, &base, "#part-1", cx));
     assert_eq!(scroll_top(&v, cx), (0, 0.));
     // Following the link again switches back to the open tab.
     cx.dispatch_action(PrevTab);
-    cx.update(|window, cx| render::open_link(&weak, &base, "./b c.md", window, cx));
+    cx.update(|_, cx| render::open_link(&weak, &base, "./b c.md", cx));
     assert_eq!(titles(&v, cx).len(), 2);
     assert_eq!(active(&v, cx).as_deref(), Some("b c.md"));
     // External links and other files go to the system, not to a tab.
-    cx.update(|window, cx| {
-        render::open_link(&weak, &base, "https://example.com/x.md", window, cx);
-        render::open_link(&weak, &base, "image.png", window, cx);
+    cx.update(|_, cx| {
+        render::open_link(&weak, &base, "https://example.com/x.md", cx);
+        render::open_link(&weak, &base, "image.png", cx);
     });
     assert_eq!(titles(&v, cx).len(), 2);
 }
@@ -433,7 +435,7 @@ fn anchors_land_on_the_row_of_nested_and_repeated_headings() {
     ]);
     let weak = v.downgrade();
     let follow = |cx: &mut VisualTestContext, url: &str| {
-        cx.update(|window, cx| render::open_link(&weak, &base, url, window, cx));
+        cx.update(|_, cx| render::open_link(&weak, &base, url, cx));
         cx.run_until_parked();
         scroll_top(&v, cx)
     };
@@ -481,7 +483,7 @@ fn clicking_footnote_references_scrolls_to_their_definitions() {
     );
     let weak = v.downgrade();
     let follow = |cx: &mut VisualTestContext, link: &markdown::Link| {
-        cx.update(|window, cx| render::follow_link(&weak, &base, link, window, cx));
+        cx.update(|_, cx| render::follow_link(&weak, &base, link, cx));
         cx.run_until_parked();
         scroll_top(&v, cx)
     };
@@ -1238,14 +1240,13 @@ fn reload_keeps_heading_position_when_preceding_table_grows_or_shrinks() {
 
     let (v, cx) = open(vec![load(path.clone())]);
     cx.run_until_parked();
-    v.update(cx, |v, cx| v.scroll_to_anchor(None, "after-table", cx));
     with_tab(&v, cx, |tab| {
         tab.list.scroll_to(ListOffset {
             item_ix: 6,
             offset_in_item: px(4.),
         })
     });
-    cx.run_until_parked();
+    redraw(&v, cx);
     assert_eq!(scroll_top(&v, cx), (6, 4.));
 
     // Table grows from 5 to 105 rows: reload keeps `## After Table` (now row 106).
@@ -1261,10 +1262,38 @@ fn reload_keeps_heading_position_when_preceding_table_grows_or_shrinks() {
     assert_eq!(scroll_top(&v, cx), (3, 4.));
 }
 
+fn code_scroll_offset(v: &Entity<Viewer>, cx: &mut VisualTestContext, key: usize) -> Point<Pixels> {
+    cx.update(|_, cx| {
+        v.read(cx)
+            .tabs
+            .active()
+            .unwrap()
+            .code_scroll
+            .borrow()
+            .get(&key)
+            .expect("shared code scroll handle created")
+            .handle
+            .offset()
+    })
+}
+
+fn scroll_to_and_redraw(
+    v: &Entity<Viewer>,
+    cx: &mut VisualTestContext,
+    item_ix: usize,
+    offset_in_item: f32,
+) {
+    with_tab(v, cx, |tab| {
+        tab.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(offset_in_item),
+        });
+    });
+    redraw(v, cx);
+}
+
 #[test]
 fn split_code_block_synchronizes_horizontal_scroll_across_chunks() {
-    use gpui::{ScrollDelta, ScrollWheelEvent};
-
     // 90 lines (> 64 -> 2 chunks): lines 1..=64 are very wide, lines 65..=90
     // are short. Both chunks must stay horizontally synchronized and the
     // shorter second chunk must not clamp away the horizontal scroll offset.
@@ -1284,14 +1313,7 @@ fn split_code_block_synchronizes_horizontal_scroll_across_chunks() {
 
     // Scroll vertically so the boundary between line 64 (chunk 0) and line 65
     // (chunk 1) is visible on screen at the same time.
-    cx.update(|_, cx| {
-        v.read(cx).active_list().unwrap().scroll_to(ListOffset {
-            item_ix: 0,
-            offset_in_item: px(1050.),
-        });
-    });
-    cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-    cx.run_until_parked();
+    scroll_to_and_redraw(&v, cx, 0, 1050.);
 
     let (b0, b1) = cx.update(|_, cx| {
         let list = v.read(cx).active_list().unwrap();
@@ -1319,20 +1341,8 @@ fn split_code_block_synchronizes_horizontal_scroll_across_chunks() {
     });
     cx.run_until_parked();
 
-    let offset_after_chunk0 = cx.update(|_, cx| {
-        v.read(cx)
-            .tabs
-            .active()
-            .unwrap()
-            .code_scroll
-            .borrow()
-            .get(&0)
-            .expect("shared code scroll handle created")
-            .handle
-            .offset()
-    });
     assert_eq!(
-        offset_after_chunk0.x,
+        code_scroll_offset(&v, cx, 0).x,
         px(-150.),
         "chunk 1 (shorter lines) must not clamp away chunk 0's horizontal scroll"
     );
@@ -1346,25 +1356,11 @@ fn split_code_block_synchronizes_horizontal_scroll_across_chunks() {
     });
     cx.run_until_parked();
 
-    let offset_after_chunk1 = cx.update(|_, cx| {
-        v.read(cx)
-            .tabs
-            .active()
-            .unwrap()
-            .code_scroll
-            .borrow()
-            .get(&0)
-            .unwrap()
-            .handle
-            .offset()
-    });
-    assert_eq!(offset_after_chunk1.x, px(-230.));
+    assert_eq!(code_scroll_offset(&v, cx, 0).x, px(-230.));
 }
 
 #[test]
 fn split_code_block_with_wide_emoji_does_not_clamp_on_second_chunk() {
-    use gpui::{ScrollDelta, ScrollWheelEvent};
-
     // Exact PR #16 regression + adversarial zero-width Unicode lines: first 64
     // lines have 100 emoji each; second chunk has 110 ASCII `x`, 60 tabs, and
     // 150 zero-width joiners (beating every static char/byte/non-ASCII/tab
@@ -1389,14 +1385,7 @@ fn split_code_block_with_wide_emoji_does_not_clamp_on_second_chunk() {
 
     let (v, cx) = open(vec![(PathBuf::from("/x/emoji-code.md"), parsed(&md))]);
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        v.read(cx).active_list().unwrap().scroll_to(ListOffset {
-            item_ix: 0,
-            offset_in_item: px(1050.),
-        });
-    });
-    cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-    cx.run_until_parked();
+    scroll_to_and_redraw(&v, cx, 0, 1050.);
 
     let b0 = cx.update(|_, cx| {
         v.read(cx)
@@ -1412,25 +1401,11 @@ fn split_code_block_with_wide_emoji_does_not_clamp_on_second_chunk() {
     });
     cx.run_until_parked();
 
-    let offset = cx.update(|_, cx| {
-        v.read(cx)
-            .tabs
-            .active()
-            .unwrap()
-            .code_scroll
-            .borrow()
-            .get(&0)
-            .unwrap()
-            .handle
-            .offset()
-    });
-    assert_eq!(offset.x, px(-150.));
+    assert_eq!(code_scroll_offset(&v, cx, 0).x, px(-150.));
 }
 
 #[test]
 fn split_code_chunk_widens_when_a_later_chunk_grows_the_shared_width() {
-    use gpui::{ScrollDelta, ScrollWheelEvent};
-
     // Chunk 0's widest line is the zero-width-joiner line that every static
     // candidate picks, so the seed width is chunk 0's own width. Chunk 1's
     // emoji lines are wider and grow the shared width in the frame where
@@ -1464,14 +1439,7 @@ fn split_code_chunk_widens_when_a_later_chunk_grows_the_shared_width() {
     cx.run_until_parked();
     // Bring the chunk boundary on screen so both chunks are first laid out
     // in the same frame, chunk 0 first.
-    cx.update(|_, cx| {
-        v.read(cx).active_list().unwrap().scroll_to(ListOffset {
-            item_ix: CODE,
-            offset_in_item: px(1200.),
-        });
-    });
-    cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-    cx.run_until_parked();
+    scroll_to_and_redraw(&v, cx, CODE, 1200.);
     let b0 = cx.update(|_, cx| {
         v.read(cx)
             .active_list()
@@ -1479,21 +1447,6 @@ fn split_code_chunk_widens_when_a_later_chunk_grows_the_shared_width() {
             .bounds_for_item(CODE)
             .unwrap()
     });
-    let offset_x = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| {
-            v.read(cx)
-                .tabs
-                .active()
-                .unwrap()
-                .code_scroll
-                .borrow()
-                .get(&CODE)
-                .unwrap()
-                .handle
-                .offset()
-                .x
-        })
-    };
     let wheel = |cx: &mut VisualTestContext| {
         cx.simulate_event(ScrollWheelEvent {
             position: point(b0.center().x, b0.bottom() - px(10.)),
@@ -1501,7 +1454,7 @@ fn split_code_chunk_widens_when_a_later_chunk_grows_the_shared_width() {
             ..Default::default()
         });
         cx.run_until_parked();
-        offset_x(cx)
+        code_scroll_offset(&v, cx, CODE).x
     };
     let first = wheel(cx);
     let second = wheel(cx);
@@ -1531,14 +1484,7 @@ fn reload_keeps_shrunk_code_block_visible_instead_of_hiding_above_viewport() {
     cx.run_until_parked();
 
     // Scroll 500px inside the second chunk (item_ix = 1) of the 150-line block.
-    cx.update(|_, cx| {
-        v.read(cx).active_list().unwrap().scroll_to(ListOffset {
-            item_ix: 1,
-            offset_in_item: px(500.),
-        });
-    });
-    cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-    cx.run_until_parked();
+    scroll_to_and_redraw(&v, cx, 1, 500.);
     assert_eq!(scroll_top(&v, cx), (1, 500.));
 
     // Shrink the code block to 1 line and reload: offset_in_item must reset so
@@ -1576,7 +1522,7 @@ impl Render for FixedRows {
 #[test]
 fn list_starts_at_the_top_of_an_item_shorter_than_the_offset() {
     let state = ListState::new(5, ListAlignment::Top, px(10.));
-    let cx = Box::leak(Box::new(TestAppContext::single()));
+    let mut cx = TestAppContext::single();
     let (view, cx) = cx.add_window_view(|_, _| FixedRows(state.clone()));
     let mut draw = |offset: f32| {
         state.scroll_to(ListOffset {
@@ -1799,8 +1745,6 @@ fn empty_last_code_chunk_is_one_line_tall() {
 
 #[test]
 fn vertical_wheel_over_code_scrolls_the_page_not_the_code() {
-    use gpui::{ScrollDelta, ScrollWheelEvent};
-
     // Lines wide enough to overflow, in a block long enough to be split.
     let mut md = String::from("```rust\n");
     for i in 0..100 {
@@ -1816,21 +1760,6 @@ fn vertical_wheel_over_code_scrolls_the_page_not_the_code() {
             .bounds_for_item(0)
             .unwrap()
     });
-    let code_x = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| {
-            v.read(cx)
-                .tabs
-                .active()
-                .unwrap()
-                .code_scroll
-                .borrow()
-                .get(&0)
-                .unwrap()
-                .handle
-                .offset()
-                .x
-        })
-    };
 
     // Mouse wheel down over the code: the page scrolls, the code doesn't.
     cx.simulate_event(ScrollWheelEvent {
@@ -1839,7 +1768,7 @@ fn vertical_wheel_over_code_scrolls_the_page_not_the_code() {
         ..Default::default()
     });
     cx.run_until_parked();
-    assert_eq!(code_x(cx), px(0.));
+    assert_eq!(code_scroll_offset(&v, cx, 0).x, px(0.));
     assert_eq!(scroll_top(&v, cx), (0, 120.));
 
     // A horizontal wheel (or Shift+wheel, which the platform turns into
@@ -1850,7 +1779,7 @@ fn vertical_wheel_over_code_scrolls_the_page_not_the_code() {
         ..Default::default()
     });
     cx.run_until_parked();
-    assert_eq!(code_x(cx), px(-80.));
+    assert_eq!(code_scroll_offset(&v, cx, 0).x, px(-80.));
     assert_eq!(scroll_top(&v, cx), (0, 120.));
 }
 
@@ -1883,8 +1812,7 @@ fn settle(v: &Entity<Viewer>, cx: &mut VisualTestContext) {
             return;
         }
         std::thread::sleep(Duration::from_millis(8));
-        cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-        cx.run_until_parked();
+        redraw(v, cx);
     }
     panic!("scroll motion never stopped");
 }
@@ -1997,8 +1925,7 @@ fn dragged_thumb(v: &Entity<Viewer>, cx: &mut VisualTestContext) -> Option<Thumb
 fn dragging_the_scrollbar_thumb_scrolls_the_document() {
     let (v, cx) = tall_doc();
     // Let the second frame size the scrollbar from measured rows.
-    cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-    cx.run_until_parked();
+    redraw(&v, cx);
     let (w, h, thumb) = thumb_now(&v, cx);
     let track = h - TAB_BAR_HEIGHT;
     assert_eq!(thumb.top, 0.);
@@ -2060,8 +1987,7 @@ fn dragging_the_scrollbar_thumb_scrolls_the_document() {
 #[test]
 fn clicking_the_scrollbar_track_glides_a_page() {
     let (v, cx) = tall_doc();
-    cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-    cx.run_until_parked();
+    redraw(&v, cx);
     let (w, h, thumb) = thumb_now(&v, cx);
     let x = px(w - 5.);
     let page = h - 80.;
@@ -2118,19 +2044,13 @@ fn short_documents_have_no_scrollbar() {
 
 #[test]
 fn a_thumb_drag_ends_when_its_tab_is_switched() {
-    let mut md = String::new();
-    for i in 0..200 {
-        md.push_str(&format!(
-            "## Heading {i}\n\nParagraph {i} with some text.\n\n"
-        ));
-    }
+    let md = tall_md();
     let (v, cx) = open(vec![
         (PathBuf::from("/x/a.md"), parsed(&md)),
         (PathBuf::from("/x/b.md"), parsed(&md)),
     ]);
     cx.run_until_parked();
-    cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-    cx.run_until_parked();
+    redraw(&v, cx);
     let (w, _, thumb) = thumb_now(&v, cx);
     let x = px(w - 5.);
     let grab = point(x, px(TAB_BAR_HEIGHT + thumb.len / 2.));
@@ -2146,6 +2066,10 @@ fn a_thumb_drag_ends_when_its_tab_is_switched() {
 /// Runs `f` on the active tab, with no frame drawn in between.
 fn with_tab<R>(v: &Entity<Viewer>, cx: &mut VisualTestContext, f: impl FnOnce(&mut Tab) -> R) -> R {
     cx.update(|_, cx| v.update(cx, |v, _| f(v.tabs.active_mut().unwrap())))
+}
+
+fn buffer_text(v: &Entity<Viewer>, cx: &mut VisualTestContext) -> String {
+    with_tab(v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
 }
 
 fn redraw(v: &Entity<Viewer>, cx: &mut VisualTestContext) {
@@ -2296,12 +2220,7 @@ fn a_sideways_swipe_keeps_a_key_scroll_rest() {
 
 #[test]
 fn a_thumb_drag_does_not_come_back_with_its_tab() {
-    let mut md = String::new();
-    for i in 0..200 {
-        md.push_str(&format!(
-            "## Heading {i}\n\nParagraph {i} with some text.\n\n"
-        ));
-    }
+    let md = tall_md();
     let (v, cx) = open(vec![
         (PathBuf::from("/x/a.md"), parsed(&md)),
         (PathBuf::from("/x/b.md"), parsed(&md)),
@@ -2670,19 +2589,7 @@ fn a_step_back_is_not_absorbed_by_a_carried_rest() {
 
 /// A touchpad delta handled with no frame drawn first.
 fn touch_now(v: &Entity<Viewer>, cx: &mut VisualTestContext, dy: f32) {
-    cx.update(|_, cx| {
-        v.update(cx, |v, cx| {
-            v.wheel(
-                &ScrollWheelEvent {
-                    position: point(px(300.), px(300.)),
-                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
-                    touch_phase: TouchPhase::Moved,
-                    ..Default::default()
-                },
-                cx,
-            )
-        })
-    });
+    cx.update(|_, cx| v.update(cx, |v, cx| v.wheel(&touch_event(dy), cx)));
 }
 
 /// Pixels between two scroll positions, through measured rows only: the
@@ -4262,9 +4169,7 @@ fn obsidian_continues_lists_and_exits_empty_items() {
     cx.dispatch_action(NewFile);
     cx.simulate_input("- [x] done");
     cx.simulate_keystrokes("enter");
-    let text = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     assert_eq!(text(cx), "- [x] done\n- [ ] ");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("1. one");
@@ -4410,9 +4315,7 @@ fn preview_links_work_in_tables_while_focused_and_on_linked_images() {
 fn obsidian_formatting_and_pairs_preserve_the_caret() {
     let (v, cx) = open(vec![]);
     cx.dispatch_action(NewFile);
-    let text = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     cx.simulate_input("**hi** ");
     assert_eq!(text(cx), "**hi** ");
     cx.simulate_keystrokes("ctrl-i");
@@ -5068,9 +4971,7 @@ fn preview_table_menu_changes_structure_and_undo_restores_source() {
     cx.run_until_parked();
     let add = cx.debug_bounds("column-left").unwrap();
     cx.simulate_click(add.center(), Default::default());
-    let text = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     assert_eq!(
         text(cx),
         "| Name |  | Qty |\r\n| :--- | --- | ---: |\r\n| A\\|B |  | 2 |\r\n"
@@ -5096,9 +4997,7 @@ fn preview_table_edge_buttons_and_literal_pipes() {
     std::fs::write(&path, "| A | B |\n|---|---|").unwrap();
     let (v, cx) = open(vec![load(path)]);
     cx.run_until_parked();
-    let text = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     let add = cx.debug_bounds("add-row").unwrap();
     cx.simulate_click(add.center(), Default::default());
     cx.simulate_input("α|β");
@@ -5138,9 +5037,7 @@ fn grid_drag_copies_and_clears_only_the_rectangle() {
         clipboard(cx).as_deref(),
         Some("| apple | 12  |\n| ----- | --- |\n| pear  | 34  |")
     );
-    let source = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let source = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     assert_eq!(source(cx), original);
     cx.simulate_keystrokes("delete");
     assert_eq!(
@@ -5159,9 +5056,7 @@ fn grid_drag_handles_move_columns_with_alignment_and_rows_without_separator() {
         "| A | B | C |\r\n| :--- | --- | ---: |\r\n| x\\|y | 2 | z |\r\n| α | 4 | β |\r\n\r\nAfter";
     std::fs::write(&path, original).unwrap();
     let (v, cx) = open(vec![load(path)]);
-    let source = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let source = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     cx.run_until_parked();
     let from = cx.debug_bounds("grid-column-0-0").unwrap().center();
     let to = cx.debug_bounds("grid-column-0-2").unwrap().center();
@@ -5190,9 +5085,7 @@ fn grid_keyboard_format_cut_and_paste_grows_table_in_one_edit() {
         "Intro\n\n| A | B | C |\n| :--- | --- | ---: |\n| x | 2 | z |\n| α | 4 | β |\n\nAfter";
     std::fs::write(&path, original).unwrap();
     let (v, cx) = open(vec![load(path.clone())]);
-    let source = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let source = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     let first = text_point(&v, cx, &[1, 1, 0], 0);
     cx.simulate_click(first, Default::default());
     cx.simulate_keystrokes("end shift-right shift-down ctrl-b");
@@ -5238,9 +5131,7 @@ fn grid_shift_click_selects_and_paste_accepts_spreadsheet_cells() {
     let original = "| A | B | C |\n| --- | --- | --- |\n| x | 2 | z |\n| α | 4 | β |";
     std::fs::write(&path, original).unwrap();
     let (v, cx) = open(vec![load(path)]);
-    let source = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let source = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     let first = text_point(&v, cx, &[0, 1, 1], 0);
     let last = text_point(&v, cx, &[0, 2, 2], 0);
     cx.simulate_click(last, Default::default());
@@ -5459,9 +5350,7 @@ fn vim_operators_visual_and_command_input() {
     settings_click(cx, "vim");
     settings_click(cx, "save-settings");
     cx.simulate_keystrokes("ctrl-e d w");
-    let text = |cx: &mut VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     assert_eq!(text(cx), "two\nabc\nxyz");
     cx.simulate_keystrokes("u ctrl-r");
     assert_eq!(text(cx), "two\nabc\nxyz");
@@ -5544,9 +5433,7 @@ fn ctrl_backspace_and_ctrl_delete_remove_words_and_respect_boundaries() {
     let path = dir.join("doc.md");
     std::fs::write(&path, "hello world\n   foo bar\n").unwrap();
     let (v, cx) = open(vec![load(path)]);
-    let text = |cx: &mut gpui::VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     let goto = |cx: &mut gpui::VisualTestContext, at: usize| {
         v.update(cx, |v, _| {
             v.tabs
@@ -5598,9 +5485,7 @@ fn ctrl_backspace_and_ctrl_delete_respect_code_fence_and_table_cells() {
         "```rust\n   one two\n```\n\n| left right | second |\n| --- | --- |\n| a b | c |\n";
     std::fs::write(&path, original).unwrap();
     let (v, cx) = open(vec![load(path)]);
-    let text = |cx: &mut gpui::VisualTestContext| {
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-    };
+    let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     let activate = |cx: &mut gpui::VisualTestContext, at: usize| {
         v.update(cx, |v, _| {
             let t = v.tabs.active_mut().unwrap();
@@ -7049,9 +6934,7 @@ fn image_completion_in_preview_and_source() {
         if source {
             cx.dispatch_action(ToggleEdit);
         }
-        let text = |cx: &mut VisualTestContext| {
-            with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-        };
+        let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
         cx.simulate_input("![test]");
         cx.simulate_keystrokes("(");
         cx.run_until_parked();
@@ -7081,10 +6964,6 @@ fn image_source_doc(doc: &str) -> (Entity<Viewer>, &'static mut VisualTestContex
     (v, cx, dir)
 }
 
-fn image_buffer(v: &Entity<Viewer>, cx: &mut VisualTestContext) -> String {
-    with_tab(v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone())
-}
-
 fn start_image(cx: &mut VisualTestContext) {
     cx.simulate_input("![test]");
     cx.simulate_keystrokes("(");
@@ -7106,7 +6985,7 @@ fn image_completion_scroll_dismisses_before_enter() {
         .caret_bounds(8)
         .is_none()));
     cx.simulate_keystrokes("enter");
-    assert!(image_buffer(&v, cx).starts_with("![test](\n"));
+    assert!(buffer_text(&v, cx).starts_with("![test](\n"));
 }
 
 #[test]
@@ -7121,9 +7000,9 @@ fn image_completion_replaces_suffix_and_preserves_title() {
     });
     cx.simulate_keystrokes("i");
     cx.simulate_keystrokes("tab");
-    assert_eq!(image_buffer(&v, cx), r#"![test](img.png "title") more"#);
+    assert_eq!(buffer_text(&v, cx), r#"![test](img.png "title") more"#);
     cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(image_buffer(&v, cx), r#"![test](iold.png "title") more"#);
+    assert_eq!(buffer_text(&v, cx), r#"![test](iold.png "title") more"#);
 }
 
 #[test]
@@ -7144,7 +7023,7 @@ fn image_completion_ignores_inline_code() {
         cx.run_until_parked();
         assert!(cx.debug_bounds("image-completions").is_none());
         cx.simulate_keystrokes("enter");
-        assert_eq!(image_buffer(&v, cx), "Example: `![test](i\n)`");
+        assert_eq!(buffer_text(&v, cx), "Example: `![test](i\n)`");
     }
 }
 
@@ -7154,7 +7033,7 @@ fn image_completion_ignores_source_code() {
     cx.simulate_keystrokes("down");
     start_image(cx);
     cx.simulate_keystrokes("enter");
-    assert!(image_buffer(&v, cx).contains("![test](\n"));
+    assert!(buffer_text(&v, cx).contains("![test](\n"));
 }
 
 #[test]
@@ -7167,7 +7046,7 @@ fn image_completion_dismisses_when_switching_tabs() {
     cx.dispatch_action(NextTab);
     cx.dispatch_action(PrevTab);
     cx.simulate_keystrokes("enter");
-    assert_eq!(image_buffer(&v, cx), "![test](\n)");
+    assert_eq!(buffer_text(&v, cx), "![test](\n)");
 }
 
 #[test]
@@ -7178,12 +7057,12 @@ fn image_completion_reuses_one_listing_until_dismissed() {
     std::fs::write(dir.join("ia.png"), []).unwrap();
     cx.simulate_keystrokes("i m backspace");
     cx.simulate_keystrokes("tab");
-    assert_eq!(image_buffer(&v, cx), "![test](img.png)");
+    assert_eq!(buffer_text(&v, cx), "![test](img.png)");
     cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(image_buffer(&v, cx), "![test](i)");
+    assert_eq!(buffer_text(&v, cx), "![test](i)");
     cx.simulate_keystrokes("a");
     cx.simulate_keystrokes("tab");
-    assert_eq!(image_buffer(&v, cx), "![test](ia.png)");
+    assert_eq!(buffer_text(&v, cx), "![test](ia.png)");
 }
 
 #[test]
@@ -7193,11 +7072,11 @@ fn image_completion_pending_scan_uses_latest_prefix() {
     cx.simulate_input("![test]");
     cx.simulate_keystrokes("( i m");
     cx.simulate_keystrokes("tab");
-    assert_eq!(image_buffer(&v, cx), "![test](img.png)");
+    assert_eq!(buffer_text(&v, cx), "![test](img.png)");
     cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(image_buffer(&v, cx), "![test](im)");
+    assert_eq!(buffer_text(&v, cx), "![test](im)");
     cx.simulate_keystrokes("ctrl-y");
-    assert_eq!(image_buffer(&v, cx), "![test](img.png)");
+    assert_eq!(buffer_text(&v, cx), "![test](img.png)");
 }
 
 #[test]
@@ -7205,7 +7084,7 @@ fn vertical_motion_restores_column_after_short_line() {
     let (v, cx, _dir) = image_source_doc("abcdefghij\nx\nABCDEFGHIJ");
     cx.simulate_keystrokes("right right right right right right right down down");
     cx.simulate_input("Z");
-    assert!(image_buffer(&v, cx).ends_with("ABCDEFGZHIJ"));
+    assert!(buffer_text(&v, cx).ends_with("ABCDEFGZHIJ"));
 }
 
 #[test]
@@ -7214,22 +7093,22 @@ fn vim_vertical_motion_restores_column_after_short_line() {
     cx.dispatch_action(ToggleEdit);
     cx.simulate_keystrokes("l l l l l l l j 1 j i");
     cx.simulate_input("Z");
-    assert!(image_buffer(&v, cx).ends_with("ABCDEFGZHIJ"));
+    assert!(buffer_text(&v, cx).ends_with("ABCDEFGZHIJ"));
 }
 
 #[test]
 fn source_respects_fences_and_quoted_lists() {
     let (v, cx, _dir) = image_source_doc("```txt\n  * literal\n```");
     cx.simulate_keystrokes("down end enter");
-    assert_eq!(image_buffer(&v, cx), "```txt\n  * literal\n  \n```");
+    assert_eq!(buffer_text(&v, cx), "```txt\n  * literal\n  \n```");
     let (v, cx, _dir) = image_source_doc("~~~\n    printf example\n~~~");
     cx.simulate_keystrokes("down end enter");
-    assert_eq!(image_buffer(&v, cx), "~~~\n    printf example\n    \n~~~");
+    assert_eq!(buffer_text(&v, cx), "~~~\n    printf example\n    \n~~~");
     let (v, cx, _dir) = image_source_doc("> - Parent\n> - Child");
     cx.simulate_keystrokes("down end tab");
-    assert!(image_buffer(&v, cx).ends_with(">     - Child"));
+    assert!(buffer_text(&v, cx).ends_with(">     - Child"));
     cx.simulate_keystrokes("shift-tab");
-    assert!(image_buffer(&v, cx).ends_with("> - Child"));
+    assert!(buffer_text(&v, cx).ends_with("> - Child"));
 }
 
 #[test]
@@ -7241,7 +7120,7 @@ fn unchanged_reload_keeps_source_and_undo() {
     cx.dispatch_action(Reload);
     assert!(with_tab(&v, cx, |t| t.editing() && !t.dirty()));
     cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-z");
-    assert_eq!(image_buffer(&v, cx), "saved");
+    assert_eq!(buffer_text(&v, cx), "saved");
 }
 
 #[test]
@@ -7249,7 +7128,7 @@ fn vim_dot_repeats_auto_pair() {
     let (v, cx, _dir) = vim_preview_doc("first\nsecond");
     cx.dispatch_action(ToggleEdit);
     cx.simulate_keystrokes("shift-a ( escape j .");
-    assert_eq!(image_buffer(&v, cx), "first()\nsecond()");
+    assert_eq!(buffer_text(&v, cx), "first()\nsecond()");
     assert_eq!(
         with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
         "first()\nsecond".len()
@@ -7267,7 +7146,7 @@ fn vim_escape_dismisses_completion_and_leaves_insert() {
     cx.run_until_parked();
     assert!(cx.debug_bounds("image-completions").is_some());
     cx.simulate_keystrokes("escape j");
-    assert_eq!(image_buffer(&v, cx), "![test](ca)");
+    assert_eq!(buffer_text(&v, cx), "![test](ca)");
 }
 
 #[test]
@@ -7280,7 +7159,7 @@ fn compact_cell_paste_protects_separator() {
     cx.simulate_click(p, Default::default());
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("\\".into()));
     cx.simulate_keystrokes("end ctrl-v");
-    assert!(image_buffer(&v, cx).starts_with("|A\\ |B|"));
+    assert!(buffer_text(&v, cx).starts_with("|A\\ |B|"));
 }
 
 #[test]
@@ -7316,7 +7195,7 @@ fn completion_keeps_fragment_and_query() {
     cx.simulate_keystrokes("i");
     cx.run_until_parked();
     cx.simulate_keystrokes("tab");
-    assert_eq!(image_buffer(&v, cx), "![test](img.png?q#anchor)");
+    assert_eq!(buffer_text(&v, cx), "![test](img.png?q#anchor)");
 }
 
 #[test]
@@ -7349,7 +7228,7 @@ fn dirty_reload_refreshes_images_only() {
     cx.run_until_parked();
     assert!(matches!(cached_image(cx, &image), Some(Ok((BLUE, _)))));
     assert!(with_tab(&v, cx, |t| t.dirty()));
-    assert!(image_buffer(&v, cx).contains("extra"));
+    assert!(buffer_text(&v, cx).contains("extra"));
 }
 
 #[test]
@@ -7367,7 +7246,7 @@ fn source_preserves_quote_container_but_not_literal_greater_than() {
         let (v, cx, _dir) = image_source_doc(&doc);
         cx.simulate_keystrokes("down end enter");
         assert_eq!(
-            image_buffer(&v, cx),
+            buffer_text(&v, cx),
             format!("{prefix}```\n{prefix}> - literal\n{expected}\n{prefix}```")
         );
     }
@@ -7388,7 +7267,7 @@ fn vim_pair_repeat_after_delete_keeps_caret_inside_pair() {
     let (v, cx, _dir) = vim_preview_doc("x\ny");
     cx.dispatch_action(ToggleEdit);
     cx.simulate_keystrokes("i delete ( escape j .");
-    assert_eq!(image_buffer(&v, cx), "()\n()y");
+    assert_eq!(buffer_text(&v, cx), "()\n()y");
     assert_eq!(
         with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
         3
@@ -7399,7 +7278,7 @@ fn vim_pair_repeat_after_delete_keeps_caret_inside_pair() {
 fn source_tab_does_not_rewrite_literal_lists_or_move_before_prefix() {
     let (v, cx, _dir) = image_source_doc("```\n> - literal\n```");
     cx.simulate_keystrokes("down end tab");
-    assert_eq!(image_buffer(&v, cx), "```\n> - literal    \n```");
+    assert_eq!(buffer_text(&v, cx), "```\n> - literal    \n```");
     let (v, cx, _dir) = image_source_doc("> - item");
     cx.simulate_keystrokes("tab");
     assert_eq!(
