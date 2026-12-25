@@ -51,7 +51,7 @@ fn destination(b: &Buffer) -> Option<&str> {
     let (prefix, alt) = before.rsplit_once("![")?;
     if prefix.ends_with('\\')
         || alt.contains(']')
-        || path.contains([')', '(', ':', '"', '\\'])
+        || path.contains(['?', '#', ')', '(', ':', '"', '\\'])
         || path.starts_with('/')
     {
         return None;
@@ -85,15 +85,7 @@ fn listing(dir: &Path) -> Vec<Entry> {
         };
         if meta.is_dir() {
             name.push('/');
-        } else if !meta.is_file()
-            || !matches!(
-                lower.rsplit_once('.'),
-                Some((
-                    _,
-                    "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico" | "avif"
-                ))
-            )
-        {
+        } else if !meta.is_file() {
             continue;
         }
         items.push(Entry { name, lower });
@@ -123,7 +115,9 @@ fn accept(b: &mut Buffer, name: &str) {
     // delimiter and any following path components.
     let tail = &b.text[b.head..];
     let len = tail
-        .find(|c: char| c.is_whitespace() || matches!(c, '/' | ')' | '(' | '"' | '\'' | '|'))
+        .find(|c: char| {
+            c.is_whitespace() || matches!(c, '?' | '#' | '/' | ')' | '(' | '"' | '\'' | '|')
+        })
         .unwrap_or(tail.len());
     let mut end = b.head + len;
     if name.ends_with('/') && b.text[end..].starts_with('/') {
@@ -257,7 +251,13 @@ impl Viewer {
                     self.complete_image(cx);
                 }
             }
-            "escape" => self.completion = None,
+            "escape" => {
+                self.completion = None;
+                if self.vim_enabled() {
+                    cx.notify();
+                    return false;
+                }
+            }
             _ => {
                 self.completion = None;
                 cx.notify();
@@ -407,7 +407,10 @@ mod tests {
                 .map(|e| e.name)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(suggestions(&dir, ""), ["My art/", "a.svg", "my.jpeg"]);
+        assert_eq!(
+            suggestions(&dir, ""),
+            ["My art/", "a.svg", "my.jpeg", "note.md"]
+        );
         assert_eq!(suggestions(&dir, "my"), ["My art/", "my.jpeg"]);
         assert_eq!(suggestions(&dir, "."), [".hidden.gif"]);
         assert_eq!(suggestions(&dir, "My%20art/é"), ["Été.PNG"]);

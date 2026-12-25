@@ -16,11 +16,11 @@ glass opens Preview. Tabs scroll independently of the icon. Both views
 share the same undo history. Use **Ctrl+S** (**Cmd+S** on macOS) to save.
 
 In a saved Markdown file, type `![alt](` in Preview or Source to suggest
-folders and images relative to the document. Type to filter, use **↑/↓**
+folders and files of any type relative to the document. Type to filter, use **↑/↓**
 to select and **Tab** or **Enter** to complete. Choosing a folder lists its
-contents. Completing an existing name replaces the whole path component.
+contents. Completing a filename preserves its query, fragment and title.
 Spaces are inserted as `%20`. **Esc**, scrolling or switching tabs dismisses
-suggestions. Inline code and code blocks keep their normal Tab and Enter
+suggestions. In Vim, **Esc** also leaves Insert mode. Inline code and code blocks keep their normal Tab and Enter
 behavior.
 
 Use **Ctrl+B**, **Ctrl+I** and **Ctrl+K** for bold, italic and links.
@@ -34,7 +34,7 @@ the dashes as a heading underline unless you leave a blank line above them.
 
 Press **Enter** to continue a bullet, numbered list, task or quote. Enter
 on an empty item ends it. **Shift+Enter** inserts a plain newline outside quotes.
-**Tab** and **Shift+Tab** indent and outdent list items. Click a task
+**Tab** and **Shift+Tab** indent and outdent list items, including those in quotes. Click a task
 checkbox to toggle it. The change is undoable and saved with the note.
 
 In a block quote, Preview shows the `>` markers on the line you’re editing
@@ -43,6 +43,8 @@ list inside it. Enter on an empty item drops the list marker. Enter on an
 empty quote line exits one level and leaves a blank separator.
 **Shift+Enter** stays in the quote without adding another list marker.
 
+In Source, **Enter** inside fenced code preserves indentation and treats
+list markers as literal text.
 In Preview, click inside a fenced code block to edit it with syntax
 highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
 one, and Markdown characters stay literal. Arrow keys skip the fences.
@@ -83,7 +85,7 @@ the selection boundaries or the same text occurs in multiple places.
 Download the [Windows x64 installer or Linux x86_64 tarball](https://github.com/JorgeAgar/mdeditor-rs/releases/latest).
 See the [installation guide](docs/releases.md) for system requirements and checksums.
 
-To build locally, install Rust and the [platform libraries](docs/contributing.md).
+To build locally, install Rust, NASM on x86 or x86-64, and the [platform libraries](docs/contributing.md).
 
 ```sh
 cargo build --release
@@ -104,7 +106,8 @@ changed elsewhere, use Save As to keep both copies. Close and quit pause
 on a dirty tab so you can save, discard or cancel. When closing the window
 or quitting, Save and Discard continue through the remaining unsaved tabs.
 Cancel stops the close.
-There is no autosave.
+There is no autosave. **F5** refreshes local images even with unsaved
+edits. Reloading unchanged Markdown keeps the current view and undo history.
 
 ### Fonts and PDF (experimental)
 
@@ -133,7 +136,9 @@ in their own paragraphs, display math and Mermaid are supported. Remote
 and unreadable images become text placeholders. Inline images use the
 preview's text representation. Mermaid measures labels with the print
 font and keeps flowchart titles clear of arrows. Long unbroken words can
-wrap in prose and table cells. Install system fonts for scripts outside the
+wrap in prose and table cells. Long code lines wrap without adding invisible
+characters. Linked images and links to document headings remain clickable.
+Install system fonts for scripts outside the
 bundled fonts' coverage. The print layout can differ from the screen.
 
 The helper also works without the editor. A file defaults to a sibling
@@ -252,8 +257,8 @@ Mermaid diagrams and display formulas follow the document zoom. Hold
 scroll to move horizontally across a wide graphic.
 
 Standalone images load from local files or HTTP(S) URLs in the background,
-with alt text shown if loading fails. Animated GIFs play, a linked image (such
-as a CI badge) opens its link when clicked, and reloading reads changed local
+with alt text shown if loading fails. AVIF stills render in Preview.
+Animated GIFs play, a linked image (such as a CI badge) opens its link when clicked, and reloading reads changed local
 images again (`Ctrl+R` reads all of them).
 
 You can also drag files onto the window. Clicking a link to a local `.md` file

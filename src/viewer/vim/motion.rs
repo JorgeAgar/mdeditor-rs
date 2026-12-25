@@ -109,19 +109,28 @@ fn bracket(b: &Buffer) -> Option<usize> {
     }
 }
 
+pub(super) fn vertical_delta(key: &str, page: isize) -> Option<isize> {
+    Some(match key {
+        "j" | "down" => 1,
+        "k" | "up" => -1,
+        "ctrl-d" => page / 2,
+        "ctrl-u" => -page / 2,
+        "ctrl-f" | "pagedown" => page,
+        "ctrl-b" | "pageup" => -page,
+        _ => return None,
+    })
+}
+
 pub(super) fn target(b: &Buffer, key: &str, page: isize) -> Option<usize> {
+    if let Some(delta) = vertical_delta(key, page) {
+        return Some(b.vertical(delta));
+    }
     let row = b.row(b.head);
     let line = b.line(row);
     let end = b.lines.len() - 1;
     Some(match key {
         "h" | "left" => b.previous().max(line.start),
         "l" | "right" => b.next().min(last(b, row)),
-        "j" | "down" => b.vertical(1),
-        "k" | "up" => b.vertical(-1),
-        "ctrl-d" => b.vertical(page / 2),
-        "ctrl-u" => b.vertical(-page / 2),
-        "ctrl-f" | "pagedown" => b.vertical(page),
-        "ctrl-b" | "pageup" => b.vertical(-page),
         "gg" => first(b, 0),
         "G" => first(b, end),
         "0" | "home" => line.start,

@@ -1,6 +1,6 @@
 [package]
 name = "mdview"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "A fast-starting Markdown editor built on GPUI (Zed's UI framework)"
 license = "Apache-2.0"
@@ -67,6 +67,14 @@ codegen-units = 1
 # Not "abort": graphics.rs catches panics from the math/diagram renderers.
 panic = "unwind"
 strip = true
+
+# Fast optimized build for non-release Windows CI and local manual UI testing:
+# parallel thin LTO cuts build time ~2-3x and peak rustc RSS by ~54% while
+# keeping shipped releases on full fat LTO.
+[profile.fast-release]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
 
 # Fast iteration builds that still feel snappy.
 [profile.dev]

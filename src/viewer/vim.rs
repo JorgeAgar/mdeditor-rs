@@ -35,13 +35,28 @@ pub(super) struct State {
     command: Option<String>,
     pub(super) pending: String,
     count: usize,
-    insert: Option<usize>,
+    insert: Option<Insertion>,
     history_mark: u64,
     replace: bool,
     repeat: String,
     repeat_selection: Option<visual::Shape>,
     typed: String,
+    after_caret: usize,
     block_rows: usize,
+}
+
+struct Insertion {
+    start: usize,
+    mark: u64,
+}
+
+impl Insertion {
+    fn new(b: &Buffer, start: usize) -> Self {
+        Self {
+            start,
+            mark: b.history_mark(),
+        }
+    }
 }
 
 impl State {
@@ -98,7 +113,7 @@ impl State {
 
     pub(super) fn reset_insert(&mut self, b: &Buffer) {
         if self.insert.is_some() {
-            self.insert = Some(b.head);
+            self.insert = Some(Insertion::new(b, b.head));
         }
     }
 
@@ -113,8 +128,11 @@ impl State {
         self.count = 0;
         self.command = None;
         self.leave_visual(b);
-        if let Some(start) = self.insert.take() {
-            self.typed = b.text.get(start..b.head).unwrap_or_default().to_owned();
+        if let Some(Insertion { start, mark }) = self.insert.take() {
+            // Pair insertion can leave newly inserted text after the caret.
+            let end = b.insertion_end(mark, start);
+            self.typed = b.text.get(start..end).unwrap_or_default().to_owned();
+            self.after_caret = (end - b.head).min(self.typed.len());
             if self.block_rows > 0 {
                 self.finish_block(b, start);
                 self.block_rows = 0;
@@ -130,6 +148,7 @@ impl State {
         if key == "." {
             if !self.repeat.is_empty() {
                 let typed = self.typed.clone();
+                let after_caret = self.after_caret;
                 if let Some(shape) = self.repeat_selection {
                     self.restore_shape(b, shape);
                 }
@@ -137,6 +156,7 @@ impl State {
                 if self.insert.is_some() {
                     let range = overwrite(b, &typed, self.replace);
                     b.edit(range, &typed);
+                    b.goto(b.head - after_caret, false);
                     self.escape(b);
                 }
             }
@@ -268,6 +288,13 @@ impl State {
                 b.goto(at, false);
             }
             _ => {
+                if !self.visual()
+                    && let Some(delta) = motion::vertical_delta(key, page)
+                {
+                    let at = b.vertical(delta);
+                    b.goto_vertical(at.min(last(b, b.row(at))), false);
+                    return;
+                }
                 if let Some(at) = target(b, key, page) {
                     b.goto(at, false);
                 }
@@ -278,10 +305,11 @@ impl State {
             self.repeat_selection = None;
             self.repeat = key.into();
             self.typed.clear();
+            self.after_caret = 0;
             self.leave_visual(b);
         }
         if insert {
-            self.insert = Some(b.head);
+            self.insert = Some(Insertion::new(b, b.head));
         } else {
             b.goto(b.head.min(last(b, b.row(b.head))), false);
         }
@@ -477,7 +505,12 @@ impl Viewer {
                 "k" => b.vertical(-delta),
                 _ => first(b, (count - 1).min(b.lines.len() - 1)),
             };
-            b.goto(at.min(last(b, b.row(at))), false);
+            let at = at.min(last(b, b.row(at)));
+            if !ed.vim.visual() && matches!(key.as_str(), "j" | "k") {
+                b.goto_vertical(at, false);
+            } else {
+                b.goto(at, false);
+            }
             self.reveal_caret();
             return true;
         }

@@ -920,6 +920,7 @@ impl Viewer {
         let Some(tab) = self.tabs.active() else {
             return;
         };
+        let zoom = self.zoom_factor();
         let ix = tab.row_at(e.position.y);
         let hit = text_at(&tab.hits.borrow(), tab.list.viewport_bounds(), e.position);
         let past_end = tab
@@ -956,7 +957,7 @@ impl Viewer {
             let col = cell.column(
                 bounds,
                 e.position.x,
-                render::table_width(&tab.doc.blocks[tab.rows[ix].block()]),
+                render::table_width(&tab.doc.blocks[tab.rows[ix].block()], zoom),
                 gutter,
             );
             let mut target = cell;
@@ -1036,10 +1037,11 @@ impl Viewer {
             return;
         }
         let vim = self.vim_enabled();
+        let zoom = self.zoom_factor();
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
-        if tab.drag_grid(e.position, vim) {
+        if tab.drag_grid(e.position, vim, zoom) {
             cx.notify();
             return;
         }

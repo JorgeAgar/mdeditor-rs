@@ -1,6 +1,12 @@
 name: Windows build and installer
 on:
   workflow_call:
+    inputs:
+      profile:
+        description: Cargo profile for the optimized Windows build (release or fast-release)
+        required: false
+        type: string
+        default: release
 
 jobs:
   windows:
@@ -9,23 +15,31 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_TERM_COLOR: always
+      BUILD_PROFILE: ${{ inputs.profile || 'release' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (version from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-x86_64
+          shared-key: windows-x86_64
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+      - name: Install NASM for AVIF decoding
+        run: |
+          choco install nasm -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
       - name: Full headless workspace tests
         run: cargo test --locked --workspace --profile ci
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --profile ci -- -D warnings
       - name: Build optimized DirectX application
-        run: cargo build --locked --release
+        run: cargo build --locked --profile "$BUILD_PROFILE"
+        shell: bash
       - name: Native GUI presentation, startup and theme evidence
-        run: python scripts/validation/native_gui.py target/release/mdeditor.exe
+        run: python scripts/validation/native_gui.py "target/$BUILD_PROFILE/mdeditor.exe"
+        shell: bash
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -38,7 +52,7 @@ jobs:
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
           $version = ($metadata.packages | Where-Object name -eq 'mdview').version
-          $source = Join-Path $env:GITHUB_WORKSPACE 'target/release'
+          $source = Join-Path $env:GITHUB_WORKSPACE "target/$env:BUILD_PROFILE"
           & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DAppVersion=$version" "/DSourceDir=$source" packaging/windows/mdview.iss
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
       - name: Test install, upgrade, help and uninstall

@@ -10,10 +10,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Goal: under 10 minutes even with an empty cache. Almost all of a cold run is
+# Goal: keep CI fast and lean on Actions minutes. Almost all of a cold run is
 # compiling GPUI and its dependencies on a 2-core runner, so: the `ci` cargo
 # profile (dependencies unoptimized, no debug info: ~5x less compile work than
-# the dev profile), one build per job, and clippy in a parallel job.
+# the dev profile) and a single Linux job that runs fmt, guards, clippy and all
+# tests together using one runner, one apt install and one shared cache.
 # Caches are saved only from main: PRs restore main's cache but don't save
 # their own, which would push main's out of the repo's 10 GB cache limit.
 env:
@@ -23,12 +24,13 @@ env:
   # are linked; fontconfig, freetype, Wayland and the Vulkan loader are
   # loaded or built against.
   GPUI_DEPS: >-
+    nasm
     pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
     libfontconfig-dev libfreetype-dev libvulkan1
 
 jobs:
   test:
-    name: fmt, guards, tests
+    name: fmt, guards, clippy, tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,34 +38,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $GPUI_DEPS \
-            fonts-dejavu-core
+            fonts-dejavu-core poppler-utils
       - name: Install Rust (version from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: scripts/check.sh (fmt, guards, all tests)
-        run: scripts/check.sh --profile ci --no-clippy
+      - name: scripts/check.sh (fmt, guards, clippy, all tests)
+        run: scripts/check.sh --profile ci
 
-  clippy:
-    name: clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install system libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $GPUI_DEPS
-      - name: Install Rust (version from rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: cargo clippy -D warnings
-        run: cargo clippy --locked --workspace --all-targets --profile ci -- -D warnings
-
-  # The Windows job takes 6-20 minutes, mostly an optimized fat-LTO
-  # build that the cache barely shortens. On pull requests it runs only when
-  # the PR touches code or files that are platform-specific or change what
-  # gets built. Pushes to main and manual runs always run it.
+  # The Windows job takes 6-20 minutes (billed at 2x Linux minutes), mostly an
+  # optimized fat-LTO build that the cache barely shortens. On pull requests and
+  # pushes to main it runs only when the diff touches platform-specific,
+  # packaging, dependency or workflow files, or edits Windows-specific code in
+  # src/ or crates/. Manual runs and release tags always run it.
   native-changes:
     name: decide Windows job
     runs-on: ubuntu-latest
@@ -71,29 +59,50 @@ jobs:
       run: ${{ steps.filter.outputs.run }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           fetch-depth: 2
       - id: filter
         env:
           EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [[ $EVENT != pull_request ]]; then
+          if [[ $EVENT == workflow_dispatch ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # HEAD is the PR's merge commit; its first parent is the base branch.
-          changed=$(git diff --name-only HEAD^1 HEAD)
+          if [[ $EVENT == pull_request ]]; then
+            # HEAD is the PR's merge commit; its first parent is the base branch.
+            base="HEAD^1"
+          else
+            if [[ -z $BEFORE || $BEFORE =~ ^0+$ ]]; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null || {
+                echo "run=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              }
+            fi
+            base="$BEFORE"
+          fi
+          changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed"
           pattern='^(src/platform/|crates/gpui/|patches/|packaging/|scripts/validation/|assets/icon\.|build\.rs$|rust-toolchain\.toml$|Cargo\.(lock|toml)$|crates/[^/]+/Cargo\.toml$|tests/windows_cli\.rs$|\.gitattributes$|\.github/workflows/(ci|windows)\.yml$)'
           if grep -qE "$pattern" <<<"$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff -U0 "$base" HEAD -- src crates | grep -qEi '^[+-].*(cfg\([^)]*windows|target_os\s*=\s*"windows"|Win32_|windows::)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Windows-specific cfg/API edit detected in src/ or crates/: running the Windows job."
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No platform, packaging or dependency changes: skipping the Windows job."
+            echo "::notice::No platform, packaging, dependency or Windows-cfg changes: skipping the Windows job."
           fi
 
   native-windows:
     needs: native-changes
     if: needs.native-changes.outputs.run == 'true'
     uses: ./.github/workflows/windows.yml
+    with:
+      profile: fast-release

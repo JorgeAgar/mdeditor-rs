@@ -575,6 +575,9 @@ impl Viewer {
                 "right" if !m.shift && !sel.is_empty() => b.goto(sel.end, false),
                 "left" => navigate(b, b.previous(), false),
                 "right" => navigate(b, b.next(), false),
+                "up" | "down" if ed.source => {
+                    b.move_vertical(if key == "up" { -1 } else { 1 }, m.shift)
+                }
                 "up" | "down" => {
                     let direction = if key == "up" { -1 } else { 1 };
                     let at = ed
@@ -583,6 +586,9 @@ impl Viewer {
                         .and_then(|l| l.vertical(b, direction))
                         .unwrap_or_else(|| b.vertical(direction));
                     navigate(b, at, true);
+                }
+                "pageup" | "pagedown" if ed.source => {
+                    b.move_vertical(if key == "pageup" { -page } else { page }, m.shift)
                 }
                 "pageup" => b.goto(b.vertical(-page), m.shift),
                 "pagedown" => b.goto(b.vertical(page), m.shift),
@@ -605,11 +611,26 @@ impl Viewer {
                 }
                 "end" => b.goto(b.line(b.row(b.head)).end, m.shift),
                 "escape" => b.goto(b.head, false),
-                "enter" if code.is_some() => b.code_newline(m.shift),
-                "enter" => b.newline(m.shift),
-                "tab" => {
-                    if (code.is_some() || !b.indent_item(m.shift)) && !m.shift {
-                        b.edit(sel, "    ");
+                "enter" | "tab" => {
+                    let line = &b.text[b.line(b.row(sel.start))];
+                    // Plain prose needs no Markdown context check.
+                    let depth = if code.is_some() {
+                        Some(0)
+                    } else if ed.source
+                        && (line.starts_with([' ', '\t', '>']) || commands::prefix(line).is_some())
+                    {
+                        markdown::fence_depth(&b.text, sel.start)
+                    } else {
+                        None
+                    };
+                    if key == "tab" {
+                        if (depth.is_some() || !b.indent_item(m.shift)) && !m.shift {
+                            b.edit(sel, "    ");
+                        }
+                    } else if let Some(depth) = depth {
+                        b.code_newline(m.shift, depth);
+                    } else {
+                        b.newline(m.shift);
                     }
                 }
                 "backspace" | "delete" => delete_key(b, ed.live.as_ref(), key, false),
@@ -664,22 +685,7 @@ impl Viewer {
             .filter(|l| l.cell.is_some())
             .map(|l| l.range.clone());
         let inserted = if let Some(cell_range) = cell_range {
-            let before_bs = b.text[cell_range.start.min(start)..start]
-                .bytes()
-                .rev()
-                .take_while(|&c| c == b'\\')
-                .count();
-            let encoded = if text.contains(['|', '\r', '\n']) {
-                table::encode_at(text, before_bs % 2 == 1)
-            } else {
-                text.to_owned()
-            };
-            let trailing_bs = if encoded.bytes().all(|c| c == b'\\') {
-                before_bs + encoded.len()
-            } else {
-                encoded.bytes().rev().take_while(|&c| c == b'\\').count()
-            };
-            let pad_pipe = trailing_bs % 2 == 1 && b.text[range.end..].starts_with('|');
+            let (encoded, pad_pipe) = table::cell_input(b, cell_range.start, &range, text);
             if pad_pipe {
                 b.edit(range, &format!("{encoded} "));
                 b.goto(start + encoded.len(), false);
