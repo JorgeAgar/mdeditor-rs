@@ -399,37 +399,38 @@ impl Cell {
     fn change(mut self, b: &mut Buffer, action: Action) {
         use Action::*;
         match action {
-            Above | Below | DeleteRow => {
+            Above | Below | DeleteRow | Align(_) => {
                 let range = b.lines[self.first]..b.line(self.first + self.last + 1).end;
                 let mut lines: Vec<_> = (self.first..=self.first + self.last + 1)
                     .map(|i| b.text[b.line(i)].to_owned())
                     .collect();
-                let sep = lines.remove(1);
                 match action {
-                    Above | Below => {
-                        self.row += usize::from(matches!(action, Below));
-                        lines.insert(self.row, format!("|{}", "  |".repeat(self.cols)));
+                    Align(marker) => {
+                        let mut cells: Vec<_> = markdown::table_cells(&lines[1])
+                            .into_iter()
+                            .map(|r| &lines[1][r])
+                            .collect();
+                        cells.resize(cells.len().max(self.cols), "");
+                        cells[self.col] = marker;
+                        lines[1] = format!("| {} |", cells.join(" | "));
                     }
-                    DeleteRow => {
-                        lines.remove(self.row);
-                        self.row = self.row.min(lines.len() - 1);
+                    _ => {
+                        let sep = lines.remove(1);
+                        match action {
+                            Above | Below => {
+                                self.row += usize::from(matches!(action, Below));
+                                lines.insert(self.row, format!("|{}", "  |".repeat(self.cols)));
+                            }
+                            DeleteRow => {
+                                lines.remove(self.row);
+                                self.row = self.row.min(lines.len() - 1);
+                            }
+                            _ => unreachable!(),
+                        }
+                        lines.insert(1, sep);
                     }
-                    _ => unreachable!(),
                 }
-                lines.insert(1, sep);
                 b.edit(range, &lines.join(b.line_ending()));
-            }
-            Align(marker) => {
-                let sep = b.line(self.first + 1);
-                let line = &b.text[sep.clone()];
-                let mut cells: Vec<_> = markdown::table_cells(line)
-                    .into_iter()
-                    .map(|r| &line[r])
-                    .collect();
-                cells.resize(cells.len().max(self.cols), "");
-                cells[self.col] = marker;
-                let formatted = format!("| {} |", cells.join(" | "));
-                b.edit(sep, &formatted);
             }
             Left | Right | DeleteColumn => {
                 self.col += usize::from(matches!(action, Right));

@@ -639,7 +639,15 @@ fn slugify(heading: &str) -> String {
         rest = after.find(')').map_or("", |e| &after[e + 1..]);
     }
     text.push_str(rest);
-    mdview_core::markdown::slugify(&text)
+    text.to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            '-' | '_' => Some(c),
+            c if c.is_alphanumeric() => Some(c),
+            _ => None,
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------- helpers
