@@ -83,7 +83,10 @@ fn main() {
         tx.clone(),
     );
     app.run(move |cx: &mut App| {
-        let (loaded, preferences) = preload.join().expect("preload thread panicked");
+        let (loaded, preferences) = preload.join().unwrap_or_else(|_| {
+            eprintln!("mdeditor: preload thread panicked; starting with default preferences");
+            Default::default()
+        });
         preferences.install(cx);
         #[cfg(not(target_os = "macos"))]
         cx.on_window_closed(|cx| {
