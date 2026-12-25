@@ -760,13 +760,15 @@ struct TempDir(tempfile::TempDir);
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        Self(
-            tempfile::Builder::new()
-                .prefix(&format!("mdeditor-test-{tag}-"))
-                .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir()
-                .unwrap(),
-        )
+        let root = std::env::temp_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("mdv-{tag}-"))
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(&root)
+            .unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        Self(dir)
     }
 
     fn path(&self) -> &Path {
