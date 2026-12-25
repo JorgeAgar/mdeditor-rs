@@ -33,6 +33,14 @@ sudo apt-get install libxkbcommon0 libxkbcommon-x11-0 libxcb1 libwayland-client0
 Install the Vulkan driver appropriate for your GPU as described in the
 contributing guide. The tarball does not bundle system libraries or drivers.
 
+## Build cache
+
+Both release jobs build for the native x86_64 host and package from
+`target/release`. Windows can restore the default branch's test dependencies.
+Cargo keeps `fast-release` and `release` outputs separate. Linux release
+builds use a separate cache for Ubuntu 22.04. A cache saved on a tag can
+help a rerun of that tag. Later tags cannot restore it.
+
 ## Publish
 
 Before tagging, update the `mdview` and `mdview-core` package versions, refresh
