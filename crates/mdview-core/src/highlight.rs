@@ -665,6 +665,19 @@ fn is_ruby_defined_keyword(b: &[u8], i: usize, j: usize, prev_word: &str) -> boo
     }
 }
 
+fn css_ends_declaration(b: &[u8], mut j: usize) -> bool {
+    while j < b.len() {
+        if b[j].is_ascii_whitespace() {
+            j += 1;
+        } else if b[j..].starts_with(b"/*") {
+            j = block_comment_end(b, j + 2, ("/*", "*/"), false);
+        } else {
+            return matches!(b[j], b';' | b'}');
+        }
+    }
+    true
+}
+
 fn generic(code: &str, l: &Lang, out: &mut Out) {
     let b = code.as_bytes();
     let mut i = 0;
@@ -843,7 +856,10 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                     Some(Tok::Tag)
                 } else if next == Some(b'(') {
                     Some(Tok::Function)
-                } else if after_bang && has_word(l.keywords, word, true) {
+                } else if after_bang
+                    && css_ends_declaration(b, j)
+                    && has_word(l.keywords, word, true)
+                {
                     Some(Tok::Keyword)
                 } else {
                     None

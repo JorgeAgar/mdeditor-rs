@@ -117,7 +117,7 @@ fn emit_worktree_reruns() {
             continue;
         }
         let full = root.join(rel);
-        if full.exists() {
+        if full.is_file() {
             println!("cargo:rerun-if-changed={}", full.display());
         }
     }

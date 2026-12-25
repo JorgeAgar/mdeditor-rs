@@ -1096,12 +1096,15 @@ fn css_important_requires_bang_and_is_case_insensitive() {
     assert_eq!(
         toks(
             "css",
-            "a { animation-name: important; content: \\!important; color: red !IMPORTANT; margin: 0 !/**/important; padding: 0 !\x0cimportant; }"
+            "a { animation-name: important; content: \\!important; background: url(icons/banner!important.svg); --p: !important\\-foo; color: red !IMPORTANT; margin: 0 !/**/important; padding: 0 !\x0cimportant /* ok */ }"
         ),
         [
             t("a", Tok::Tag),
             t("animation-name", Tok::Property),
             t("content", Tok::Property),
+            t("background", Tok::Property),
+            t("url", Tok::Function),
+            t("--p", Tok::Property),
             t("color", Tok::Property),
             t("IMPORTANT", Tok::Keyword),
             t("margin", Tok::Property),
@@ -1111,6 +1114,7 @@ fn css_important_requires_bang_and_is_case_insensitive() {
             t("padding", Tok::Property),
             t("0", Tok::Number),
             t("important", Tok::Keyword),
+            t("/* ok */", Tok::Comment),
         ]
     );
 }
