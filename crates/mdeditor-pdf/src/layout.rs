@@ -256,12 +256,7 @@ impl DiagramFont {
                 )?;
                 Some(fonts.fonts.get(id)?.get()?.data().to_vec())
             });
-        let measure = mdeditor_graphics::NativeFontContext::from_font_bytes(
-            faces,
-            Default::default(),
-            &mdeditor_graphics::OperationControl::new(),
-        )
-        .ok();
+        let measure = mdeditor_graphics::native_font_context(faces);
         Self {
             family: family.to_owned(),
             measure,
@@ -276,11 +271,14 @@ impl DiagramFont {
                 "fontFamily":self.family,
                 "clusterBkg":background,
                 "actorLineColor":"#bdc6d1"
-            },
-            "flowchart":{"subGraphTitleMargin":{"top":8,"bottom":22}}
+            }
         });
-        mdeditor_graphics::mermaid_svg(source, config, self.measure.as_ref())
-            .map(|svg| mdeditor_graphics::align_flowchart_titles(&svg, background))
+        mdeditor_graphics::mermaid_svg_with_titles(
+            source,
+            config,
+            self.measure.as_ref(),
+            background,
+        )
     }
 }
 

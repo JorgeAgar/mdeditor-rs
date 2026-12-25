@@ -149,19 +149,9 @@ impl Cache {
     }
 
     /// Stores a finished render and returns the images evicted to stay under
-    /// the memory budget (their GPU textures must be dropped too).
+    /// the memory budget (their GPU textures must be dropped too). The image
+    /// just stored is never evicted, even if it alone exceeds the budget.
     fn finish(&mut self, key: Key, result: Result<Graphic, String>) -> Vec<Arc<RenderImage>> {
-        self.finish_within(key, result, self.budget)
-    }
-
-    /// [`Self::finish`] with an explicit budget, in bytes. The image just
-    /// stored is never evicted, even if it alone exceeds the budget.
-    fn finish_within(
-        &mut self,
-        key: Key,
-        result: Result<Graphic, String>,
-        budget: usize,
-    ) -> Vec<Arc<RenderImage>> {
         self.clock += 1;
         let slot = match result {
             Ok(g) => {
@@ -176,7 +166,7 @@ impl Cache {
         self.slots.insert(key.clone(), slot);
 
         let mut evicted = Vec::new();
-        while self.bytes > budget {
+        while self.bytes > self.budget {
             let oldest = self
                 .slots
                 .iter()
@@ -617,14 +607,7 @@ fn build_mermaid_fonts(ui_font: &str) -> MermaidFonts {
         }
     }
     let measure = (!faces.is_empty())
-        .then(|| {
-            mdeditor_graphics::NativeFontContext::from_font_bytes(
-                faces,
-                Default::default(),
-                &mdeditor_graphics::OperationControl::new(),
-            )
-            .ok()
-        })
+        .then(|| mdeditor_graphics::native_font_context(faces))
         .flatten();
     MermaidFonts {
         ui_font: ui_font.to_owned(),
@@ -643,7 +626,6 @@ fn mermaid_config(t: &Theme, font: &str) -> serde_json::Value {
     let font = format!("{font}, sans-serif");
     serde_json::json!({
         "theme": "base",
-        "flowchart": { "subGraphTitleMargin": { "top": 8, "bottom": 22 } },
         "darkMode": t.dark,
         "fontFamily": font,
         "themeVariables": {
@@ -681,12 +663,12 @@ fn mermaid_svg(
     ui_font: &str,
     fonts: &MermaidFonts,
 ) -> Result<String, String> {
-    mdeditor_graphics::mermaid_svg(
+    mdeditor_graphics::mermaid_svg_with_titles(
         source,
         mermaid_config(theme, ui_font),
         fonts.measure.as_ref(),
+        &hex(theme.bar_bg),
     )
-    .map(|svg| mdeditor_graphics::align_flowchart_titles(&svg, &hex(theme.bar_bg)))
 }
 
 /// Math SVGs contain only paths, so they need no fonts.
@@ -812,6 +794,26 @@ fn rasterize(
     );
 
     // tiny-skia gives premultiplied RGBA; GPUI wants straight BGRA.
+    let image = pixmap_to_render_image(pixmap).ok_or("bad image")?;
+    Ok(Graphic {
+        image,
+        size: size(px(pw as f32 / scale), px(ph as f32 / scale)),
+    })
+}
+
+struct IconCache<K>(Vec<(K, Arc<RenderImage>)>);
+
+impl<K> Default for IconCache<K> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: 'static> Global for IconCache<K> {}
+
+pub(crate) fn pixmap_to_render_image(pixmap: resvg::tiny_skia::Pixmap) -> Option<Arc<RenderImage>> {
+    let (w, h) = (pixmap.width(), pixmap.height());
+    // tiny-skia gives premultiplied RGBA; GPUI wants straight BGRA.
     let mut data = pixmap.take();
     for px in data.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
@@ -822,11 +824,71 @@ fn rasterize(
             }
         }
     }
-    let buffer = image::RgbaImage::from_raw(pw, ph, data).ok_or("bad image")?;
-    Ok(Graphic {
-        image: Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
-        size: size(px(pw as f32 / scale), px(ph as f32 / scale)),
-    })
+    let buffer = image::RgbaImage::from_raw(w, h, data)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+pub(crate) fn rasterize_icon(
+    side_px: f32,
+    color: Hsla,
+    stroke: resvg::tiny_skia::Stroke,
+    scale_factor: f32,
+    draw: impl FnOnce(&mut resvg::tiny_skia::PathBuilder),
+) -> Option<Arc<RenderImage>> {
+    use resvg::tiny_skia::{Color, Paint, PathBuilder, Pixmap, Transform};
+    let scale = scale_factor.max(1.);
+    let side = (side_px * scale).ceil() as u32;
+    let mut pixmap = Pixmap::new(side, side)?;
+    let mut pb = PathBuilder::new();
+    draw(&mut pb);
+    let path = pb.finish()?;
+    let c = gpui::Rgba::from(color);
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    paint.set_color(Color::from_rgba(c.r, c.g, c.b, c.a)?);
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        Transform::from_scale(scale, scale),
+        None,
+    );
+    pixmap_to_render_image(pixmap)
+}
+
+// Rasterize small vector icons at native resolution into a tiny cached
+// RenderImage rather than calling `window.paint_path`, which would trigger
+// full-window 4x MSAA path intermediate GPU textures (~80 MiB on HiDPI).
+pub(crate) fn cached_icon<K: Copy + Eq + 'static>(
+    key: K,
+    render: impl FnOnce() -> Option<Arc<RenderImage>>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    if let Some((_, image)) = cx
+        .default_global::<IconCache<K>>()
+        .0
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Some(Arc::clone(image));
+    }
+    let image = render()?;
+    let evicted = {
+        let cache = cx.default_global::<IconCache<K>>();
+        cache.0.push((key, Arc::clone(&image)));
+        const MAX_CACHED_ICONS: usize = 8;
+        if cache.0.len() > MAX_CACHED_ICONS {
+            Some(cache.0.remove(0).1)
+        } else {
+            None
+        }
+    };
+    if let Some(old) = evicted {
+        cx.drop_image(old, None);
+    }
+    Some(image)
 }
 
 /// Width over height, or `None` (no fixed ratio) for a size that has no

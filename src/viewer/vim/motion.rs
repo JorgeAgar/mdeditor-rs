@@ -1,14 +1,11 @@
 use super::*;
 
 pub(super) fn previous(text: &str, at: usize) -> usize {
-    text[..at]
-        .grapheme_indices(true)
-        .next_back()
-        .map_or(0, |(i, _)| i)
+    Buffer::previous_in(text, at)
 }
 
 pub(super) fn next(text: &str, at: usize) -> usize {
-    at + text[at..].graphemes(true).next().map_or(0, str::len)
+    Buffer::next_in(text, at)
 }
 
 pub(super) fn first(b: &Buffer, row: usize) -> usize {

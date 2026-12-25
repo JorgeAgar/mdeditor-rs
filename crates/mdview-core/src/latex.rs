@@ -116,7 +116,6 @@ struct W {
     italic: Vec<Range<usize>>,
     /// Inside a sub/superscript: no spacing around operators.
     script: bool,
-    upright: bool,
     last: Option<Class>,
 }
 
@@ -124,7 +123,6 @@ impl W {
     fn sub(&self) -> W {
         W {
             script: self.script,
-            upright: self.upright,
             ..W::default()
         }
     }
@@ -132,7 +130,7 @@ impl W {
     fn ord(&mut self, s: &str, italic: bool) {
         let start = self.s.len();
         self.s.push_str(s);
-        if italic && !self.upright {
+        if italic {
             match self.italic.last_mut() {
                 Some(r) if r.end == start => r.end = self.s.len(),
                 _ => self.italic.push(start..self.s.len()),
@@ -323,18 +321,7 @@ impl Parser<'_> {
             T::Sup | T::Sub => {
                 let mut inner = w.sub();
                 inner.script = true;
-                let arg = {
-                    self.skip_spaces();
-                    match self.peek() {
-                        Some(T::Open) => {
-                            self.i += 1;
-                            self.seq(&mut inner, Stop::Close);
-                        }
-                        Some(_) => self.item(&mut inner),
-                        None => {}
-                    }
-                    inner
-                };
+                let arg = self.arg(&inner);
                 script(w, arg, t == T::Sup);
             }
             T::Amp => w.space("  "),
@@ -378,9 +365,6 @@ impl Parser<'_> {
                 Kind::Var => w.ord(s, true),
                 Kind::Bin => w.sym(s, Class::Bin),
                 Kind::Rel => w.sym(s, Class::Rel),
-                Kind::Op => {
-                    w.ord(s, false);
-                }
                 Kind::Open => {
                     w.s.push_str(s);
                     w.last = Some(Class::Start);
@@ -458,21 +442,15 @@ impl Parser<'_> {
                 let s = self.raw_arg();
                 w.ord(&s, true);
             }
-            "mathrm" | "mathup" | "mathbf" | "mathsf" | "mathtt" | "boldsymbol" | "bm"
-            | "mathnormal" | "operatorname" | "mathop" => {
-                let mut a = w.sub();
-                a.upright = name != "mathnormal" && name != "boldsymbol" && name != "bm";
-                let mut g = self.arg(&a);
+            "mathrm" | "mathup" | "mathbf" | "mathsf" | "mathtt" | "operatorname" | "mathop" => {
+                let mut g = self.arg(w);
                 g.italic.clear();
-                if name == "boldsymbol" || name == "bm" || name == "mathnormal" {
-                    g.italic.push(0..g.s.len());
-                }
                 w.append(g);
                 if matches!(name, "operatorname" | "mathop") {
                     self.thin_space_before_arg(w);
                 }
             }
-            "mathit" => {
+            "mathit" | "boldsymbol" | "bm" | "mathnormal" => {
                 // The whole group is italic: replace (not add to) the ranges
                 // it already has, or they would overlap.
                 let mut g = self.arg(w);
@@ -612,18 +590,10 @@ impl Parser<'_> {
             self.i += 1;
             self.raw_arg();
         }
-        let body = W {
-            s: g.s
-                .trim_end_matches(['\u{2003}', ' ', ';'])
-                .trim()
-                .to_string(),
-            italic: Vec::new(),
-            ..w.sub()
-        };
         // Italics are dropped for simplicity; the layout is approximate anyway.
-        let _ = g.italic;
+        let body = g.s.trim_end_matches(['\u{2003}', ' ', ';']).trim();
         w.ord(open, false);
-        w.ord(&body.s, false);
+        w.ord(body, false);
         w.ord(close, false);
     }
 }
@@ -1018,8 +988,6 @@ enum Kind {
     Var,
     Bin,
     Rel,
-    /// Large operators: ∑ ∫ ...
-    Op,
     Open,
 }
 
@@ -1155,20 +1123,20 @@ fn symbol(name: &str) -> Option<(&'static str, Kind)> {
         "searrow" => ("↘", Rel),
         "rightleftharpoons" => ("⇌", Rel),
         // Large operators.
-        "sum" => ("∑", Op),
-        "prod" => ("∏", Op),
-        "coprod" => ("∐", Op),
-        "int" => ("∫", Op),
-        "iint" => ("∬", Op),
-        "iiint" => ("∭", Op),
-        "oint" => ("∮", Op),
-        "bigcup" => ("⋃", Op),
-        "bigcap" => ("⋂", Op),
-        "bigoplus" => ("⨁", Op),
-        "bigotimes" => ("⨂", Op),
-        "bigvee" => ("⋁", Op),
-        "bigwedge" => ("⋀", Op),
-        "bigsqcup" => ("⨆", Op),
+        "sum" => ("∑", Ord),
+        "prod" => ("∏", Ord),
+        "coprod" => ("∐", Ord),
+        "int" => ("∫", Ord),
+        "iint" => ("∬", Ord),
+        "iiint" => ("∭", Ord),
+        "oint" => ("∮", Ord),
+        "bigcup" => ("⋃", Ord),
+        "bigcap" => ("⋂", Ord),
+        "bigoplus" => ("⨁", Ord),
+        "bigotimes" => ("⨂", Ord),
+        "bigvee" => ("⋁", Ord),
+        "bigwedge" => ("⋀", Ord),
+        "bigsqcup" => ("⨆", Ord),
         // Delimiters.
         "langle" => ("⟨", Open),
         "rangle" => ("⟩", Ord),

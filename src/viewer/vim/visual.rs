@@ -1,19 +1,7 @@
 use super::*;
 
-fn column(b: &Buffer, at: usize) -> usize {
-    b.text[b.lines[b.row(at)]..at].graphemes(true).count()
-}
-
-fn offset(b: &Buffer, row: usize, col: usize) -> usize {
-    let line = b.line(row);
-    b.text[line.clone()]
-        .grapheme_indices(true)
-        .nth(col)
-        .map_or(line.end, |(i, _)| line.start + i)
-}
-
 pub(super) fn insert_block(b: &mut Buffer, at: usize, text: &str) {
-    insert_block_at_col(b, at, column(b, at), text);
+    insert_block_at_col(b, at, b.column_at(at), text);
 }
 
 fn insert_block_at_col(b: &mut Buffer, at: usize, col: usize, text: &str) {
@@ -24,10 +12,10 @@ fn insert_block_at_col(b: &mut Buffer, at: usize, col: usize, text: &str) {
     let mut pos = at;
     for (i, part) in parts.iter().enumerate() {
         if row + i < b.lines.len() {
-            let dest = offset(b, row + i, col);
+            let dest = b.offset_at(row + i, col);
             result.push_str(&b.text[pos..dest]);
             pos = dest;
-            result.push_str(&" ".repeat(col.saturating_sub(column(b, dest))));
+            result.push_str(&" ".repeat(col.saturating_sub(b.column_at(dest))));
         } else {
             result.push_str(b.line_ending());
             result.push_str(&" ".repeat(col));
@@ -56,9 +44,9 @@ impl State {
         let col = if shape.kind == Kind::Char && shape.height > 0 {
             shape.width
         } else {
-            column(b, b.head) + shape.width
+            b.column_at(b.head) + shape.width
         };
-        b.goto(offset(b, row, col).min(last(b, row)), false);
+        b.goto(b.offset_at(row, col).min(last(b, row)), false);
     }
 
     pub(super) fn finish_block(&self, b: &mut Buffer, start: usize) {
@@ -67,11 +55,11 @@ impl State {
         }
         let at = b.head;
         let row = b.row(start);
-        let col = column(b, start);
+        let col = b.column_at(start);
         if row + 1 >= b.lines.len() {
             return;
         }
-        let dest = offset(b, row + 1, col);
+        let dest = b.offset_at(row + 1, col);
         insert_block_at_col(
             b,
             dest,
@@ -104,8 +92,8 @@ impl State {
                 b.lines[rows.start]..b.lines.get(rows.end).copied().unwrap_or(b.text.len())
             }
             Kind::Block if rows.contains(&row) => {
-                let (a, z) = (column(b, anchor), column(b, b.head));
-                offset(b, row, a.min(z))..offset(b, row, a.max(z) + 1)
+                let (a, z) = (b.column_at(anchor), b.column_at(b.head));
+                b.offset_at(row, a.min(z))..b.offset_at(row, a.max(z) + 1)
             }
             Kind::Block => 0..0,
         }
@@ -118,9 +106,9 @@ impl State {
         if key != "y" {
             let anchor = valid(b, sel.anchor);
             let width = if kind == Kind::Char && rows.len() > 1 {
-                column(b, anchor.max(b.head))
+                b.column_at(anchor.max(b.head))
             } else {
-                column(b, anchor).abs_diff(column(b, b.head))
+                b.column_at(anchor).abs_diff(b.column_at(b.head))
             };
             self.repeat_selection = Some(Shape {
                 kind,

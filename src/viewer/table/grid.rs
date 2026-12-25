@@ -440,7 +440,7 @@ impl Tab {
         };
         let max_width = render::table_width(&self.doc.blocks[self.rows[first].block()], zoom);
         let gutter = if vim && self.editor.is_some() {
-            32.
+            super::super::vim::PREVIEW_GUTTER
         } else {
             0.
         };
@@ -576,16 +576,7 @@ fn toggle_cell_marker(field: &str, marker: &str) -> String {
     let want = match marker {
         "**" => markdown::BOLD,
         "*" => markdown::ITALIC,
-        _ => {
-            return if let Some(inner) = field
-                .strip_prefix(marker)
-                .and_then(|s| s.strip_suffix(marker))
-            {
-                inner.to_owned()
-            } else {
-                format!("{marker}{field}{marker}")
-            };
-        }
+        _ => unreachable!("toggle_cell_marker only handles bold and italic"),
     };
     if let Some(span) = markdown::edit_spans(field).into_iter().find(|s| {
         s.style == want

@@ -770,27 +770,33 @@ fn cache_evicts_least_recently_used() {
 
 #[test]
 fn cache_returns_the_evicted_images() {
-    let mut cache = Cache::default();
-    cache.finish_within(k("a"), Ok(graphic(10, 1)), 50);
+    let mut cache = Cache {
+        budget: 50,
+        ..Default::default()
+    };
+    cache.finish(k("a"), Ok(graphic(10, 1)));
     let stored = match cache.lookup(&k("a")) {
         Lookup::Ready(g) => g.image.clone(),
         _ => unreachable!(),
     };
-    let evicted = cache.finish_within(k("b"), Ok(graphic(10, 1)), 50);
+    let evicted = cache.finish(k("b"), Ok(graphic(10, 1)));
     assert_eq!(evicted.len(), 1);
     assert!(Arc::ptr_eq(&evicted[0], &stored), "the GPU texture to drop");
 }
 
 #[test]
 fn cache_keeps_the_new_image_even_over_budget() {
-    let mut cache = Cache::default();
-    cache.finish_within(k("a"), Ok(graphic(1, 1)), 10);
-    let evicted = cache.finish_within(k("huge"), Ok(graphic(100, 100)), 10);
+    let mut cache = Cache {
+        budget: 10,
+        ..Default::default()
+    };
+    cache.finish(k("a"), Ok(graphic(1, 1)));
+    let evicted = cache.finish(k("huge"), Ok(graphic(100, 100)));
     assert_eq!(evicted.len(), 1);
     assert!(is_ready(&cache, "huge"));
     assert_eq!(cache.bytes, 100 * 100 * 4);
     // The next one evicts it, though.
-    let evicted = cache.finish_within(k("b"), Ok(graphic(1, 1)), 10);
+    let evicted = cache.finish(k("b"), Ok(graphic(1, 1)));
     assert_eq!(evicted.len(), 1);
     assert!(!is_ready(&cache, "huge"));
     assert_eq!(cache.bytes, 4);
@@ -798,11 +804,14 @@ fn cache_keeps_the_new_image_even_over_budget() {
 
 #[test]
 fn cache_never_evicts_pending_or_failed_slots() {
-    let mut cache = Cache::default();
+    let mut cache = Cache {
+        budget: 0,
+        ..Default::default()
+    };
     cache.lookup(&k("pending"));
     cache.lookup(&k("failed"));
-    cache.finish_within(k("failed"), Err("e".into()), 0);
-    let evicted = cache.finish_within(k("a"), Ok(graphic(10, 10)), 0);
+    cache.finish(k("failed"), Err("e".into()));
+    let evicted = cache.finish(k("a"), Ok(graphic(10, 10)));
     assert!(evicted.is_empty());
     assert!(matches!(cache.lookup(&k("pending")), Lookup::Pending));
     assert!(matches!(cache.lookup(&k("failed")), Lookup::Failed(_)));
@@ -1392,13 +1401,18 @@ fn the_previous_image_is_kept_across_scale_factors_but_not_themes() {
 
 #[test]
 fn an_evicted_previous_image_is_never_drawn_again() {
-    let (mut cache, mut shown) = (Cache::default(), Shown::default());
+    let mut cache = Cache {
+        budget: 50,
+        ..Default::default()
+    };
+    let mut shown = Shown::default();
     let block: Arc<str> = "x".into();
-    cache.finish_within(k("a"), Ok(graphic(10, 1)), 50);
+    cache.finish(k("a"), Ok(graphic(10, 1)));
     show(&mut cache, &mut shown, &block, &k("a"));
     assert!(image_of(&show(&mut cache, &mut shown, &block, &k("b")).0).is_some());
     // Something else evicts it (and its texture is dropped).
-    let evicted = cache.finish_within(k("other"), Ok(graphic(10, 1)), 40);
+    cache.budget = 40;
+    let evicted = cache.finish(k("other"), Ok(graphic(10, 1)));
     assert_eq!(evicted.len(), 1);
     let (s, render) = show(&mut cache, &mut shown, &block, &k("b"));
     assert!(is_placeholder(&s) && !render);
@@ -1408,16 +1422,19 @@ fn an_evicted_previous_image_is_never_drawn_again() {
 
 #[test]
 fn a_previous_image_on_screen_is_the_last_to_be_evicted() {
-    let (mut cache, mut shown) = (Cache::default(), Shown::default());
-    let block: Arc<str> = "x".into();
     // 40 bytes each, room for two.
-    let budget = 100;
-    cache.finish_within(k("a"), Ok(graphic(10, 1)), budget);
+    let mut cache = Cache {
+        budget: 100,
+        ..Default::default()
+    };
+    let mut shown = Shown::default();
+    let block: Arc<str> = "x".into();
+    cache.finish(k("a"), Ok(graphic(10, 1)));
     show(&mut cache, &mut shown, &block, &k("a"));
-    cache.finish_within(k("d"), Ok(graphic(10, 1)), budget);
+    cache.finish(k("d"), Ok(graphic(10, 1)));
     // "a" is older than "d", but it's on screen while "b" renders.
     show(&mut cache, &mut shown, &block, &k("b"));
-    cache.finish_within(k("c"), Ok(graphic(10, 1)), budget);
+    cache.finish(k("c"), Ok(graphic(10, 1)));
     assert!(cached(&cache, &k("a")).is_some());
     assert!(cached(&cache, &k("d")).is_none());
     assert!(cache.ready(&k("d")).is_none());
@@ -1428,18 +1445,20 @@ fn a_previous_image_on_screen_is_the_last_to_be_evicted() {
 /// back to have its texture dropped.
 #[test]
 fn repeated_edits_stay_within_the_budget() {
-    let (mut cache, mut shown) = (Cache::default(), Shown::default());
-    let block: Arc<str> = "x".into();
     let budget = 3 * 40;
+    let mut cache = Cache {
+        budget,
+        ..Default::default()
+    };
+    let mut shown = Shown::default();
+    let block: Arc<str> = "x".into();
     let mut evicted = 0;
     for i in 0..50 {
         let key = k(&i.to_string());
         let (s, render) = show(&mut cache, &mut shown, &block, &key);
         assert!(render);
         assert_eq!(is_placeholder(&s), i == 0, "{i}");
-        evicted += cache
-            .finish_within(key.clone(), Ok(graphic(10, 1)), budget)
-            .len();
+        evicted += cache.finish(key.clone(), Ok(graphic(10, 1))).len();
         assert!(cache.bytes <= budget, "{i}: {} bytes", cache.bytes);
         assert!(image_of(&show(&mut cache, &mut shown, &block, &key).0).is_some());
         assert_eq!(shown_len(&shown), 1);
