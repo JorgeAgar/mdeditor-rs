@@ -27,7 +27,11 @@ use std::{
     os::unix::{ffi::OsStrExt, net::UnixListener},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -756,40 +760,39 @@ fn lexical(p: &Path) -> PathBuf {
 
 /// A temp directory removed on drop, mode 0700 so it passes as a private
 /// `XDG_RUNTIME_DIR`.
-struct TempDir {
-    _guard: tempfile::TempDir,
-    path: PathBuf,
-}
+struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir();
-        std::fs::create_dir_all(&root).unwrap();
-        let dir = tempfile::Builder::new()
-            .prefix(&format!("mdv-{tag}-"))
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(&root)
-            .unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = if root.is_relative() {
-            root.join(dir.path().file_name().unwrap())
-        } else {
-            dir.path().to_path_buf()
-        };
-        Self { _guard: dir, path }
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "mdeditor-test-{}-{}-{tag}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        TempDir(p)
     }
 
     fn path(&self) -> &Path {
-        &self.path
+        &self.0
     }
 
     fn join(&self, p: impl AsRef<Path>) -> PathBuf {
-        self.path.join(p)
+        self.0.join(p)
     }
 }
 
 impl AsRef<Path> for TempDir {
     fn as_ref(&self) -> &Path {
-        &self.path
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
