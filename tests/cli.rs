@@ -756,7 +756,10 @@ fn lexical(p: &Path) -> PathBuf {
 
 /// A temp directory removed on drop, mode 0700 so it passes as a private
 /// `XDG_RUNTIME_DIR`.
-struct TempDir(tempfile::TempDir);
+struct TempDir {
+    _guard: tempfile::TempDir,
+    path: PathBuf,
+}
 
 impl TempDir {
     fn new(tag: &str) -> Self {
@@ -768,20 +771,25 @@ impl TempDir {
             .tempdir_in(&root)
             .unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        Self(dir)
+        let path = if root.is_relative() {
+            root.join(dir.path().file_name().unwrap())
+        } else {
+            dir.path().to_path_buf()
+        };
+        Self { _guard: dir, path }
     }
 
     fn path(&self) -> &Path {
-        self.0.path()
+        &self.path
     }
 
     fn join(&self, p: impl AsRef<Path>) -> PathBuf {
-        self.0.path().join(p)
+        self.path.join(p)
     }
 }
 
 impl AsRef<Path> for TempDir {
     fn as_ref(&self) -> &Path {
-        self.0.path()
+        &self.path
     }
 }
