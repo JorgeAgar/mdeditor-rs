@@ -185,7 +185,7 @@ impl Cell {
         let lines: Vec<_> = (self.first..=self.first + self.last + 1)
             .map(|i| &b.text[b.line(i)])
             .collect();
-        let initial: Matrix = lines
+        let mut data: Matrix = lines
             .iter()
             .map(|s| {
                 let mut cells = values(s);
@@ -193,7 +193,6 @@ impl Cell {
                 cells
             })
             .collect();
-        let mut data = initial.clone();
         let mut sep = data.remove(1);
         edit(&mut data, &mut sep);
         data.insert(1, sep);
@@ -201,8 +200,10 @@ impl Cell {
             .iter()
             .enumerate()
             .map(|(i, row)| {
-                if initial.get(i).is_some_and(|orig| orig == row) {
-                    lines[i].to_owned()
+                if let Some(line) = lines.get(i)
+                    && values(line) == *row
+                {
+                    (*line).to_owned()
                 } else {
                     format!("| {} |", row.join(" | "))
                 }

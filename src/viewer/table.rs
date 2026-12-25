@@ -419,7 +419,19 @@ impl Cell {
                 lines.insert(1, sep);
                 b.edit(range, &lines.join(b.line_ending()));
             }
-            Left | Right | DeleteColumn | Align(_) => {
+            Align(marker) => {
+                let sep = b.line(self.first + 1);
+                let line = &b.text[sep.clone()];
+                let mut cells: Vec<_> = markdown::table_cells(line)
+                    .into_iter()
+                    .map(|r| &line[r])
+                    .collect();
+                cells.resize(cells.len().max(self.cols), "");
+                cells[self.col] = marker;
+                let formatted = format!("| {} |", cells.join(" | "));
+                b.edit(sep, &formatted);
+            }
+            Left | Right | DeleteColumn => {
                 self.col += usize::from(matches!(action, Right));
                 self.rewrite(b, |rows, sep| match action {
                     Left | Right => {
@@ -434,12 +446,11 @@ impl Cell {
                         }
                         sep.remove(self.col);
                     }
-                    Align(marker) => sep[self.col] = marker.into(),
                     _ => unreachable!(),
                 });
                 if matches!(action, DeleteColumn) {
                     self.col = self.col.min(self.cols - 2);
-                } else if matches!(action, Left | Right) {
+                } else {
                     self.cols += 1;
                 }
             }
