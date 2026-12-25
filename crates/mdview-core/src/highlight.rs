@@ -628,6 +628,16 @@ fn next_non_space(b: &[u8], mut i: usize) -> Option<u8> {
     b.get(i).copied()
 }
 
+fn prev_non_space(b: &[u8], mut i: usize) -> Option<u8> {
+    while i > 0 {
+        i -= 1;
+        if !b[i].is_ascii_whitespace() {
+            return Some(b[i]);
+        }
+    }
+    None
+}
+
 fn generic(code: &str, l: &Lang, out: &mut Out) {
     let b = code.as_bytes();
     let mut i = 0;
@@ -783,8 +793,18 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             while j < b.len() && (is_ident(b[j]) || (l.css && b[j] == b'-')) {
                 j += 1;
             }
-            // Ruby's `defined?`
-            if b.get(j) == Some(&b'?') && has_word(l.keywords, &code[i..j + 1], l.ignore_case) {
+            // Ruby's `defined?` (except method calls/defs after `.`, `::`, `def`, or `:defined?` symbols).
+            if b.get(j) == Some(&b'?')
+                && prev_non_space(b, i) != Some(b'.')
+                && !b[..i].trim_ascii_end().ends_with(b"::")
+                && prev_word != "def"
+                && !(i > 0
+                    && b[i - 1] == b':'
+                    && (i < 2
+                        || (!is_ident(b[i - 2])
+                            && !matches!(b[i - 2], b')' | b']' | b'"' | b'\''))))
+                && has_word(l.keywords, &code[i..j + 1], l.ignore_case)
+            {
                 j += 1;
             }
             let word = &code[i..j];
@@ -799,7 +819,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                     Some(Tok::Tag)
                 } else if next == Some(b'(') {
                     Some(Tok::Function)
-                } else if has_word(l.keywords, word, l.ignore_case) {
+                } else if prev_non_space(b, i) == Some(b'!') && has_word(l.keywords, word, true) {
                     Some(Tok::Keyword)
                 } else {
                     None

@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{collections::BTreeSet, env, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -85,7 +85,7 @@ fn emit_worktree_reruns() {
         return;
     };
     let Ok(out) = Command::new("git")
-        .args(["ls-files", "-z"])
+        .args(["ls-files", "-v", "-z"])
         .current_dir(&root)
         .output()
     else {
@@ -94,17 +94,39 @@ fn emit_worktree_reruns() {
     if !out.status.success() {
         return;
     }
+    let mut missing_dirs = BTreeSet::new();
     for entry in out.stdout.split(|&b| b == 0) {
-        if entry.is_empty() {
+        if entry.len() < 3 || entry[1] != b' ' {
             continue;
         }
-        let Ok(rel) = std::str::from_utf8(entry) else {
+        // Skip sparse-checkout (`S`/`s`) and assume-unchanged (`h`) entries:
+        // `git status` ignores them, and watching absent paths forces Cargo to
+        // rerun the build script on every invocation.
+        if matches!(entry[0], b'S' | b's' | b'h') {
+            continue;
+        }
+        let Ok(rel) = std::str::from_utf8(&entry[2..]) else {
             continue;
         };
         if rel.contains(['\n', '\r']) {
             continue;
         }
-        println!("cargo:rerun-if-changed={}", root.join(rel).display());
+        let full = root.join(rel);
+        if full.exists() {
+            println!("cargo:rerun-if-changed={}", full.display());
+        } else {
+            let mut dir = full.parent();
+            while let Some(d) = dir {
+                if d.exists() {
+                    missing_dirs.insert(d.to_path_buf());
+                    break;
+                }
+                dir = d.parent();
+            }
+        }
+    }
+    for dir in missing_dirs {
+        println!("cargo:rerun-if-changed={}", dir.display());
     }
 }
 
