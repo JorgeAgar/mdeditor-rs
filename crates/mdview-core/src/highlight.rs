@@ -649,6 +649,8 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
     let mut depth = 0i32; // brace depth, for CSS properties
     let mut paren_depth = 0i32; // paren depth, so CSS `url(...!important;...)` stays plain
     let mut bracket_depth = 0i32; // bracket depth, for CSS `[...]`
+    let mut in_decl_depth: Option<i32> = None; // CSS brace depth of active declaration
+    let mut custom_prop_depth: Option<i32> = None; // CSS brace depth of active `--*` property
     let mut after_bang = false; // `!` followed only by whitespace/comments, for CSS `!important`
     while i < b.len() {
         let c = b[i];
@@ -817,6 +819,8 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                 } else if after_bang
                     && paren_depth == 0
                     && bracket_depth == 0
+                    && in_decl_depth == Some(depth)
+                    && custom_prop_depth.is_none_or(|d| d == depth)
                     && css_ends_declaration(b, j)
                     && has_word(l.keywords, word, true)
                 {
@@ -852,6 +856,17 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             };
             if let Some(tok) = tok {
                 out.push(i..j, tok);
+                if l.css
+                    && tok == Tok::Property
+                    && paren_depth == 0
+                    && bracket_depth == 0
+                    && custom_prop_depth.is_none()
+                {
+                    in_decl_depth = Some(depth);
+                    if word.starts_with("--") {
+                        custom_prop_depth = Some(depth);
+                    }
+                }
             }
             prev_word = word;
             after_bang = false;
@@ -859,23 +874,47 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             continue;
         }
 
-        match c {
-            b'{' => depth += 1,
-            b'}' => depth -= 1,
-            b'(' => paren_depth += 1,
-            b')' => paren_depth = (paren_depth - 1).max(0),
-            b'[' => bracket_depth += 1,
-            b']' => bracket_depth = (bracket_depth - 1).max(0),
-            _ => {}
-        }
-        prev_word = "";
-        after_bang = l.css && c == b'!' && {
+        let escaped = l.css && {
             let mut bs = 0;
             while bs < i && b[i - 1 - bs] == b'\\' {
                 bs += 1;
             }
-            bs % 2 == 0
+            bs % 2 == 1
         };
+        if !escaped {
+            match c {
+                b'{' => {
+                    depth += 1;
+                    if paren_depth == 0 && bracket_depth == 0 {
+                        in_decl_depth = None;
+                    }
+                }
+                b'}' => {
+                    depth -= 1;
+                    if paren_depth == 0 && bracket_depth == 0 {
+                        if custom_prop_depth.is_some_and(|d| depth < d) {
+                            custom_prop_depth = None;
+                        }
+                        in_decl_depth = custom_prop_depth.filter(|&d| d == depth);
+                    }
+                }
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = (paren_depth - 1).max(0),
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = (bracket_depth - 1).max(0),
+                b';' if l.css && paren_depth == 0 && bracket_depth == 0 => {
+                    if in_decl_depth == Some(depth) {
+                        in_decl_depth = None;
+                    }
+                    if custom_prop_depth == Some(depth) {
+                        custom_prop_depth = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        prev_word = "";
+        after_bang = l.css && c == b'!' && !escaped;
         // Skip one (possibly multi-byte) character.
         i += utf8_len(c);
     }
