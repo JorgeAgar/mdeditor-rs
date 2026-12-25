@@ -209,7 +209,7 @@ pub fn render_row(
                 .border_l_1()
                 .border_r_1()
                 .border_color(t.border)
-                .max_w(px(table_width(&doc.blocks[*block])))
+                .max_w(px(table_width(&doc.blocks[*block], rcx.zoom)))
                 .when(*last, |d| d.border_b_1());
             let el = table_controls(el, ix, 0, header.len(), *last, rcx);
             row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
@@ -223,7 +223,7 @@ pub fn render_row(
                 .border_l_1()
                 .border_r_1()
                 .border_color(t.border)
-                .max_w(px(table_width(&doc.blocks[*block])))
+                .max_w(px(table_width(&doc.blocks[*block], rcx.zoom)))
                 .when(*last, |d| d.border_b_1());
             let el = table_controls(el, ix, row + 1, aligns.len(), *last, rcx);
             row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
@@ -778,7 +778,7 @@ fn list_item_row(
 }
 
 // Bound the sample so a virtualized table never measures its entire body.
-pub(crate) fn table_width(block: &Block) -> f32 {
+pub(crate) fn table_width(block: &Block, zoom: f32) -> f32 {
     let Block::Table { header, rows, .. } = block else {
         unreachable!()
     };
@@ -789,7 +789,7 @@ pub(crate) fn table_width(block: &Block) -> f32 {
         .max()
         .unwrap_or(0)
         .clamp(5, 80);
-    (chars as f32 * 9. + 29.) * header.len() as f32
+    (chars as f32 * 9. * zoom + 29.) * header.len() as f32
 }
 
 /// Only the visible rows paint a selection, even for a whole column.

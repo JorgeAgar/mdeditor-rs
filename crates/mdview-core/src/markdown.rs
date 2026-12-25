@@ -331,6 +331,40 @@ pub fn is_dash_rule(line: &str) -> bool {
     line.len() >= 3 && line.bytes().all(|c| c == b'-')
 }
 
+/// Number of containing block quotes for a fenced line in the current buffer.
+/// A literal `>` inside the fence does not introduce another container.
+pub fn fence_depth(text: &str, byte: usize) -> Option<usize> {
+    let src = text.trim_start_matches('\u{feff}');
+    let src = &src[front_matter_len(src)..];
+    let pos = byte.checked_sub(text.len() - src.len())?;
+    // At EOF an unclosed block and a closing fence can have the same
+    // end offset. A trailing newline extends only the unclosed block.
+    let extended;
+    let src = if pos == src.len() && (src.ends_with("```") || src.ends_with("~~~")) {
+        extended = format!("{src}\n");
+        &extended
+    } else {
+        src
+    };
+    let mut depth = 0;
+    for (event, range) in Parser::new_ext(src, document_options()).into_offset_iter() {
+        if range.start > pos {
+            break;
+        }
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => depth += 1,
+            Event::End(TagEnd::BlockQuote(_)) => depth -= 1,
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                if pos < range.end || pos == src.len() && pos == range.end =>
+            {
+                return Some(depth);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether a byte belongs to an inline code span or a code block.
 pub fn is_code_at(text: &str, byte: usize) -> bool {
     let src = text.trim_start_matches('\u{feff}');
@@ -357,6 +391,38 @@ fn document_options() -> Options {
 }
 
 fn parse_document(src: &str, preserve_lines: bool) -> Document {
+    let mut p = parser(src, preserve_lines);
+    let mut blocks = Vec::new();
+    p.blocks(&mut blocks, Capture::Root);
+    Document {
+        blocks,
+        starts: p.starts,
+        children: p.children,
+    }
+}
+
+/// Source jumps need exact offsets even for headings nested in a single
+/// preview row. Read only headings, using the same slug counter as Preview.
+pub fn heading_offset(src: &str, anchor: &str) -> Option<usize> {
+    if anchor.is_empty() {
+        return None;
+    }
+    let anchor = anchor.to_lowercase();
+    let mut p = parser(src, true);
+    while let Some(event) = p.next() {
+        if let Event::Start(tag @ Tag::Heading { .. }) = event {
+            let start = p.ev[p.i - 1].1;
+            let mut heading = Vec::new();
+            p.block(tag, &mut heading, false);
+            if matches!(heading.first(), Some(Block::Heading { slug, .. }) if *slug == anchor) {
+                return Some(start);
+            }
+        }
+    }
+    None
+}
+
+fn parser(src: &str, preserve_lines: bool) -> P<'_> {
     let original_len = src.len();
     // Editors on Windows like to start UTF-8 files with a byte order mark;
     // left in, it would turn a first `# Heading` into a paragraph.
@@ -400,19 +466,12 @@ fn parse_document(src: &str, preserve_lines: bool) -> Document {
         }
         events.push((event, prefix + range.start));
     }
-    let mut blocks = Vec::new();
-    let mut p = P {
+    P {
         starts: Vec::new(),
         children: HashMap::new(),
         ev: events,
         i: 0,
         slugs: HashMap::new(),
-    };
-    p.blocks(&mut blocks, Capture::Root);
-    Document {
-        blocks,
-        starts: p.starts,
-        children: p.children,
     }
 }
 
@@ -1243,6 +1302,40 @@ mod tests {
         // `*` runs mix strong and emphasis: odd counts leave one emphasis.
         let src = format!("a {}x{} b", "*".repeat(2 * n + 1), "*".repeat(2 * n + 1));
         assert_eq!(style_of(src), expect(BOLD | ITALIC));
+    }
+
+    #[test]
+    fn source_fence_context() {
+        assert_eq!(fence_depth("```", 0), Some(0));
+        for closed in ["  ```\n  x\n  ```", "~~~\nx\n~~~\n"] {
+            assert_eq!(fence_depth(closed, closed.trim_end().len()), None);
+        }
+        let nested = "> > ~~~\n> > - literal";
+        assert_eq!(fence_depth(nested, nested.len()), Some(2));
+        let after_quote = "> quote\n\n```\n  literal";
+        assert_eq!(fence_depth(after_quote, after_quote.len()), Some(0));
+        let after_front = "---\ntitle: hi\n---\n```\nitem\n```\n";
+        assert_eq!(
+            fence_depth(after_front, after_front.find("item").unwrap()),
+            Some(0)
+        );
+        for text in ["~~~\n- x", "\u{feff}---\ntitle: hi\n---\n```md\n* x"] {
+            assert_eq!(fence_depth(text, text.len()), Some(0));
+            assert_eq!(fence_depth(text, text.len() - 1), Some(0));
+        }
+        for text in ["- `abc`", "```\nfoo\n```\n- bar", "    - indented"] {
+            assert_eq!(fence_depth(text, text.len() - 1), None);
+        }
+        assert_eq!(fence_depth("---\ntitle: hi\n---\n```\n", 4), None);
+    }
+
+    #[test]
+    fn source_heading_uses_editor_slugs_and_nested_offsets() {
+        let src = "Title\n---\n\n# First\n\n> - parent\n>   ## **First**";
+        assert_eq!(heading_offset(src, "title"), None);
+        assert_eq!(heading_offset(src, "FIRST-1"), src.find("##"));
+        assert_eq!(heading_offset(src, "first"), src.find("# First"));
+        assert_eq!(heading_offset(src, ""), None);
     }
 
     #[test]

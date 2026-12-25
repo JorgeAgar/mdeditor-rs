@@ -313,6 +313,32 @@ impl Cell {
     }
 }
 
+pub(super) fn cell_input(
+    b: &Buffer,
+    cell_start: usize,
+    range: &Range<usize>,
+    text: &str,
+) -> (String, bool) {
+    let start = range.start;
+    let before_bs = b.text[cell_start.min(start)..start]
+        .bytes()
+        .rev()
+        .take_while(|&c| c == b'\\')
+        .count();
+    let encoded = if text.contains(['|', '\r', '\n']) {
+        encode_at(text, before_bs % 2 == 1)
+    } else {
+        text.to_owned()
+    };
+    let trailing_bs = if encoded.bytes().all(|c| c == b'\\') {
+        before_bs + encoded.len()
+    } else {
+        encoded.bytes().rev().take_while(|&c| c == b'\\').count()
+    };
+    let pad_pipe = trailing_bs % 2 == 1 && b.text[range.end..].starts_with('|');
+    (encoded, pad_pipe)
+}
+
 pub(super) fn encode(text: &str) -> String {
     encode_at(text, false)
 }

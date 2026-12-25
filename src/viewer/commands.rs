@@ -58,14 +58,20 @@ impl Buffer {
             "\n"
         }
     }
-    pub fn code_newline(&mut self, plain: bool) {
+    pub fn code_newline(&mut self, plain: bool, depth: usize) {
         let sel = self.selection();
         let left = &self.text[self.lines[self.row(sel.start)]..sel.start];
-        let indent = if plain {
-            ""
-        } else {
-            &left[..left.len() - left.trim_start_matches([' ', '\t']).len()]
-        };
+        let mut body = left;
+        for _ in 0..depth {
+            let Some((_, rest)) = body.split_once('>') else {
+                break;
+            };
+            body = rest.strip_prefix([' ', '\t']).unwrap_or(rest);
+        }
+        if !plain {
+            body = body.trim_start_matches([' ', '\t']);
+        }
+        let indent = left[..left.len() - body.len()].trim_start_matches('\u{feff}');
         self.edit(sel, &format!("{}{indent}", self.line_ending()));
     }
     pub fn newline(&mut self, plain: bool) {
@@ -129,14 +135,15 @@ impl Buffer {
         let line = self.line(self.row(self.head));
         let raw = &self.text[line.clone()];
         let bom = raw.len() - raw.strip_prefix('\u{feff}').unwrap_or(raw).len();
-        let Some(p) = prefix(raw) else {
+        let offset = quote_prefix(raw).len().max(bom);
+        let Some(p) = prefix(&raw[offset..]) else {
             return false;
         };
         if !self.selection().is_empty() {
             return false;
         }
         let head = self.head;
-        let at = line.start + bom;
+        let at = line.start + offset;
         if out {
             let n = if p.indent.starts_with('\t') {
                 1
@@ -144,10 +151,18 @@ impl Buffer {
                 p.indent.len().min(4)
             };
             self.edit(at..at + n, "");
-            self.goto(head.saturating_sub(n).max(at), false);
+            self.goto(
+                if head < at {
+                    head
+                } else {
+                    head.saturating_sub(n).max(at)
+                },
+                false,
+            );
         } else {
-            self.edit(at..at, "\t");
-            self.goto(head + 1, false);
+            let indent = if offset > bom { "    " } else { "\t" };
+            self.edit(at..at, indent);
+            self.goto(if head < at { head } else { head + indent.len() }, false);
         }
         true
     }
