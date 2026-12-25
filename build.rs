@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, env, path::PathBuf, process::Command};
+use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -52,7 +52,12 @@ fn git_exact_tag(tag: &str) -> bool {
 
 fn git_worktree_clean() -> bool {
     Command::new("git")
-        .args(["status", "--porcelain", "--untracked-files=no"])
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+        ])
         .output()
         .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
 }
@@ -94,14 +99,14 @@ fn emit_worktree_reruns() {
     if !out.status.success() {
         return;
     }
-    let mut missing_dirs = BTreeSet::new();
     for entry in out.stdout.split(|&b| b == 0) {
         if entry.len() < 3 || entry[1] != b' ' {
             continue;
         }
-        // Skip sparse-checkout (`S`/`s`) and assume-unchanged (`h`) entries:
-        // `git status` ignores them, and watching absent paths forces Cargo to
-        // rerun the build script on every invocation.
+        // Skip sparse-checkout (`S`/`s`) and assume-unchanged (`h`) entries,
+        // and never emit missing paths or directories (Cargo watches
+        // directories recursively, which would include `target/`, and missing
+        // paths force a rerun on every build).
         if matches!(entry[0], b'S' | b's' | b'h') {
             continue;
         }
@@ -114,19 +119,7 @@ fn emit_worktree_reruns() {
         let full = root.join(rel);
         if full.exists() {
             println!("cargo:rerun-if-changed={}", full.display());
-        } else {
-            let mut dir = full.parent();
-            while let Some(d) = dir {
-                if d.exists() {
-                    missing_dirs.insert(d.to_path_buf());
-                    break;
-                }
-                dir = d.parent();
-            }
         }
-    }
-    for dir in missing_dirs {
-        println!("cargo:rerun-if-changed={}", dir.display());
     }
 }
 

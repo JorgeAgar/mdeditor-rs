@@ -638,12 +638,39 @@ fn prev_non_space(b: &[u8], mut i: usize) -> Option<u8> {
     None
 }
 
+fn is_ruby_defined_keyword(b: &[u8], i: usize, j: usize, prev_word: &str) -> bool {
+    if prev_non_space(b, i) == Some(b'.')
+        || b[..i].trim_ascii_end().ends_with(b"::")
+        || prev_word == "def"
+    {
+        return false;
+    }
+    // `:defined?` symbol literal (not ternary `x?y:defined?(z)`).
+    if i > 0
+        && b[i - 1] == b':'
+        && (i < 2 || (!is_ident(b[i - 2]) && !matches!(b[i - 2], b')' | b']' | b'"' | b'\'')))
+    {
+        return false;
+    }
+    // `defined?` is a prefix operator requiring an operand; require a valid
+    // operand boundary so `/defined?/` and regex quantifiers stay plain.
+    match b.get(j + 1).copied() {
+        Some(b'(' | b' ' | b'\t' | b'\n' | b'\r' | b'@' | b'"' | b'\'' | b'[' | b'{') => true,
+        Some(b'$') => b.get(j + 2).is_some_and(|&n| is_ident(n)),
+        Some(b':') => b
+            .get(j + 2)
+            .is_some_and(|&n| n == b':' || is_ident_start(n)),
+        _ => false,
+    }
+}
+
 fn generic(code: &str, l: &Lang, out: &mut Out) {
     let b = code.as_bytes();
     let mut i = 0;
     let mut line_start = true;
     let mut prev_word = "";
     let mut depth = 0i32; // brace depth, for CSS properties
+    let mut after_bang = false; // `!` followed only by whitespace/comments, for CSS `!important`
     while i < b.len() {
         let c = b[i];
         if c == b'\n' {
@@ -743,6 +770,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                 Tok::String
             };
             out.push(i..end, tok);
+            after_bang = false;
             i = end;
             continue;
         }
@@ -754,6 +782,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
         {
             let end = number_end(b, i + 1);
             out.push(i..end, Tok::Number);
+            after_bang = false;
             i = end;
             continue;
         }
@@ -777,6 +806,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                     Tok::Attr
                 };
                 out.push(i..j, tok);
+                after_bang = false;
                 i = j;
                 continue;
             }
@@ -793,16 +823,9 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             while j < b.len() && (is_ident(b[j]) || (l.css && b[j] == b'-')) {
                 j += 1;
             }
-            // Ruby's `defined?` (except method calls/defs after `.`, `::`, `def`, or `:defined?` symbols).
+            // Ruby's `defined?`
             if b.get(j) == Some(&b'?')
-                && prev_non_space(b, i) != Some(b'.')
-                && !b[..i].trim_ascii_end().ends_with(b"::")
-                && prev_word != "def"
-                && !(i > 0
-                    && b[i - 1] == b':'
-                    && (i < 2
-                        || (!is_ident(b[i - 2])
-                            && !matches!(b[i - 2], b')' | b']' | b'"' | b'\''))))
+                && is_ruby_defined_keyword(b, i, j, prev_word)
                 && has_word(l.keywords, &code[i..j + 1], l.ignore_case)
             {
                 j += 1;
@@ -819,7 +842,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                     Some(Tok::Tag)
                 } else if next == Some(b'(') {
                     Some(Tok::Function)
-                } else if prev_non_space(b, i) == Some(b'!') && has_word(l.keywords, word, true) {
+                } else if after_bang && has_word(l.keywords, word, true) {
                     Some(Tok::Keyword)
                 } else {
                     None
@@ -854,6 +877,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                 out.push(i..j, tok);
             }
             prev_word = word;
+            after_bang = false;
             i = j;
             continue;
         }
@@ -864,6 +888,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             _ => {}
         }
         prev_word = "";
+        after_bang = l.css && c == b'!';
         // Skip one (possibly multi-byte) character.
         i += utf8_len(c);
     }
