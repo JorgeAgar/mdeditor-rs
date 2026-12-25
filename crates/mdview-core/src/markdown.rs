@@ -595,6 +595,7 @@ impl<'a> P<'a> {
                 let (mut text, _, _) = self.inlines(false, &mut Open::default());
                 self.next();
                 text.trim_end();
+                text.drop_unused_links();
                 let slug = self.unique_slug(slugify(&text.text));
                 out.push(Block::Heading {
                     level: heading_level(level),
@@ -1762,6 +1763,16 @@ mod tests {
                 doc.blocks
             );
         }
+    }
+
+    #[test]
+    fn heading_trim_drops_unused_trailing_links() {
+        let doc = parse("# Title [ ](https://example.com)");
+        let Block::Heading { text, .. } = &doc.blocks[0] else {
+            panic!("expected heading, got {:?}", doc.blocks);
+        };
+        assert_eq!(text.text, "Title");
+        assert!(text.links.is_empty(), "orphaned links: {:?}", text.links);
     }
 }
 

@@ -270,7 +270,7 @@ fn looks_like_key(token: &str) -> bool {
         "Del",
     ];
     let first = token.split('+').next().unwrap_or("");
-    (token.contains('+') && ["Ctrl", "Shift", "Alt", "Super", "Fn"].contains(&first))
+    (token.contains('+') && ["Ctrl", "Cmd", "Shift", "Alt", "Super", "Fn"].contains(&first))
         || NAMED.contains(&token)
         || (token.len() >= 2
             && token.starts_with('F')
@@ -723,21 +723,22 @@ fn normalize(p: &Path) -> PathBuf {
 
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
-                .ok()
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            && let (Some(h), Some(l)) = (
+                (b[i + 1] as char).to_digit(16),
+                (b[i + 2] as char).to_digit(16),
+            )
         {
-            out.push(v);
+            out.push((h * 16 + l) as u8);
             i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
+            continue;
         }
+        out.push(b[i]);
+        i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -853,6 +854,9 @@ fn checker_human_forms() {
     assert_eq!(human_forms("f5")[0], "F5");
     assert_eq!(human_forms("k")[0], "k");
     assert_eq!(human_forms("ctrl-k ctrl-w")[0], "Ctrl+K Ctrl+W");
+    assert!(looks_like_key("Cmd+O"));
+    assert!(looks_like_key("Cmd+Shift+S"));
+    assert_eq!(percent_decode("a%20b%+a%zz"), "a b%+a%zz");
 }
 
 #[test]

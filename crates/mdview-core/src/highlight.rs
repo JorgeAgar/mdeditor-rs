@@ -784,6 +784,9 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                 j += 1;
             }
             // Ruby's `defined?`
+            if b.get(j) == Some(&b'?') && has_word(l.keywords, &code[i..j + 1], l.ignore_case) {
+                j += 1;
+            }
             let word = &code[i..j];
             let next = b.get(j).copied();
             let tok = if l.rust && next == Some(b'!') && b.get(j + 1) != Some(&b'=') {
@@ -796,6 +799,8 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                     Some(Tok::Tag)
                 } else if next == Some(b'(') {
                     Some(Tok::Function)
+                } else if has_word(l.keywords, word, l.ignore_case) {
+                    Some(Tok::Keyword)
                 } else {
                     None
                 }

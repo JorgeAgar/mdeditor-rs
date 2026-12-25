@@ -22,7 +22,8 @@ for size in 16 32 128 256 512; do
     sips -z "$twice" "$twice" "$root/assets/icon.png" --out "$stage/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$stage/icon.iconset" -o "$app/Contents/Resources/mdeditor.icns"
-cp "$root/README.md" "$root/docs/releases.md" "$app/Contents/Resources/"
+cp "$root/README.md" "$app/Contents/Resources/"
+cp "$root/docs/releases.md" "$app/Contents/Resources/RELEASES.md"
 identity=${MACOS_SIGN_IDENTITY:--}
 if [[ $identity == - ]]; then
     codesign --force --sign - "$app"

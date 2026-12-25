@@ -184,10 +184,7 @@ impl DisplayText {
             out.bars.push((out.display(start), out.display(end)));
         }
         changes.sort_unstable();
-        let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-        let bom = raw.len() - body.len();
-        let hashes = body.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && body[hashes..].starts_with(' ') {
+        if let Some((bom, hashes)) = atx_heading(raw) {
             out.styles
                 .push((out.display(bom)..out.display(bom + hashes), MARKER));
         }
@@ -289,6 +286,15 @@ impl DisplayText {
     }
 }
 
+/// If `raw` starts with an optional UTF-8 BOM followed by 1–6 `#` characters
+/// and an ASCII space or tab, returns `(bom_len, hash_count)`.
+pub(super) fn atx_heading(raw: &str) -> Option<(usize, usize)> {
+    let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let bom = raw.len() - body.len();
+    let hashes = body.bytes().take_while(|&b| b == b'#').count();
+    ((1..=6).contains(&hashes) && body[hashes..].starts_with([' ', '\t'])).then_some((bom, hashes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +349,20 @@ mod tests {
             assert!(runs[1].1.strikethrough.is_some());
             assert_eq!(runs[2].1.color, Some(theme.muted));
         }
+    }
+
+    #[test]
+    fn tab_separated_atx_heading_styles_marker() {
+        let raw = "##\tTitle";
+        let shown = DisplayText::new(raw, &markdown::edit_spans(raw), Some(3..3), 0);
+        assert_eq!(atx_heading(raw), Some((0, 2)));
+        assert_eq!(atx_heading("\u{feff}#\tTitle"), Some((3, 1)));
+        assert_eq!(atx_heading("#######\tTitle"), None);
+        let runs = shown.highlights(Theme::light(), 0..0);
+        assert!(
+            runs.iter()
+                .any(|(r, s)| *r == (0..2) && s.color == Some(Theme::light().muted)),
+            "expected muted marker style for tab-separated heading: {runs:?}"
+        );
     }
 }

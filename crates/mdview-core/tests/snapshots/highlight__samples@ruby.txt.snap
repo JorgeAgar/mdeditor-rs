@@ -18,7 +18,7 @@ input_file: crates/mdview-core/tests/code/ruby.txt
 |    ⟦kw|def⟧ ⟦fn|greet⟧!
 |      puts ⟦str|"Hello, #{@name}!"⟧ ⟦kw|unless⟧ name.⟦const|nil⟧?
 |      ⟦str|`echo shell`⟧
-|      defined?(foo) ? :sym : ⟦const|nil⟧
+|      ⟦kw|defined?⟧(foo) ? :sym : ⟦const|nil⟧
 |    ⟦kw|end⟧
 |  ⟦kw|end⟧
 |⟦kw|end⟧
