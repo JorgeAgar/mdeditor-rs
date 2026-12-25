@@ -1979,7 +1979,10 @@ fn dragging_the_scrollbar_thumb_scrolls_the_document() {
     cx.run_until_parked();
     assert_eq!(scroll_top(&v, cx), (0, 0.));
     // A move without the button (released where we didn't see it) ends a drag.
-    cx.simulate_mouse_down(on_thumb, MouseButton::Left, Default::default());
+    let (_, _, thumb) = thumb_now(&v, cx);
+    let top_thumb = point(x, px(TAB_BAR_HEIGHT + thumb.top + thumb.len / 2.));
+    cx.simulate_mouse_down(top_thumb, MouseButton::Left, Default::default());
+    assert!(dragged_thumb(&v, cx).is_some());
     cx.simulate_mouse_move(point(x, px(300.)), None, Default::default());
     assert!(dragged_thumb(&v, cx).is_none());
 }
