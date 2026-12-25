@@ -332,7 +332,7 @@ fn lang_def(lang: &str) -> Option<&'static Lang> {
         ..BASE
     };
     static RUBY: Lang = Lang {
-        keywords: "alias and begin break case class def defined? do else elsif end ensure for \
+        keywords: "alias and begin break case class def do else elsif end ensure for \
             if in module next not or redo rescue retry return super then undef unless until \
             when while yield require require_relative include extend attr_reader attr_writer \
             attr_accessor private protected public",
@@ -628,43 +628,6 @@ fn next_non_space(b: &[u8], mut i: usize) -> Option<u8> {
     b.get(i).copied()
 }
 
-fn prev_non_space(b: &[u8], mut i: usize) -> Option<u8> {
-    while i > 0 {
-        i -= 1;
-        if !b[i].is_ascii_whitespace() {
-            return Some(b[i]);
-        }
-    }
-    None
-}
-
-fn is_ruby_defined_keyword(b: &[u8], i: usize, j: usize, prev_word: &str) -> bool {
-    if prev_non_space(b, i) == Some(b'.')
-        || b[..i].trim_ascii_end().ends_with(b"::")
-        || prev_word == "def"
-        || (i > 0 && b[i - 1] == b'/')
-    {
-        return false;
-    }
-    // `:defined?` symbol literal (not ternary `x?y:defined?(z)`).
-    if i > 0
-        && b[i - 1] == b':'
-        && (i < 2 || (!is_ident(b[i - 2]) && !matches!(b[i - 2], b')' | b']' | b'"' | b'\'')))
-    {
-        return false;
-    }
-    // `defined?` is a prefix operator requiring an operand; require a valid
-    // operand boundary so `/defined?/` and regex quantifiers stay plain.
-    match b.get(j + 1).copied() {
-        Some(b'(' | b' ' | b'\t' | b'\n' | b'\r' | b'@' | b'"' | b'\'' | b'[' | b'{') => true,
-        Some(b'$') => b.get(j + 2).is_some_and(|&n| is_ident(n)),
-        Some(b':') => b
-            .get(j + 2)
-            .is_some_and(|&n| n == b':' || is_ident_start(n)),
-        _ => false,
-    }
-}
-
 fn css_ends_declaration(b: &[u8], mut j: usize) -> bool {
     while j < b.len() {
         if b[j].is_ascii_whitespace() {
@@ -684,6 +647,8 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
     let mut line_start = true;
     let mut prev_word = "";
     let mut depth = 0i32; // brace depth, for CSS properties
+    let mut paren_depth = 0i32; // paren depth, so CSS `url(...!important;...)` stays plain
+    let mut bracket_depth = 0i32; // bracket depth, for CSS `[...]`
     let mut after_bang = false; // `!` followed only by whitespace/comments, for CSS `!important`
     while i < b.len() {
         let c = b[i];
@@ -837,13 +802,6 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             while j < b.len() && (is_ident(b[j]) || (l.css && b[j] == b'-')) {
                 j += 1;
             }
-            // Ruby's `defined?`
-            if b.get(j) == Some(&b'?')
-                && is_ruby_defined_keyword(b, i, j, prev_word)
-                && has_word(l.keywords, &code[i..j + 1], l.ignore_case)
-            {
-                j += 1;
-            }
             let word = &code[i..j];
             let next = b.get(j).copied();
             let tok = if l.rust && next == Some(b'!') && b.get(j + 1) != Some(&b'=') {
@@ -857,6 +815,8 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
                 } else if next == Some(b'(') {
                     Some(Tok::Function)
                 } else if after_bang
+                    && paren_depth == 0
+                    && bracket_depth == 0
                     && css_ends_declaration(b, j)
                     && has_word(l.keywords, word, true)
                 {
@@ -902,6 +862,10 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
         match c {
             b'{' => depth += 1,
             b'}' => depth -= 1,
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = (paren_depth - 1).max(0),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = (bracket_depth - 1).max(0),
             _ => {}
         }
         prev_word = "";

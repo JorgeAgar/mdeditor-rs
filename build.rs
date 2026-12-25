@@ -31,11 +31,7 @@ fn is_release_build(tag: &str) -> bool {
     if env::var("GITHUB_REF").as_deref() == Ok(format!("refs/tags/{tag}").as_str()) {
         return true;
     }
-    if !git_exact_tag(tag) {
-        return false;
-    }
-    emit_worktree_reruns();
-    git_worktree_clean()
+    git_exact_tag(tag) && git_worktree_clean()
 }
 
 fn git_exact_tag(tag: &str) -> bool {
@@ -52,12 +48,7 @@ fn git_exact_tag(tag: &str) -> bool {
 
 fn git_worktree_clean() -> bool {
     Command::new("git")
-        .args([
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-        ])
+        .args(["status", "--porcelain", "--untracked-files=no"])
         .output()
         .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
 }
@@ -80,62 +71,6 @@ fn emit_git_reruns() {
     }
 }
 
-fn emit_worktree_reruns() {
-    if let Some(index) = git_path("index")
-        && index.exists()
-    {
-        println!("cargo:rerun-if-changed={}", index.display());
-    }
-    let Some(root) = git_toplevel() else {
-        return;
-    };
-    let Ok(out) = Command::new("git")
-        .args(["ls-files", "-v", "-z"])
-        .current_dir(&root)
-        .output()
-    else {
-        return;
-    };
-    if !out.status.success() {
-        return;
-    }
-    for entry in out.stdout.split(|&b| b == 0) {
-        if entry.len() < 3 || entry[1] != b' ' {
-            continue;
-        }
-        // Skip sparse-checkout (`S`/`s`) and assume-unchanged (`h`) entries,
-        // and never emit missing paths or directories (Cargo watches
-        // directories recursively, which would include `target/`, and missing
-        // paths force a rerun on every build).
-        if matches!(entry[0], b'S' | b's' | b'h') {
-            continue;
-        }
-        let Ok(rel) = std::str::from_utf8(&entry[2..]) else {
-            continue;
-        };
-        if rel.contains(['\n', '\r']) {
-            continue;
-        }
-        let full = root.join(rel);
-        if full.is_file() {
-            println!("cargo:rerun-if-changed={}", full.display());
-        }
-    }
-}
-
-fn git_toplevel() -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(PathBuf::from(
-        String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']),
-    ))
-}
-
 fn git_path(rel: &str) -> Option<PathBuf> {
     let out = Command::new("git")
         .args(["rev-parse", "--git-path", rel])
@@ -144,7 +79,5 @@ fn git_path(rel: &str) -> Option<PathBuf> {
     if !out.status.success() {
         return None;
     }
-    Some(PathBuf::from(
-        String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']),
-    ))
+    Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
 }

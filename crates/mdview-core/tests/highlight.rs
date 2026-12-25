@@ -1096,7 +1096,7 @@ fn css_important_requires_bang_and_is_case_insensitive() {
     assert_eq!(
         toks(
             "css",
-            "a { animation-name: important; content: \\!important; background: url(icons/banner!important.svg); --p: !important\\-foo; color: red !IMPORTANT; margin: 0 !/**/important; padding: 0 !\x0cimportant /* ok */ }"
+            "a { animation-name: important; content: \\!important; background: url(icons/banner!important;v=1.svg); --p: !important\\-foo; color: red !IMPORTANT; margin: 0 !/**/important; padding: 0 !\x0cimportant /* ok */ }"
         ),
         [
             t("a", Tok::Tag),
@@ -1104,6 +1104,7 @@ fn css_important_requires_bang_and_is_case_insensitive() {
             t("content", Tok::Property),
             t("background", Tok::Property),
             t("url", Tok::Function),
+            t("1", Tok::Number),
             t("--p", Tok::Property),
             t("color", Tok::Property),
             t("IMPORTANT", Tok::Keyword),
@@ -1115,36 +1116,6 @@ fn css_important_requires_bang_and_is_case_insensitive() {
             t("0", Tok::Number),
             t("important", Tok::Keyword),
             t("/* ok */", Tok::Comment),
-        ]
-    );
-}
-
-#[test]
-fn ruby_defined_keyword_respects_receiver_and_symbol_context() {
-    assert_eq!(
-        toks(
-            "ruby",
-            "defined?(x) || x ? y : defined?(z) || x?y:defined?(w)"
-        ),
-        [
-            t("defined?", Tok::Keyword),
-            t("defined?", Tok::Keyword),
-            t("defined?", Tok::Keyword),
-        ]
-    );
-    assert_eq!(
-        toks(
-            "ruby",
-            "obj.defined?\nobj&.defined?\nMod::defined?\n:defined?\npattern = /defined?/\nre = /^defined?$/\nre2 = /defined? foo/"
-        ),
-        [t("Mod", Tok::Type)]
-    );
-    assert_eq!(
-        toks("ruby", "def defined?\nend"),
-        [
-            t("def", Tok::Keyword),
-            t("defined", Tok::Function),
-            t("end", Tok::Keyword),
         ]
     );
 }
