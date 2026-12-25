@@ -1096,16 +1096,20 @@ fn css_important_requires_bang_and_is_case_insensitive() {
     assert_eq!(
         toks(
             "css",
-            "a { animation-name: important; color: red !IMPORTANT; margin: 0 !/**/important; }"
+            "a { animation-name: important; content: \\!important; color: red !IMPORTANT; margin: 0 !/**/important; padding: 0 !\x0cimportant; }"
         ),
         [
             t("a", Tok::Tag),
             t("animation-name", Tok::Property),
+            t("content", Tok::Property),
             t("color", Tok::Property),
             t("IMPORTANT", Tok::Keyword),
             t("margin", Tok::Property),
             t("0", Tok::Number),
             t("/**/", Tok::Comment),
+            t("important", Tok::Keyword),
+            t("padding", Tok::Property),
+            t("0", Tok::Number),
             t("important", Tok::Keyword),
         ]
     );
@@ -1127,7 +1131,7 @@ fn ruby_defined_keyword_respects_receiver_and_symbol_context() {
     assert_eq!(
         toks(
             "ruby",
-            "obj.defined?\nobj&.defined?\nMod::defined?\n:defined?\npattern = /defined?/\nre = /^defined?$/"
+            "obj.defined?\nobj&.defined?\nMod::defined?\n:defined?\npattern = /defined?/\nre = /^defined?$/\nre2 = /defined? foo/"
         ),
         [t("Mod", Tok::Type)]
     );

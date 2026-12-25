@@ -184,7 +184,7 @@ impl DisplayText {
             out.bars.push((out.display(start), out.display(end)));
         }
         changes.sort_unstable();
-        if let Some((bom, hashes)) = atx_heading(raw) {
+        if !cell && let Some((bom, hashes)) = atx_heading(raw) {
             out.styles
                 .push((out.display(bom)..out.display(bom + hashes), MARKER));
         }
@@ -363,6 +363,11 @@ mod tests {
             runs.iter()
                 .any(|(r, s)| *r == (0..2) && s.color == Some(Theme::light().muted)),
             "expected muted marker style for tab-separated heading: {runs:?}"
+        );
+        let cell = DisplayText::cell(raw, &markdown::edit_spans(raw), Some(3..3));
+        assert!(
+            cell.highlights(Theme::light(), 0..0).is_empty(),
+            "table cells must not style ATX heading markers"
         );
     }
 }

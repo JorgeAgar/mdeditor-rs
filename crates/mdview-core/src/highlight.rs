@@ -642,6 +642,7 @@ fn is_ruby_defined_keyword(b: &[u8], i: usize, j: usize, prev_word: &str) -> boo
     if prev_non_space(b, i) == Some(b'.')
         || b[..i].trim_ascii_end().ends_with(b"::")
         || prev_word == "def"
+        || (i > 0 && b[i - 1] == b'/')
     {
         return false;
     }
@@ -678,7 +679,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             i += 1;
             continue;
         }
-        if c == b' ' || c == b'\t' || c == b'\r' {
+        if c == b' ' || c == b'\t' || c == b'\r' || (l.css && c == b'\x0c') {
             i += 1;
             continue;
         }
@@ -888,7 +889,13 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             _ => {}
         }
         prev_word = "";
-        after_bang = l.css && c == b'!';
+        after_bang = l.css && c == b'!' && {
+            let mut bs = 0;
+            while bs < i && b[i - 1 - bs] == b'\\' {
+                bs += 1;
+            }
+            bs % 2 == 0
+        };
         // Skip one (possibly multi-byte) character.
         i += utf8_len(c);
     }
