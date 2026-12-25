@@ -161,16 +161,16 @@ pub(crate) fn row_frame(ix: usize, pad: RowPad, child: AnyElement) -> AnyElement
         .into_any_element()
 }
 
-pub(crate) fn row_path(row: &Row) -> Vec<usize> {
+pub(crate) fn row_path(row: &Row) -> Vec<u32> {
     // The selection key of what the row draws: see `selection::Key`.
     match *row {
         Row::Block(block) | Row::CodeChunk { block, .. } | Row::QuoteHeader { block } => {
-            vec![block]
+            vec![block as u32]
         }
-        Row::TableHeader { block, .. } => vec![block, 0],
-        Row::TableBody { block, row, .. } => vec![block, row + 1],
-        Row::ListItem { block, item, .. } => vec![block, item],
-        Row::QuoteBlock { block, child, .. } => vec![block, child],
+        Row::TableHeader { block, .. } => vec![block as u32, 0],
+        Row::TableBody { block, row, .. } => vec![block as u32, (row + 1) as u32],
+        Row::ListItem { block, item, .. } => vec![block as u32, item as u32],
+        Row::QuoteBlock { block, child, .. } => vec![block as u32, child as u32],
     }
 }
 
@@ -184,12 +184,11 @@ pub fn render_row(
     app: &mut App,
     active: Option<(usize, AnyElement)>,
 ) -> AnyElement {
-    let path = row_path(row);
     let mut c = Cx {
         ix,
         completed: false,
         ids: IdGen(ix.wrapping_mul(100_000)),
-        path: path.into_iter().map(|i| i as u32).collect(),
+        path: row_path(row),
         window,
         app,
     };
@@ -200,32 +199,28 @@ pub fn render_row(
             RowPad::Block,
             render_block(&doc.blocks[*block_ix], rcx, &mut c, 0),
         ),
-        Row::TableHeader { block, last } => {
-            let Block::Table { aligns, header, .. } = &doc.blocks[*block] else {
-                unreachable!("TableHeader row points to a Table block");
+        Row::TableHeader { block, last } | Row::TableBody { block, last, .. } => {
+            let Block::Table {
+                aligns,
+                header,
+                rows,
+            } = &doc.blocks[*block]
+            else {
+                unreachable!("Table row points to a Table block");
             };
-            let el = table_row(aligns, header, true, rcx, &mut c, active)
+            let (cells, is_header, row_ix) = match row {
+                Row::TableHeader { .. } => (header.as_slice(), true, 0),
+                Row::TableBody { row, .. } => (rows[*row].as_slice(), false, *row + 1),
+                _ => unreachable!(),
+            };
+            let el = table_row(aligns, cells, is_header, rcx, &mut c, active)
                 .border_t_1()
                 .border_l_1()
                 .border_r_1()
                 .border_color(t.border)
                 .max_w(px(table_width(&doc.blocks[*block], rcx.zoom)))
                 .when(*last, |d| d.border_b_1());
-            let el = table_controls(el, ix, 0, header.len(), *last, rcx);
-            row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
-        }
-        Row::TableBody { block, row, last } => {
-            let Block::Table { aligns, rows, .. } = &doc.blocks[*block] else {
-                unreachable!("TableBody row points to a Table block");
-            };
-            let el = table_row(aligns, &rows[*row], false, rcx, &mut c, active)
-                .border_t_1()
-                .border_l_1()
-                .border_r_1()
-                .border_color(t.border)
-                .max_w(px(table_width(&doc.blocks[*block], rcx.zoom)))
-                .when(*last, |d| d.border_b_1());
-            let el = table_controls(el, ix, row + 1, aligns.len(), *last, rcx);
+            let el = table_controls(el, ix, row_ix, aligns.len(), *last, rcx);
             row_frame(ix, if *last { RowPad::Block } else { RowPad::None }, el)
         }
         Row::ListItem { block, item, last } => {
@@ -376,16 +371,13 @@ fn measure_code_line(line: &str, rcx: &RenderCx, window: &Window) -> Pixels {
 /// wouldn't help, since the clamp has already happened by then (and
 /// `window.refresh()` is ignored while the window draws).
 struct SharedWidth {
-    child: Option<AnyElement>,
+    child: AnyElement,
     max_width: Rc<Cell<Pixels>>,
 }
 
 impl SharedWidth {
     fn new(child: AnyElement, max_width: Rc<Cell<Pixels>>) -> Self {
-        Self {
-            child: Some(child),
-            max_width,
-        }
+        Self { child, max_width }
     }
 }
 
@@ -398,7 +390,7 @@ impl IntoElement for SharedWidth {
 }
 
 impl Element for SharedWidth {
-    type RequestLayoutState = Option<AnyElement>;
+    type RequestLayoutState = ();
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -416,8 +408,7 @@ impl Element for SharedWidth {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut child = self.child.take().unwrap();
-        let child_size = child.layout_as_root(
+        let child_size = self.child.layout_as_root(
             size(AvailableSpace::MaxContent, AvailableSpace::MinContent),
             window,
             cx,
@@ -430,7 +421,7 @@ impl Element for SharedWidth {
         style.size.height = Length::Definite(child_size.height.into());
         style.flex_shrink = 0.;
         let layout_id = window.request_layout(style, None, cx);
-        (layout_id, Some(child))
+        (layout_id, ())
     }
 
     fn prepaint(
@@ -438,13 +429,11 @@ impl Element for SharedWidth {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        child: &mut Self::RequestLayoutState,
+        _: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(child) = child.as_mut() {
-            child.prepaint_at(bounds.origin, window, cx);
-        }
+        self.child.prepaint_at(bounds.origin, window, cx);
     }
 
     fn paint(
@@ -452,14 +441,12 @@ impl Element for SharedWidth {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
-        child: &mut Self::RequestLayoutState,
+        _: &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(child) = child.as_mut() {
-            child.paint(window, cx);
-        }
+        self.child.paint(window, cx);
     }
 }
 
@@ -477,14 +464,6 @@ struct CodeIconKey {
     scale: u32,
 }
 
-#[derive(Default)]
-struct CodeIconCache(Vec<(CodeIconKey, Arc<gpui::RenderImage>)>);
-
-impl gpui::Global for CodeIconCache {}
-
-// Rasterize the 14x14 copy / check icon at native resolution into a tiny
-// cached RenderImage rather than calling `window.paint_path` (same reason as
-// `toolbar_icon_image`: avoids full-window 4x MSAA path textures on HiDPI).
 fn code_copy_icon(
     copied: bool,
     theme: Theme,
@@ -496,30 +475,8 @@ fn code_copy_icon(
         dark: theme.dark,
         scale: (scale_factor * 100.).round() as u32,
     };
-    if let Some((_, image)) = cx
-        .default_global::<CodeIconCache>()
-        .0
-        .iter()
-        .find(|(k, _)| *k == key)
-    {
-        return Some(Arc::clone(image));
-    }
     let color = if copied { theme.tip } else { theme.muted };
-    let image = rasterize_code_icon(copied, color, scale_factor)?;
-    let evicted = {
-        let cache = cx.default_global::<CodeIconCache>();
-        cache.0.push((key, Arc::clone(&image)));
-        const MAX_CACHED_ICONS: usize = 8;
-        if cache.0.len() > MAX_CACHED_ICONS {
-            Some(cache.0.remove(0).1)
-        } else {
-            None
-        }
-    };
-    if let Some(old) = evicted {
-        cx.drop_image(old, None);
-    }
-    Some(image)
+    graphics::cached_icon(key, || rasterize_code_icon(copied, color, scale_factor), cx)
 }
 
 fn rasterize_code_icon(
@@ -527,66 +484,33 @@ fn rasterize_code_icon(
     color: Hsla,
     scale_factor: f32,
 ) -> Option<Arc<gpui::RenderImage>> {
-    use resvg::tiny_skia::{
-        Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
-    };
-    let scale = scale_factor.max(1.);
-    let side = (14. * scale).ceil() as u32;
-    let mut pixmap = Pixmap::new(side, side)?;
-    let mut pb = PathBuilder::new();
-    if copied {
-        // Check mark.
-        pb.move_to(2.5, 7.5);
-        pb.line_to(5.5, 10.5);
-        pb.line_to(11.5, 3.8);
-    } else {
-        // Two overlapping sheets (copy icon).
-        pb.move_to(5.2, 5.2);
-        pb.line_to(11.8, 5.2);
-        pb.line_to(11.8, 11.8);
-        pb.line_to(5.2, 11.8);
-        pb.close();
-        pb.move_to(3.4, 8.8);
-        pb.line_to(2.2, 8.8);
-        pb.line_to(2.2, 2.2);
-        pb.line_to(8.8, 2.2);
-        pb.line_to(8.8, 3.4);
-    }
-    let path = pb.finish()?;
-    let c = gpui::Rgba::from(color);
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Default::default()
-    };
-    paint.set_color(Color::from_rgba(c.r, c.g, c.b, c.a)?);
+    use resvg::tiny_skia::{LineCap, LineJoin, Stroke};
     let stroke = Stroke {
         width: if copied { 1.6 } else { 1.3 },
         line_cap: LineCap::Round,
         line_join: LineJoin::Round,
         ..Default::default()
     };
-    pixmap.stroke_path(
-        &path,
-        &paint,
-        &stroke,
-        Transform::from_scale(scale, scale),
-        None,
-    );
-    // tiny-skia produces premultiplied RGBA; GPUI expects straight BGRA.
-    let mut data = pixmap.take();
-    for px in data.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-        let a = px[3] as u32;
-        if a > 0 && a < 255 {
-            for ch in &mut px[..3] {
-                *ch = ((*ch as u32 * 255 + a / 2) / a).min(255) as u8;
-            }
+    graphics::rasterize_icon(14., color, stroke, scale_factor, |pb| {
+        if copied {
+            // Check mark.
+            pb.move_to(2.5, 7.5);
+            pb.line_to(5.5, 10.5);
+            pb.line_to(11.5, 3.8);
+        } else {
+            // Two overlapping sheets (copy icon).
+            pb.move_to(5.2, 5.2);
+            pb.line_to(11.8, 5.2);
+            pb.line_to(11.8, 11.8);
+            pb.line_to(5.2, 11.8);
+            pb.close();
+            pb.move_to(3.4, 8.8);
+            pb.line_to(2.2, 8.8);
+            pb.line_to(2.2, 2.2);
+            pb.line_to(8.8, 2.2);
+            pb.line_to(8.8, 3.4);
         }
-    }
-    let buffer = image::RgbaImage::from_raw(side, side, data)?;
-    Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-        buffer,
-    )])))
+    })
 }
 
 /// A code block, or the chunk of one that starts `base` bytes into its code.

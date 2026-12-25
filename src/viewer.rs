@@ -1120,14 +1120,21 @@ impl Viewer {
         cx.notify();
     }
 
-    /// While the thumb is dragged, follows the mouse anywhere, even outside
-    /// the window (a div's listeners only see it over the div).
-    fn track_thumb_drag(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Registers window-level drag tracking listeners so a drag continues
+    /// even when the mouse leaves the window (div listeners stop at the div).
+    fn track_drag(
+        &self,
+        left_up_only: bool,
+        on_move: impl Fn(&mut Self, Point<Pixels>, &mut Context<Self>) + 'static,
+        on_end: impl Fn(&mut Self, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let this = cx.weak_entity();
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 let moved = this.clone();
+                let end_on_move = on_end.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
                         return;
@@ -1135,30 +1142,40 @@ impl Viewer {
                     moved
                         .update(cx, |this, cx| {
                             if e.pressed_button == Some(MouseButton::Left) {
-                                this.drag_thumb(f32::from(e.position.y), cx);
+                                on_move(this, e.position, cx);
                             } else {
                                 // Released where we didn't see it.
-                                this.thumb_drag = None;
-                                cx.notify();
+                                end_on_move(this, cx);
                             }
                         })
                         .ok();
                 });
                 let released = this.clone();
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                        released
-                            .update(cx, |this, cx| {
-                                this.thumb_drag = None;
-                                cx.notify();
-                            })
-                            .ok();
+                    if phase == DispatchPhase::Bubble
+                        && (!left_up_only || e.button == MouseButton::Left)
+                    {
+                        released.update(cx, |this, cx| on_end(this, cx)).ok();
                     }
                 });
             },
         )
         .absolute()
         .size_0()
+    }
+
+    /// While the thumb is dragged, follows the mouse anywhere, even outside
+    /// the window (a div's listeners only see it over the div).
+    fn track_thumb_drag(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.track_drag(
+            true,
+            |this, pos, cx| this.drag_thumb(f32::from(pos.y), cx),
+            |this, cx| {
+                this.thumb_drag = None;
+                cx.notify();
+            },
+            cx,
+        )
     }
 
     /// The scrollbar at the right edge of the document, when it overflows.
@@ -1367,37 +1384,12 @@ impl Viewer {
     /// While text is selected with the mouse, follows it anywhere, even
     /// outside the window (a div's listeners only see it over the div).
     fn track_selection(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.weak_entity();
-        canvas(
-            |_, _, _| {},
-            move |_, _, window, _| {
-                let moved = this.clone();
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        return;
-                    }
-                    moved
-                        .update(cx, |this, cx| {
-                            if e.pressed_button == Some(MouseButton::Left) {
-                                this.drag_selection(e.position, cx);
-                            } else {
-                                // Released where we didn't see it.
-                                this.end_selection(cx);
-                            }
-                        })
-                        .ok();
-                });
-                let released = this.clone();
-                // Releasing any button ends it.
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        released.update(cx, |this, cx| this.end_selection(cx)).ok();
-                    }
-                });
-            },
+        self.track_drag(
+            false,
+            |this, pos, cx| this.drag_selection(pos, cx),
+            |this, cx| this.end_selection(cx),
+            cx,
         )
-        .absolute()
-        .size_0()
     }
 
     /// The context menu: Copy (when text is selected) and Select All. Any
@@ -1835,42 +1827,38 @@ impl Render for Viewer {
                                 let b = &ed.buffer;
                                 let caret = b.row(b.head);
                                 let items = tab.list_lines(ix);
-                                if items.len() > 1 {
-                                    return div()
-                                        .relative()
-                                        .w_full()
-                                        .pl(px(32.))
-                                        .child(content)
-                                        .child(vim::list_gutter(ix, items, caret, &rcx))
-                                        .into_any_element();
-                                }
-                                let row = if ed.live.as_ref().is_some_and(|l| l.ix == ix) {
-                                    caret
+                                let gutter = if items.len() > 1 {
+                                    vim::list_gutter(ix, items, caret, &rcx).into_any_element()
                                 } else {
-                                    tab.source_line(b, ix)
-                                };
-                                let label = div()
-                                    .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .when(ix == 0, |d| d.mt_8())
-                                    .w(px(52.))
-                                    .pr_2()
-                                    .text_right()
-                                    .font_family(rcx.mono_font.clone())
-                                    .text_sm()
-                                    .text_color(if row == caret {
-                                        theme.accent
+                                    let row = if ed.live.as_ref().is_some_and(|l| l.ix == ix) {
+                                        caret
                                     } else {
-                                        theme.muted
-                                    })
-                                    .child(vim::number(row, caret).to_string());
+                                        tab.source_line(b, ix)
+                                    };
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .when(ix == 0, |d| d.mt_8())
+                                        .w(px(52.))
+                                        .pr_2()
+                                        .text_right()
+                                        .font_family(rcx.mono_font.clone())
+                                        .text_sm()
+                                        .text_color(if row == caret {
+                                            theme.accent
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .child(vim::number(row, caret).to_string())
+                                        .into_any_element()
+                                };
                                 return div()
                                     .relative()
                                     .w_full()
-                                    .pl(px(32.))
+                                    .pl(px(vim::PREVIEW_GUTTER))
                                     .child(content)
-                                    .child(label)
+                                    .child(gutter)
                                     .into_any_element();
                             }
                             content

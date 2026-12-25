@@ -180,12 +180,12 @@ impl Cell {
 
     // Structural edits operate on raw cell text, including Markdown escapes.
     // Preserve the original spelling of untouched lines and commit once.
-    fn rewrite(self, b: &mut Buffer, edit: impl FnOnce(&mut Matrix, &mut Vec<String>)) {
+    pub(super) fn rewrite(self, b: &mut Buffer, edit: impl FnOnce(&mut Matrix, &mut Vec<String>)) {
         let range = b.lines[self.first]..b.line(self.first + self.last + 1).end;
         let lines: Vec<_> = (self.first..=self.first + self.last + 1)
             .map(|i| &b.text[b.line(i)])
             .collect();
-        let mut data: Matrix = lines
+        let initial: Matrix = lines
             .iter()
             .map(|s| {
                 let mut cells = values(s);
@@ -193,6 +193,7 @@ impl Cell {
                 cells
             })
             .collect();
+        let mut data = initial.clone();
         let mut sep = data.remove(1);
         edit(&mut data, &mut sep);
         data.insert(1, sep);
@@ -200,10 +201,8 @@ impl Cell {
             .iter()
             .enumerate()
             .map(|(i, row)| {
-                if let Some(line) = lines.get(i)
-                    && values(line) == *row
-                {
-                    (*line).to_owned()
+                if initial.get(i).is_some_and(|orig| orig == row) {
+                    lines[i].to_owned()
                 } else {
                     format!("| {} |", row.join(" | "))
                 }
@@ -440,7 +439,7 @@ impl Tab {
         };
         let max_width = render::table_width(&self.doc.blocks[self.rows[first].block()], zoom);
         let gutter = if vim && self.editor.is_some() {
-            32.
+            super::super::vim::PREVIEW_GUTTER
         } else {
             0.
         };
@@ -576,16 +575,7 @@ fn toggle_cell_marker(field: &str, marker: &str) -> String {
     let want = match marker {
         "**" => markdown::BOLD,
         "*" => markdown::ITALIC,
-        _ => {
-            return if let Some(inner) = field
-                .strip_prefix(marker)
-                .and_then(|s| s.strip_suffix(marker))
-            {
-                inner.to_owned()
-            } else {
-                format!("{marker}{field}{marker}")
-            };
-        }
+        _ => unreachable!("toggle_cell_marker only handles bold and italic"),
     };
     if let Some(span) = markdown::edit_spans(field).into_iter().find(|s| {
         s.style == want

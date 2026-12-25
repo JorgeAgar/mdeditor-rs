@@ -559,11 +559,11 @@ impl Tab {
             let mut path = render::row_path(&self.rows[ix]);
             if let Some(mut cell) = self.table(ix) {
                 let range = cell.locate(b, at);
-                path.push(cell.col);
+                path.push(cell.col as u32);
                 let cell_raw = &b.text[range.clone()];
                 let display = DisplayText::cell(cell_raw, &markdown::edit_spans(cell_raw), None);
                 return Pos {
-                    key: selection::Key(path.into_iter().map(|i| i as u32).collect()),
+                    key: selection::Key(path),
                     offset: display.display(at.saturating_sub(range.start).min(cell_raw.len())),
                 };
             }
@@ -585,7 +585,7 @@ impl Tab {
                     _ => 0,
                 };
                 return Pos {
-                    key: selection::Key(path.into_iter().map(|i| i as u32).collect()),
+                    key: selection::Key(path),
                     offset: base
                         + DisplayText::code(raw)
                             .display(at.saturating_sub(row.start).min(raw.len())),
@@ -594,7 +594,7 @@ impl Tab {
             let prefix = rendered_prefix(raw);
             let display = DisplayText::new(raw, &markdown::edit_spans(raw), None, prefix);
             Pos {
-                key: selection::Key(path.into_iter().map(|i| i as u32).collect()),
+                key: selection::Key(path),
                 offset: display.display(at.saturating_sub(row.start).min(raw.len())),
             }
         };
@@ -939,7 +939,7 @@ impl Viewer {
             .bounds_for_item(ix)
             .is_some_and(|bounds| e.position.y >= bounds.bottom());
         let gutter = if self.vim_enabled() && tab.editor.is_some() {
-            32.
+            vim::PREVIEW_GUTTER
         } else {
             0.
         };
@@ -1194,10 +1194,7 @@ fn collect_row_items(
     out: &mut Vec<Vec<u32>>,
     tasks_only: bool,
 ) {
-    let mut path: Vec<u32> = render::row_path(row)
-        .into_iter()
-        .map(|i| i as u32)
-        .collect();
+    let mut path = render::row_path(row);
     match *row {
         crate::rows::Row::Block(block) => {
             collect_block_items(&doc.blocks[block], &mut path, out, tasks_only)

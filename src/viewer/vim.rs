@@ -652,6 +652,30 @@ impl Viewer {
     }
 }
 
+pub(super) const PREVIEW_GUTTER: f32 = 32.;
+
+pub(super) fn gutter_label(
+    row: usize,
+    caret: usize,
+    theme: Theme,
+    font: gpui::Font,
+) -> (String, gpui::TextRun) {
+    let label = number(row, caret).to_string();
+    let run = gpui::TextRun {
+        len: label.len(),
+        font,
+        color: if row == caret {
+            theme.accent
+        } else {
+            theme.muted
+        },
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    (label, run)
+}
+
 // Nested items have independent text layouts but share a single list row.
 // Read the positions after paint so wrapping and the editable row agree.
 pub(super) fn list_gutter(
@@ -693,19 +717,7 @@ pub(super) fn list_gutter(
             }
             drop(hits);
             for (row, y, height) in positions {
-                let label = number(row, caret).to_string();
-                let run = gpui::TextRun {
-                    len: label.len(),
-                    font: font.clone(),
-                    color: if row == caret {
-                        theme.accent
-                    } else {
-                        theme.muted
-                    },
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
+                let (label, run) = gutter_label(row, caret, theme, font.clone());
                 let line = window.text_system().shape_line(
                     label.into(),
                     window.rem_size() * 0.875,

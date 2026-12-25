@@ -11,17 +11,7 @@ const HEIGHT: f32 = 24.;
 const PAD: f32 = 16.;
 
 fn gutter_label(row: usize, caret: usize, theme: Theme, body: TextRun) -> (String, TextRun) {
-    let label = vim::number(row, caret).to_string();
-    let style = TextRun {
-        len: label.len(),
-        color: if row == caret {
-            theme.accent
-        } else {
-            theme.muted
-        },
-        ..body
-    };
-    (label, style)
+    vim::gutter_label(row, caret, theme, body.font)
 }
 
 #[test]
@@ -656,6 +646,7 @@ impl Viewer {
         &mut self,
         r: Option<Range<usize>>,
         text: &str,
+        allow_direct: bool,
         cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
         if self.panel.is_some()
@@ -673,7 +664,7 @@ impl Viewer {
             return None;
         }
         let b = &mut ed.buffer;
-        let direct = r.is_none() && b.marked.is_none();
+        let direct = allow_direct && r.is_none() && b.marked.is_none();
         let range = r
             .map(|r| Buffer::bytes(&b.text, r.start)..Buffer::bytes(&b.text, r.end))
             .or_else(|| b.marked.take())
@@ -809,7 +800,7 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.insert_text(r, text, cx).is_some() {
+        if self.insert_text(r, text, true, cx).is_some() {
             self.complete_image(cx);
         }
     }
@@ -821,30 +812,7 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel.is_some()
-            || self
-                .tabs
-                .active()
-                .is_some_and(|t| t.confirm_close.is_some())
-            || self.vim_normal()
-        {
-            return;
-        }
-        self.begin_typing(cx);
-        if self
-            .tabs
-            .active()
-            .and_then(Tab::live)
-            .is_some_and(|l| l.grid.is_some())
-        {
-            return;
-        }
-        let r = r.or_else(|| {
-            let b = &self.editor()?.buffer;
-            let sel = b.marked.clone().unwrap_or_else(|| b.selection());
-            Some(b.utf16(sel.start)..b.utf16(sel.end))
-        });
-        if let Some(inserted) = self.insert_text(r, text, cx)
+        if let Some(inserted) = self.insert_text(r, text, false, cx)
             && !inserted.is_empty()
             && let Some(ed) = self.editor()
         {

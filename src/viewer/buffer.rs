@@ -78,18 +78,20 @@ impl Buffer {
         start..end
     }
 
-    pub fn previous(&self) -> usize {
-        self.text[..self.head]
+    pub fn previous_in(text: &str, at: usize) -> usize {
+        text[..at]
             .grapheme_indices(true)
             .next_back()
             .map_or(0, |(i, _)| i)
     }
+    pub fn next_in(text: &str, at: usize) -> usize {
+        at + text[at..].graphemes(true).next().map_or(0, str::len)
+    }
+    pub fn previous(&self) -> usize {
+        Self::previous_in(&self.text, self.head)
+    }
     pub fn next(&self) -> usize {
-        self.head
-            + self.text[self.head..]
-                .graphemes(true)
-                .next()
-                .map_or(0, str::len)
+        Self::next_in(&self.text, self.head)
     }
     pub fn word_left(&self) -> usize {
         self.text[..self.head]
@@ -106,7 +108,20 @@ impl Buffer {
     pub fn vertical(&self, delta: isize) -> usize {
         let row = self.row(self.head);
         let col = self.preferred_column.unwrap_or_else(|| self.column());
-        let dest = self.line(row.saturating_add_signed(delta).min(self.lines.len() - 1));
+        self.offset_at(
+            row.saturating_add_signed(delta).min(self.lines.len() - 1),
+            col,
+        )
+    }
+
+    pub fn column_at(&self, at: usize) -> usize {
+        self.text[self.lines[self.row(at)]..at]
+            .graphemes(true)
+            .count()
+    }
+
+    pub fn offset_at(&self, row: usize, col: usize) -> usize {
+        let dest = self.line(row);
         self.text[dest.clone()]
             .grapheme_indices(true)
             .nth(col)
@@ -114,9 +129,7 @@ impl Buffer {
     }
 
     fn column(&self) -> usize {
-        self.text[self.lines[self.row(self.head)]..self.head]
-            .graphemes(true)
-            .count()
+        self.column_at(self.head)
     }
 
     pub fn move_vertical(&mut self, delta: isize, extend: bool) {

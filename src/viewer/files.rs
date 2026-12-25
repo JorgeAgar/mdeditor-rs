@@ -563,21 +563,13 @@ enum ToolbarIcon {
     ExportPdf,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ToolbarIconKey {
     kind: ToolbarIcon,
     dark: bool,
     scale: u32,
 }
 
-#[derive(Default)]
-struct ToolbarIconCache(Vec<(ToolbarIconKey, Arc<gpui::RenderImage>)>);
-
-impl gpui::Global for ToolbarIconCache {}
-
-// Rasterize the 18x18 toolbar icon at native resolution into a tiny cached
-// RenderImage rather than calling `window.paint_path`, which would trigger
-// full-window 4x MSAA path intermediate GPU textures (~80 MiB on HiDPI).
 fn toolbar_icon_image(
     kind: ToolbarIcon,
     theme: Theme,
@@ -589,29 +581,11 @@ fn toolbar_icon_image(
         dark: theme.dark,
         scale: (scale_factor * 100.).round() as u32,
     };
-    if let Some((_, image)) = cx
-        .default_global::<ToolbarIconCache>()
-        .0
-        .iter()
-        .find(|(k, _)| *k == key)
-    {
-        return Some(Arc::clone(image));
-    }
-    let image = rasterize_toolbar_icon(kind, theme.fg, scale_factor)?;
-    let evicted = {
-        let cache = cx.default_global::<ToolbarIconCache>();
-        cache.0.push((key, Arc::clone(&image)));
-        const MAX_CACHED_ICONS: usize = 8;
-        if cache.0.len() > MAX_CACHED_ICONS {
-            Some(cache.0.remove(0).1)
-        } else {
-            None
-        }
-    };
-    if let Some(old) = evicted {
-        cx.drop_image(old, None);
-    }
-    Some(image)
+    crate::graphics::cached_icon(
+        key,
+        || rasterize_toolbar_icon(kind, theme.fg, scale_factor),
+        cx,
+    )
 }
 
 fn rasterize_toolbar_icon(
@@ -619,14 +593,14 @@ fn rasterize_toolbar_icon(
     fg: gpui::Hsla,
     scale_factor: f32,
 ) -> Option<Arc<gpui::RenderImage>> {
-    use resvg::tiny_skia::{
-        Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+    use resvg::tiny_skia::{LineCap, LineJoin, Stroke};
+    let stroke = Stroke {
+        width: 1.5,
+        line_cap: LineCap::Butt,
+        line_join: LineJoin::Miter,
+        ..Default::default()
     };
-    let scale = scale_factor.max(1.);
-    let side = (18. * scale).ceil() as u32;
-    let mut pixmap = Pixmap::new(side, side)?;
-    let mut pb = PathBuilder::new();
-    match kind {
+    crate::graphics::rasterize_icon(18., fg, stroke, scale_factor, |pb| match kind {
         ToolbarIcon::ExportPdf => {
             pb.move_to(3., 16.5);
             pb.line_to(3., 1.5);
@@ -668,42 +642,7 @@ fn rasterize_toolbar_icon(
             pb.line_to(17., 9.);
             pb.line_to(12.5, 13.5);
         }
-    }
-    let path = pb.finish()?;
-    let c = gpui::Rgba::from(fg);
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Default::default()
-    };
-    paint.set_color(Color::from_rgba(c.r, c.g, c.b, c.a)?);
-    let stroke = Stroke {
-        width: 1.5,
-        line_cap: LineCap::Butt,
-        line_join: LineJoin::Miter,
-        ..Default::default()
-    };
-    pixmap.stroke_path(
-        &path,
-        &paint,
-        &stroke,
-        Transform::from_scale(scale, scale),
-        None,
-    );
-    // tiny-skia produces premultiplied RGBA; GPUI expects straight BGRA.
-    let mut data = pixmap.take();
-    for px in data.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-        let a = px[3] as u32;
-        if a > 0 && a < 255 {
-            for ch in &mut px[..3] {
-                *ch = ((*ch as u32 * 255 + a / 2) / a).min(255) as u8;
-            }
-        }
-    }
-    let buffer = image::RgbaImage::from_raw(side, side, data)?;
-    Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-        buffer,
-    )])))
+    })
 }
 
 fn toolbar_icon(icon: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {

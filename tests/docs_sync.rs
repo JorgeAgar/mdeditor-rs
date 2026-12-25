@@ -577,77 +577,28 @@ fn is_external(target: &str) -> bool {
 
 /// GitHub's anchors for the headings of a Markdown file.
 fn heading_slugs(text: &str) -> BTreeSet<String> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut out = BTreeSet::new();
-    let mut fences = Fences::default();
-    let mut prev = "";
-    for line in text.lines() {
-        if fences.skip(line) {
-            prev = "";
-            continue;
+    fn collect(blocks: &[mdview_core::markdown::Block], out: &mut BTreeSet<String>) {
+        use mdview_core::markdown::Block;
+        for b in blocks {
+            match b {
+                Block::Heading { slug, .. } => {
+                    out.insert(slug.clone());
+                }
+                Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
+                    collect(blocks, out);
+                }
+                Block::List { items, .. } => {
+                    for item in items {
+                        collect(&item.blocks, out);
+                    }
+                }
+                _ => {}
+            }
         }
-        let t = line.trim_end();
-        let heading = if let Some(h) = atx_heading(t) {
-            Some(h.to_string())
-        } else if !prev.trim().is_empty()
-            && !prev.trim_start().starts_with(['|', '-', '*', '>', '#'])
-            && t.len() >= 2
-            && (t.chars().all(|c| c == '=') || t.chars().all(|c| c == '-'))
-        {
-            Some(prev.trim().to_string())
-        } else {
-            None
-        };
-        prev = line;
-        let Some(h) = heading else { continue };
-        let base = slugify(&h);
-        let n = seen.entry(base.clone()).or_insert(0);
-        out.insert(if *n == 0 {
-            base.clone()
-        } else {
-            format!("{base}-{n}")
-        });
-        *n += 1;
     }
+    let mut out = BTreeSet::new();
+    collect(&mdview_core::markdown::parse(text).blocks, &mut out);
     out
-}
-
-fn atx_heading(line: &str) -> Option<&str> {
-    let t = line.trim_start();
-    if line.len() - t.len() > 3 {
-        return None;
-    }
-    let hashes = t.chars().take_while(|c| *c == '#').count();
-    if !(1..=6).contains(&hashes) {
-        return None;
-    }
-    let rest = &t[hashes..];
-    if !rest.is_empty() && !rest.starts_with(' ') {
-        return None;
-    }
-    Some(rest.trim().trim_end_matches('#').trim())
-}
-
-/// github-slugger: drop the link targets and punctuation, lowercase, and turn
-/// each space into a hyphen.
-fn slugify(heading: &str) -> String {
-    let mut text = String::new();
-    let mut rest = heading;
-    while let Some(i) = rest.find("](") {
-        text.push_str(&rest[..i]);
-        let after = &rest[i + 2..];
-        rest = after.find(')').map_or("", |e| &after[e + 1..]);
-    }
-    text.push_str(rest);
-    text.to_lowercase()
-        .chars()
-        .filter_map(|c| match c {
-            ' ' => Some('-'),
-            '-' | '_' => Some(c),
-            c if c.is_alphanumeric() => Some(c),
-            _ => None,
-        })
-        .collect()
 }
 
 // ------------------------------------------------------------------- helpers

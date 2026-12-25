@@ -1,5 +1,10 @@
 //! SVG production shared by the preview and the optional PDF tool.
-pub use merman::{OperationControl, svg::export::NativeFontContext};
+pub use merman::svg::export::NativeFontContext;
+
+pub fn native_font_context(faces: impl IntoIterator<Item = Vec<u8>>) -> Option<NativeFontContext> {
+    NativeFontContext::from_font_bytes(faces, Default::default(), &merman::OperationControl::new())
+        .ok()
+}
 
 pub fn math_svg(size: f64, tex: &str, [r, g, b]: [f32; 3]) -> Result<String, String> {
     use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
@@ -52,6 +57,20 @@ pub fn mermaid_svg(
         Ok(_) => Err("Not a Mermaid diagram".into()),
         Err(e) => Err(format!("Mermaid error: {e}")),
     }
+}
+
+pub fn mermaid_svg_with_titles(
+    source: &str,
+    mut config: serde_json::Value,
+    measure: Option<&NativeFontContext>,
+    background: &str,
+) -> Result<String, String> {
+    if let Some(obj) = config.as_object_mut() {
+        obj.entry("flowchart").or_insert_with(
+            || serde_json::json!({ "subGraphTitleMargin": { "top": 8, "bottom": 22 } }),
+        );
+    }
+    mermaid_svg(source, config, measure).map(|svg| align_flowchart_titles(&svg, background))
 }
 
 /// Merman centers subgraph titles and paints edges over them. Its resvg

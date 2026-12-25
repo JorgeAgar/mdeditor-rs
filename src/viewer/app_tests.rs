@@ -3067,6 +3067,7 @@ fn pending_scroll_waits_for_resize_layout_before_consuming_distance() {
     let (v, cx) = open(vec![(PathBuf::from("/x/resize-pending.md"), parsed(&md))]);
     cx.dispatch_action(Bottom);
     cx.run_until_parked();
+    let before = scroll_top(&v, cx);
 
     // Queue an upward scroll and resize narrower before the deferred refresh.
     cx.update(|window, cx| {
@@ -3082,9 +3083,14 @@ fn pending_scroll_waits_for_resize_layout_before_consuming_distance() {
         0.,
         "pending scroll must still finish after resize layout"
     );
-    // Verify we landed cleanly near the bottom without jumping to row 0.
+    // Consuming -200px after resize layout must move 200px at the new (narrow)
+    // row heights, not ~3x farther using stale pre-resize heights.
     let top = scroll_top(&v, cx);
-    assert!(top.0 > 40, "unexpected jump after resize: {top:?}");
+    let moved = measured_distance(&v, cx, before, top);
+    assert!(
+        (moved + 200.).abs() < 1.,
+        "expected ~-200px at narrowed width, moved {moved}px (before={before:?}, after={top:?})"
+    );
 }
 
 /// Where the first line of an image block that starts the document is: its
@@ -4972,14 +4978,14 @@ fn preview_table_menu_changes_structure_and_undo_restores_source() {
     let add = cx.debug_bounds("column-left").unwrap();
     cx.simulate_click(add.center(), Default::default());
     let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
-    assert_eq!(
-        text(cx),
-        "| Name |  | Qty |\r\n| :--- | --- | ---: |\r\n| A\\|B |  | 2 |\r\n"
-    );
+    let added = "| Name |  | Qty |\r\n| :--- | --- | ---: |\r\n| A\\|B |  | 2 |\r\n";
+    assert_eq!(text(cx), added);
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(text(cx), source);
     cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(text(cx), added);
     cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(cx), source);
     let p = text_point(&v, cx, &[0, 0, 0], 0);
     cx.simulate_click(p, Default::default());
     cx.simulate_keystrokes("shift-tab");
@@ -5104,10 +5110,8 @@ fn grid_keyboard_format_cut_and_paste_grows_table_in_one_edit() {
     let last = text_point(&v, cx, &[1, 2, 2], 0);
     cx.simulate_click(last, Default::default());
     cx.simulate_keystrokes("ctrl-v");
-    assert_eq!(
-        source(cx),
-        "Intro\n\n| A | B | C |  |\n| :--- | --- | ---: | --- |\n| x | 2 | z |  |\n| α | 4 | x | 2 |\n|  |  | α | 4 |\n\nAfter"
-    );
+    let pasted = "Intro\n\n| A | B | C |  |\n| :--- | --- | ---: | --- |\n| x | 2 | z |  |\n| α | 4 | x | 2 |\n|  |  | α | 4 |\n\nAfter";
+    assert_eq!(source(cx), pasted);
     // The pasted rectangle stays selected, including the newly added edges.
     let selection = with_tab(&v, cx, |tab| tab.grid_paint().unwrap());
     assert_eq!(selection.rows, 3..=4);
@@ -5120,8 +5124,9 @@ fn grid_keyboard_format_cut_and_paste_grows_table_in_one_edit() {
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(source(cx), original);
     cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(source(cx), pasted);
     cx.dispatch_action(Save);
-    assert_eq!(source(cx), std::fs::read_to_string(path).unwrap());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), pasted);
 }
 
 #[test]
@@ -5352,7 +5357,9 @@ fn vim_operators_visual_and_command_input() {
     cx.simulate_keystrokes("ctrl-e d w");
     let text = |cx: &mut VisualTestContext| buffer_text(&v, cx);
     assert_eq!(text(cx), "two\nabc\nxyz");
-    cx.simulate_keystrokes("u ctrl-r");
+    cx.simulate_keystrokes("u");
+    assert_eq!(text(cx), "one two\nabc\nxyz");
+    cx.simulate_keystrokes("ctrl-r");
     assert_eq!(text(cx), "two\nabc\nxyz");
     cx.simulate_keystrokes("shift-; 2 enter ctrl-v j l shift-u");
     assert_eq!(text(cx), "two\nABc\nXYz");
