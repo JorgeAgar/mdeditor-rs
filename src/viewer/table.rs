@@ -398,64 +398,52 @@ impl Cell {
     // separate row so promoting or demoting a header preserves alignment.
     fn change(mut self, b: &mut Buffer, action: Action) {
         use Action::*;
+        let start = b.lines[self.first];
+        let end = b.line(self.first + self.last + 1).end;
+        let mut lines: Vec<_> = (self.first..=self.first + self.last + 1)
+            .map(|i| b.text[b.line(i)].to_owned())
+            .collect();
+        let sep = lines.remove(1);
         match action {
-            Above | Below | DeleteRow | Align(_) => {
-                let range = b.lines[self.first]..b.line(self.first + self.last + 1).end;
-                let mut lines: Vec<_> = (self.first..=self.first + self.last + 1)
-                    .map(|i| b.text[b.line(i)].to_owned())
-                    .collect();
-                match action {
-                    Align(marker) => {
-                        let mut cells: Vec<_> = markdown::table_cells(&lines[1])
-                            .into_iter()
-                            .map(|r| &lines[1][r])
-                            .collect();
-                        cells.resize(cells.len().max(self.cols), "");
-                        cells[self.col] = marker;
-                        lines[1] = format!("| {} |", cells.join(" | "));
-                    }
-                    _ => {
-                        let sep = lines.remove(1);
-                        match action {
-                            Above | Below => {
-                                self.row += usize::from(matches!(action, Below));
-                                lines.insert(self.row, format!("|{}", "  |".repeat(self.cols)));
-                            }
-                            DeleteRow => {
-                                lines.remove(self.row);
-                                self.row = self.row.min(lines.len() - 1);
-                            }
-                            _ => unreachable!(),
-                        }
-                        lines.insert(1, sep);
-                    }
-                }
-                b.edit(range, &lines.join(b.line_ending()));
+            Above | Below => {
+                self.row += usize::from(matches!(action, Below));
+                lines.insert(self.row, format!("|{}", "  |".repeat(self.cols)));
             }
-            Left | Right | DeleteColumn => {
-                self.col += usize::from(matches!(action, Right));
-                self.rewrite(b, |rows, sep| match action {
-                    Left | Right => {
-                        for row in rows.iter_mut() {
-                            row.insert(self.col, String::new());
-                        }
-                        sep.insert(self.col, "---".into());
-                    }
-                    DeleteColumn => {
-                        for row in rows.iter_mut() {
-                            row.remove(self.col);
-                        }
-                        sep.remove(self.col);
-                    }
-                    _ => unreachable!(),
-                });
-                if matches!(action, DeleteColumn) {
-                    self.col = self.col.min(self.cols - 2);
-                } else {
-                    self.cols += 1;
+            DeleteRow => {
+                lines.remove(self.row);
+                self.row = self.row.min(lines.len() - 1);
+            }
+            _ => {}
+        }
+        lines.insert(1, sep);
+        if matches!(action, Left | Right | DeleteColumn | Align(_)) {
+            self.col += usize::from(matches!(action, Right));
+            for (i, line) in lines.iter_mut().enumerate() {
+                if matches!(action, Align(_)) && i != 1 {
+                    continue;
                 }
+                let mut cells: Vec<_> = markdown::table_cells(line)
+                    .into_iter()
+                    .map(|r| &line[r])
+                    .collect();
+                cells.resize(cells.len().max(self.cols), "");
+                match action {
+                    Left | Right => cells.insert(self.col, if i == 1 { "---" } else { "" }),
+                    DeleteColumn => {
+                        cells.remove(self.col);
+                    }
+                    Align(marker) => cells[self.col] = marker,
+                    _ => unreachable!(),
+                }
+                *line = format!("| {} |", cells.join(" | "));
+            }
+            if matches!(action, DeleteColumn) {
+                self.col = self.col.min(self.cols - 2);
+            } else if matches!(action, Left | Right) {
+                self.cols += 1;
             }
         }
+        b.edit(start..end, &lines.join(b.line_ending()));
         if let Some(dest) = self.ranges(b).get(self.col) {
             b.goto(dest.start, false);
         }

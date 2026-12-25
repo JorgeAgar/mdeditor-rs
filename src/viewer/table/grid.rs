@@ -180,7 +180,7 @@ impl Cell {
 
     // Structural edits operate on raw cell text, including Markdown escapes.
     // Preserve the original spelling of untouched lines and commit once.
-    pub(super) fn rewrite(self, b: &mut Buffer, edit: impl FnOnce(&mut Matrix, &mut Vec<String>)) {
+    fn rewrite(self, b: &mut Buffer, edit: impl FnOnce(&mut Matrix, &mut Vec<String>)) {
         let range = b.lines[self.first]..b.line(self.first + self.last + 1).end;
         let lines: Vec<_> = (self.first..=self.first + self.last + 1)
             .map(|i| &b.text[b.line(i)])
