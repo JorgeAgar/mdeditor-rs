@@ -2,8 +2,8 @@
 
 [GitHub Releases](https://github.com/JorgeAgar/mdeditor-rs/releases) provides
 a Linux x86_64 tarball, a Windows x64 installer and a SHA-256 checksum file.
-The binary uses the existing release profile: full LTO, one codegen unit,
-and stripped symbols. Packaging adds no startup work.
+The binary uses the existing release profile: thin LTO and stripped symbols.
+Packaging adds no startup work.
 
 ## Install on Linux
 

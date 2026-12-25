@@ -37,7 +37,7 @@ framework) and optimized for **startup time**. The full docs are in
 ```sh
 scripts/check.sh                                         # fmt, guards, clippy, all tests: must pass before every commit
 cargo test -p mdview-core                                # parser tests only (seconds, no GPUI)
-cargo build --release                                    # build (full LTO)
+cargo build --release                                    # build (thin LTO)
 ./target/release/mdeditor -n examples/demo.md              # run a separate instance
 MDVIEW_TRACE_STARTUP=quit ./target/release/mdeditor -n examples/demo.md   # time to first frame, then exit
 cargo fmt
@@ -76,5 +76,5 @@ cargo fmt
 - Run mutation testing only through `scripts/mutants.sh`, never raw
   `cargo mutants`: some mutants allocate without end, and `--in-place` in
   your working tree can leave a mutation behind if interrupted.
-- The first release build compiles GPUI and takes several minutes. Later
-  builds take about 1 minute, because of full LTO.
+- The first release build compiles GPUI and takes a few minutes. Later
+  incremental release builds take under a minute with thin LTO.

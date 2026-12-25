@@ -62,8 +62,7 @@ gpui = { version = "0.2.2", features = ["test-support"] }
 
 [profile.release]
 opt-level = "s"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 # Not "abort": graphics.rs catches panics from the math/diagram renderers.
 panic = "unwind"
 strip = true
