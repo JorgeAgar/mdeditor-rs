@@ -173,16 +173,16 @@ pasted into a commit message. See [startup.md](startup.md).
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. The
-target is under 10 minutes even with an empty cache, so CI builds with the
-`ci` cargo profile (unoptimized dependencies, no debug info), builds once per
-job, and runs two Linux jobs in parallel:
+`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. To
+keep Actions compute low, CI builds with the `ci` cargo profile (unoptimized
+dependencies, no debug info) and runs one Linux job (`test`) that reuses a
+single runner and build cache for formatting, guards, clippy and all headless
+tests:
 
-- **test:** `scripts/check.sh --profile ci --no-clippy` (fmt, guards, every
-  headless test). Linux real-window tests run locally via
-  `scripts/check.sh --e2e`. The Windows job checks GPU presentation
-  and captures desktop evidence.
-- **clippy:** `cargo clippy --workspace --all-targets -D warnings`.
+- **test:** `scripts/check.sh --profile ci` (fmt, guards,
+  `cargo clippy --workspace --all-targets -D warnings`, and every headless
+  test). Linux real-window tests run locally via `scripts/check.sh --e2e`. The
+  Windows job checks GPU presentation and captures desktop evidence.
 
 To reproduce a CI failure locally: `scripts/check.sh --profile ci`.
 
@@ -191,15 +191,15 @@ alike. Bump it in its own commit. Build caches are saved only from `main`:
 pull requests restore `main`'s cache but don't save their own, so they can't
 push it out of GitHub's 10 GB per-repository cache limit.
 
-The Windows job runs on every push to `main` and on
-manual runs. On pull requests it runs only if the PR changes one of:
+The Windows job runs on manual runs, on release tags, and on pull requests or
+pushes to `main` that change one of:
 `src/platform/`, `crates/gpui/`, `patches/`, `packaging/`,
 `scripts/validation/`, `assets/icon.*`, `build.rs`, `rust-toolchain.toml`,
-`Cargo.lock`, any `Cargo.toml`, `tests/windows_cli.rs`, `.gitattributes`, or
-the `ci` and `windows` workflows. If a PR touches Windows-specific branches
-in shared code under `src/`, start the CI
-workflow by hand on the PR's branch (Actions → CI → Run workflow) to run the
-Windows job before merging.
+`Cargo.lock`, any `Cargo.toml`, `tests/windows_cli.rs`, `.gitattributes`,
+the `ci` and `windows` workflows, or Windows-specific `cfg`/`Win32` lines in
+`src/` or `crates/`. If a change still needs a Windows check without touching
+those paths, start the CI workflow by hand on the branch (Actions → CI → Run
+workflow).
 
 Mutation testing is deliberately not in CI (it's slow); see above.
 
