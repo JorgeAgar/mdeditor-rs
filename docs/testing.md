@@ -146,11 +146,13 @@ scripts/mutants.sh --all         # everything: about an hour, for rare audits
 ```
 
 Timings on a 12-core laptop: a change in `mdview-core` takes seconds. A change
-in `src/` takes about 6 minutes the first time, because GPUI is compiled once
-in the script's scratch worktree (under `~/.cache/mdeditor-mutants`), and well
-under a minute after that. The script never touches your working tree, and it
-caps each process with `ulimit -v`, because some mutants turn a loop into one
-that allocates without end. Run raw `cargo mutants` only through the script.
+in `src/` or `crates/mdeditor-pdf/` compiles only the affected crate using the
+`ci` profile (unoptimized dependencies, no debug info) in the script's scratch
+worktree under `~/.cache/mdeditor-mutants` (or reuses an existing `target/ci`
+directory when `CARGO_TARGET_DIR` is set), skipping unrelated workspace crates
+on every mutant. The script never touches your working tree, and it caps each
+process with `ulimit -v`, because some mutants turn a loop into one that
+allocates without end. Run raw `cargo mutants` only through the script.
 
 When a mutant survives, add a test that fails for it. If it really can't
 change any output (an *equivalent* mutant), exclude it in the workspace-root
