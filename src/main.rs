@@ -84,10 +84,12 @@ fn main() {
     );
     app.run(move |cx: &mut App| {
         let (loaded, preferences) = preload.join().unwrap_or_else(|_| {
-            let _ = std::io::Write::write_all(
-                &mut std::io::stderr(),
-                b"mdeditor: preload thread panicked; starting with default preferences\n",
-            );
+            let _ = std::thread::Builder::new().spawn(|| {
+                let _ = std::io::Write::write_all(
+                    &mut std::io::stderr(),
+                    b"mdeditor: preload thread panicked; starting with default preferences\n",
+                );
+            });
             Default::default()
         });
         preferences.install(cx);
