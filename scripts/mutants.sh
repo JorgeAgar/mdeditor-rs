@@ -12,9 +12,12 @@
 #
 # Runs in a scratch worktree under ${XDG_CACHE_HOME:-~/.cache}/mdeditor-mutants,
 # reset to HEAD each time, so your working tree is never touched and the build
-# is reused between runs. Each process is capped with ulimit -v, because some
-# mutants make a loop allocate without end. Equivalent mutants are excluded in
-# .cargo/mutants.toml. Exits 0 when no mutant survives.
+# is reused between runs (respects CARGO_TARGET_DIR to share an existing
+# target/ci build). Uses the `ci` profile by default (unoptimized deps, no
+# debug info) and scopes compilation/tests to the crates changed in the diff.
+# Each process is capped with ulimit -v, because some mutants make a loop
+# allocate without end. Equivalent mutants are excluded in .cargo/mutants.toml.
+# Exits 0 when no mutant survives.
 set -uo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -58,11 +61,20 @@ git -C "$wt" checkout --quiet --force --detach "$(git rev-parse HEAD)" &&
     git -C "$wt" clean --quiet -fd || die "can't reset $wt"
 
 args=(--in-place)
+has_profile=0
+for e in "${extra[@]}"; do
+    if [[ $e == --profile || $e == --profile=* ]]; then
+        has_profile=1
+        break
+    fi
+done
+((has_profile == 0)) && args+=(--profile ci)
+
 if [[ $all == 1 ]]; then
     info "Full run (about an hour). Core crate first, then the app's pure modules."
     runs=(
         "-p mdview-core --test-package mdview-core --timeout 30"
-        "-p mdview -f src/tabs.rs -f src/links.rs -f src/cli.rs -f src/rows.rs -f src/scroll.rs --timeout 60"
+        "-p mdview --test-package mdview -f src/tabs.rs -f src/links.rs -f src/cli.rs -f src/rows.rs -f src/scroll.rs --timeout 60"
     )
 else
     git rev-parse --verify --quiet "$base" >/dev/null || base=main
@@ -74,13 +86,56 @@ else
         exit 0
     fi
     args+=(--in-diff "$diff_file")
-    # The core crate builds in seconds; only pay for GPUI when src/ changed.
-    if git diff --quiet "$mb" HEAD -- src; then
-        runs=("-p mdview-core --test-package mdview-core --timeout 30")
-    else
-        runs=("--workspace --timeout 60")
+    # Scope both mutation and test execution to only the changed workspace
+    # crates so src/-only edits don't compile or run mdeditor-pdf (Typst) or
+    # mdview-core on every mutant, and crates/mdeditor-{pdf,graphics} edits
+    # aren't skipped.
+    touched_core=0 touched_gfx=0 touched_pdf=0 touched_app=0
+    git diff --quiet "$mb" HEAD -- crates/mdview-core/src || touched_core=1
+    git diff --quiet "$mb" HEAD -- crates/mdeditor-graphics/src || touched_gfx=1
+    git diff --quiet "$mb" HEAD -- crates/mdeditor-pdf/src || touched_pdf=1
+    git diff --quiet "$mb" HEAD -- src || touched_app=1
+
+    pkgs=() test_pkgs=()
+    if ((touched_core)); then
+        pkgs+=(-p mdview-core)
+        test_pkgs+=(--test-package mdview-core)
     fi
-    info "Mutating lines changed since $(git rev-parse --short "$mb") ($base)."
+    if ((touched_gfx)); then
+        pkgs+=(-p mdeditor-graphics)
+        test_pkgs+=(--test-package mdeditor-graphics --test-package mdview --test-package mdeditor-pdf)
+    fi
+    if ((touched_pdf)); then
+        pkgs+=(-p mdeditor-pdf)
+        test_pkgs+=(--test-package mdeditor-pdf)
+    fi
+    if ((touched_app)); then
+        pkgs+=(-p mdview)
+        test_pkgs+=(--test-package mdview)
+    fi
+
+    if ((${#pkgs[@]} == 0)); then
+        ok "no mutatable workspace source changes since $(git rev-parse --short "$mb") ($base)"
+        exit 0
+    fi
+
+    # Deduplicate --test-package entries while preserving order.
+    dedup_tests=()
+    for ((i = 0; i < ${#test_pkgs[@]}; i += 2)); do
+        tp=${test_pkgs[i + 1]}
+        seen=0
+        for ((j = 1; j < ${#dedup_tests[@]}; j += 2)); do
+            [[ ${dedup_tests[j]} == "$tp" ]] && seen=1 && break
+        done
+        ((seen == 0)) && dedup_tests+=(--test-package "$tp")
+    done
+
+    timeout=60
+    if ((touched_core == 1 && touched_gfx == 0 && touched_pdf == 0 && touched_app == 0)); then
+        timeout=30
+    fi
+    runs=("${pkgs[*]} ${dedup_tests[*]} --timeout $timeout")
+    info "Mutating lines changed since $(git rev-parse --short "$mb") ($base) (${pkgs[*]})."
 fi
 
 status=0 n=0
@@ -88,9 +143,9 @@ rm -rf "$out"
 for run in "${runs[@]}"; do
     n=$((n + 1))
     mkdir -p "$out/$n"
-    # 2.5 GB per process is plenty for the core crate; compiling GPUI needs more.
+    # 2.5 GB per process is plenty for the core crate; compiling GPUI/Typst needs more.
     limit=2500000
-    [[ $run == *mdview-core* ]] || limit=6000000
+    [[ $run == "-p mdview-core --test-package mdview-core "* ]] || limit=6000000
     # shellcheck disable=SC2086 # $run is a list of arguments
     (
         cd "$wt" && ulimit -v $limit &&
