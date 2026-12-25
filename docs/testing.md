@@ -211,7 +211,8 @@ CRLF fixture is exempt so newline handling remains tested without changing
 expected snapshots.
 
 Windows runs the full headless workspace suite and clippy, builds an optimized
-DirectX executable and smoke-tests the actual installer (install, upgrade,
+DirectX executable (`fast-release` with thin LTO in CI, full LTO `release` on
+release tags) and smoke-tests the actual installer (install, upgrade,
 installed help, uninstall). `tests/windows_cli.rs` tests binary handoff to a
 real named pipe; transport tests cover malformed frames and UTF-16 paths.
 Windows API crates are target-specific and already present in GPUI's tree;

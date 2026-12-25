@@ -97,3 +97,5 @@ jobs:
     needs: native-changes
     if: needs.native-changes.outputs.run == 'true'
     uses: ./.github/workflows/windows.yml
+    with:
+      profile: fast-release
