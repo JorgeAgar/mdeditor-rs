@@ -131,8 +131,8 @@ cargo install --locked --path crates/mdeditor-pdf
 
 The helper includes Typst. No separate Typst or LibreOffice installation
 is needed. Export includes unsaved edits, uses the selected fonts where
-available and lays out numbered A4 pages with 20 mm margins. Local images
-in their own paragraphs, display math and Mermaid are supported. Remote
+available and lays out numbered A4 pages with 20 mm margins. The helper checks bundled fonts before scanning system fonts.
+Local images in their own paragraphs, display math and Mermaid are supported. Remote
 and unreadable images become text placeholders. Inline images use the
 preview's text representation. Mermaid measures labels with the print
 font and keeps flowchart titles clear of arrows. Long unbroken words can

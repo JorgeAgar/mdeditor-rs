@@ -5,19 +5,30 @@ use std::{collections::HashMap, fmt::Write, io::Cursor, path::Path};
 use typst::{
     foundations::{Bytes, Repr},
     syntax::{FileId, VirtualPath},
-    visualize::SvgImage,
+    visualize::{ExchangeFormat, RasterImage, SvgImage},
 };
+
+pub struct FontSet {
+    pub fonts: typst_kit::fonts::Fonts,
+    pub includes_system: bool,
+}
 
 #[derive(Default)]
 pub struct Page {
     pub source: String,
+    pub font: String,
+    pub mono: String,
     pub images: HashMap<FileId, Bytes>,
-    pub fonts: std::sync::OnceLock<typst_kit::fonts::Fonts>,
+    pub fonts: std::sync::OnceLock<FontSet>,
     diagram: std::sync::OnceLock<DiagramFont>,
 }
 
 pub fn document(doc: &Document, opts: &Options) -> Page {
-    let mut page = Page::default();
+    let mut page = Page {
+        font: opts.font.clone(),
+        mono: opts.mono.clone(),
+        ..Default::default()
+    };
     writeln!(
         page.source,
         r##"#set page(paper: "{}", margin: {}mm, numbering: "1")
@@ -150,7 +161,32 @@ fn local(base: &Path, url: &str) -> Option<Picture> {
     {
         return svg(std::fs::read(path).ok()?);
     }
-    let img = image::open(path).ok()?;
+    let raw = std::fs::read(path).ok()?;
+    let reader = image::ImageReader::new(Cursor::new(&raw))
+        .with_guessed_format()
+        .ok()?;
+    let format = reader.format()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w <= 1200
+        && h <= 1600
+        && let Some((exchange, ext)) = match format {
+            image::ImageFormat::Png => Some((ExchangeFormat::Png, "png")),
+            image::ImageFormat::Jpeg => Some((ExchangeFormat::Jpg, "jpg")),
+            image::ImageFormat::Gif => Some((ExchangeFormat::Gif, "gif")),
+            image::ImageFormat::WebP => Some((ExchangeFormat::Webp, "webp")),
+            _ => None,
+        }
+    {
+        let bytes = Bytes::new(raw);
+        let raster = RasterImage::plain(bytes.clone(), exchange).ok()?;
+        return Some(Picture {
+            bytes,
+            ext,
+            width: raster.width().into(),
+            height: raster.height().into(),
+        });
+    }
+    let img = image::load_from_memory(&raw).ok()?;
     let img = if img.width() > 1200 || img.height() > 1600 {
         img.thumbnail(1200, 1600)
     } else {
@@ -251,10 +287,23 @@ impl DiagramFont {
 impl Page {
     fn diagram_font(&self, requested: &str) -> &DiagramFont {
         self.diagram.get_or_init(|| {
-            let fonts = self
-                .fonts
-                .get_or_init(|| typst_kit::fonts::Fonts::searcher().search());
-            DiagramFont::new(fonts, requested)
+            let set = self.fonts.get_or_init(|| {
+                let embedded = typst_kit::fonts::Fonts::searcher()
+                    .include_system_fonts(false)
+                    .search();
+                if embedded.book.contains_family(&requested.to_lowercase()) {
+                    FontSet {
+                        fonts: embedded,
+                        includes_system: false,
+                    }
+                } else {
+                    FontSet {
+                        fonts: typst_kit::fonts::Fonts::searcher().search(),
+                        includes_system: true,
+                    }
+                }
+            });
+            DiagramFont::new(&set.fonts, requested)
         })
     }
 
@@ -506,6 +555,27 @@ mod tests {
             let img = image::load_from_memory(page.images.values().next().unwrap()).unwrap();
             assert_eq!((img.width(), img.height()), expected);
         }
+    }
+
+    #[test]
+    fn small_jpeg_is_embedded_without_png_reencode_and_corrupt_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpg_path = dir.path().join("photo.jpg");
+        image::RgbImage::from_pixel(120, 80, image::Rgb([30, 120, 200]))
+            .save_with_format(&jpg_path, image::ImageFormat::Jpeg)
+            .unwrap();
+        let original = std::fs::read(&jpg_path).unwrap();
+        let page = sample(dir.path(), "![photo](photo.jpg)");
+        assert!(page.source.contains("image0.jpg"), "{}", page.source);
+        assert_eq!(page.images.values().next().unwrap().as_slice(), original);
+        assert!(crate::world::compile(page).unwrap().starts_with(b"%PDF-"));
+
+        // A valid JPEG header followed by truncated/corrupt data falls back.
+        let bad_path = dir.path().join("broken.jpg");
+        std::fs::write(&bad_path, &original[..16]).unwrap();
+        let bad = sample(dir.path(), "![broken](broken.jpg)");
+        assert!(bad.source.contains("[Image: broken]"));
+        assert!(bad.images.is_empty());
     }
 
     #[test]

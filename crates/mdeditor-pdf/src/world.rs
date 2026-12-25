@@ -48,11 +48,53 @@ impl World for PrintWorld {
     }
 }
 
-pub fn compile(page: crate::layout::Page) -> Result<Vec<u8>, String> {
-    let Fonts { book, fonts } = page
-        .fonts
-        .into_inner()
-        .unwrap_or_else(|| Fonts::searcher().search());
+fn embedded_covers(fonts: &Fonts, font: &str, mono: &str, source: &str) -> bool {
+    let body_key = font.to_lowercase();
+    let mono_key = mono.to_lowercase();
+    if !fonts.book.contains_family(&body_key) || !fonts.book.contains_family(&mono_key) {
+        return false;
+    }
+    let load = |family: &str| {
+        fonts
+            .book
+            .select(family, Default::default())
+            .and_then(|id| fonts.fonts.get(id)?.get())
+    };
+    let (Some(body_face), Some(mono_face)) = (load(&body_key), load(&mono_key)) else {
+        return false;
+    };
+    // Printable ASCII is covered by the bundled body and monospace fonts; only
+    // check distinct non-ASCII characters (skipping soft-wrap zero-width spaces).
+    let mut checked = std::collections::HashSet::new();
+    for ch in source.chars() {
+        if ch.is_ascii() || ch.is_control() || ch == '\u{200b}' || !checked.insert(ch) {
+            continue;
+        }
+        if body_face.ttf().glyph_index(ch).is_none() || mono_face.ttf().glyph_index(ch).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+fn resolve_fonts(page: &mut crate::layout::Page) -> Fonts {
+    let cached = page.fonts.take();
+    if let Some(set) = cached {
+        if set.includes_system || embedded_covers(&set.fonts, &page.font, &page.mono, &page.source)
+        {
+            return set.fonts;
+        }
+        return Fonts::searcher().search();
+    }
+    let embedded = Fonts::searcher().include_system_fonts(false).search();
+    if embedded_covers(&embedded, &page.font, &page.mono, &page.source) {
+        return embedded;
+    }
+    Fonts::searcher().search()
+}
+
+pub fn compile(mut page: crate::layout::Page) -> Result<Vec<u8>, String> {
+    let Fonts { book, fonts } = resolve_fonts(&mut page);
     let world = PrintWorld {
         source: Source::detached(page.source),
         images: page.images,
@@ -71,4 +113,34 @@ pub fn compile(page: crate::layout::Page) -> Result<Vec<u8>, String> {
         .output
         .map_err(diagnostics)?;
     typst_pdf::pdf(&doc, &Default::default()).map_err(diagnostics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_fonts_fast_path_and_system_fallback() {
+        let embedded = Fonts::searcher().include_system_fonts(false).search();
+        assert!(embedded_covers(
+            &embedded,
+            "Libertinus Serif",
+            "DejaVu Sans Mono",
+            "# Guía de imágenes — café"
+        ));
+        // Non-embedded family triggers system font search.
+        assert!(!embedded_covers(
+            &embedded,
+            "DejaVu Sans",
+            "DejaVu Sans Mono",
+            "hello"
+        ));
+        // Uncovered CJK / emoji triggers system font search.
+        assert!(!embedded_covers(
+            &embedded,
+            "Libertinus Serif",
+            "DejaVu Sans Mono",
+            "日本語"
+        ));
+    }
 }
