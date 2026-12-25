@@ -35,7 +35,7 @@ framework) and optimized for **startup time**. The full docs are in
 ## Commands
 
 ```sh
-scripts/check.sh                                         # fmt, guards, clippy, all tests: must pass before every commit
+scripts/check.sh                                         # fmt, guards, clippy, all tests (fast `ci` profile): must pass before every commit
 cargo test -p mdview-core                                # parser tests only (seconds, no GPUI)
 cargo build --release                                    # build (full LTO, for shipping/benchmarks)
 cargo build --profile fast-release                       # fast optimized build (thin LTO, for manual UI testing)

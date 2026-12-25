@@ -2,26 +2,28 @@
 # The one command to run before committing. Stops at the first failing step
 # and says how to fix it.
 #
-#   scripts/check.sh            fmt, guards, clippy, all workspace tests
+#   scripts/check.sh            fmt, guards, clippy, all workspace tests (uses `ci` profile)
 #   scripts/check.sh --quick    fmt, guards, clippy, core + docs tests (pre-commit hook)
 #   scripts/check.sh --release  also build the release binary and check its size
 #   scripts/check.sh --e2e      also run the window tests (opens windows briefly)
 #   scripts/check.sh --bless    accept intentional changes: rewrite the guard
 #                               snapshots (add --release to bless the binary size)
-#   --profile NAME              build the tests with a cargo profile (CI uses
-#                               `ci`: much faster to compile from scratch)
+#   --dev                       use the `dev` profile instead of `ci`
+#   --profile NAME              build the tests with a specific cargo profile
+#                               (default: `ci`, ~5x less compile work than `dev`)
 #   --no-clippy                 skip clippy (CI runs it as a parallel job)
 #
-# Works from any directory. Respects CARGO_BUILD_JOBS etc. from the environment.
+# Works from any directory. Respects CARGO_BUILD_JOBS, CARGO_TARGET_DIR, etc.
 set -uo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cd "$MDVIEW_ROOT" || exit 1
 
-quick=0 bless=0 release=0 e2e=0 clippy=1 profile=()
+quick=0 bless=0 release=0 e2e=0 clippy=1 profile=(--profile ci)
 while [[ $# -gt 0 ]]; do
     a=$1
     case $a in
+    --dev) profile=() ;;
     --profile)
         profile=(--profile "${2:?--profile needs a name}")
         shift

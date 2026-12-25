@@ -76,21 +76,22 @@ inherits = "release"
 lto = "thin"
 codegen-units = 16
 
-# Fast iteration builds that still feel snappy.
+# Keep file and line numbers in local backtraces without full debug info.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = 0
 
-# CI (scripts/check.sh --profile ci): compile time matters more than run time,
-# since a cold build of GPUI and its dependencies on a 2-core runner dominates.
-# Unoptimized dependencies and no debug info cut the compile work about 5x
-# versus the dev profile; the whole test suite still runs in about 10 s.
+# Fast test/check profile (default for scripts/check.sh and CI): unoptimized
+# dependencies and no debug info cut cold compile work about 5x versus the dev
+# profile while keeping the whole test suite around 10 s. CI workflows set
+# CARGO_INCREMENTAL=0 so local runs keep incremental rebuilds.
 [profile.ci]
 inherits = "dev"
 debug = false
-incremental = false
 
 [profile.ci.package."*"]
 opt-level = 0

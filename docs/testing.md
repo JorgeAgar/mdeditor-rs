@@ -8,7 +8,8 @@ to update expected outputs when a change is intended.
 ## The one command
 
 ```sh
-scripts/check.sh            # fmt, guards, clippy -D warnings, all workspace tests
+scripts/check.sh            # fmt, guards, clippy -D warnings, all workspace tests (`ci` profile)
+scripts/check.sh --dev      # same, using the `dev` profile instead of `ci`
 scripts/check.sh --quick    # fmt, guards, clippy, core + docs tests (the pre-commit hook)
 scripts/check.sh --release  # also build the release binary and check its size
 scripts/check.sh --e2e      # also run the window tests (opens windows for a moment)
@@ -17,8 +18,12 @@ scripts/install-hooks.sh    # install the pre-commit hook (runs check.sh --quick
 ```
 
 `scripts/check.sh` must pass before every commit. It stops at the first failing
-step and says how to fix it. CI (`.github/workflows/ci.yml`) runs the same
-script on every pull request.
+step and says how to fix it. It defaults to the `ci` cargo profile (unoptimized
+dependencies, no debug info, incremental locally) so local runs and worktrees
+stay fast and reuse a single `target/ci` tree; when working across multiple git
+worktrees, exporting a shared `CARGO_TARGET_DIR` avoids cold-recompiling GPUI
+and its dependencies in each worktree. CI (`.github/workflows/ci.yml`) runs the
+same script on every pull request with `CARGO_INCREMENTAL=0`.
 
 To exercise the editor with a real helper and an unsaved tab on Unix, run
 
