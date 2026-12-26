@@ -57,11 +57,10 @@ fn is_markdown(path: &Path) -> bool {
 }
 
 /// Percent-encoded URL for an absolute local file, including Windows drive/UNC paths.
+/// Returns `None` if `path` is relative or cannot be represented as UTF-8.
 #[cfg(any(unix, test))]
-pub fn file_url(path: &Path) -> String {
-    reqwest::Url::from_file_path(path)
-        .expect("local link paths are absolute")
-        .into()
+pub fn file_url(path: &Path) -> Option<String> {
+    reqwest::Url::from_file_path(path).ok().map(String::from)
 }
 
 /// Decodes `%XX` escapes. Invalid escapes are kept as they are, and bytes that
@@ -267,12 +266,24 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn file_urls() {
-        assert_eq!(file_url(Path::new("/a/b.png")), "file:///a/b.png");
+        use std::os::unix::ffi::OsStrExt;
         assert_eq!(
-            file_url(Path::new("/a b/c#d.png")),
-            "file:///a%20b/c%23d.png"
+            file_url(Path::new("/a/b.png")).as_deref(),
+            Some("file:///a/b.png")
         );
-        assert_eq!(file_url(Path::new("/a%20b?.png")), "file:///a%2520b%3F.png");
+        assert_eq!(
+            file_url(Path::new("/a b/c#d.png")).as_deref(),
+            Some("file:///a%20b/c%23d.png")
+        );
+        assert_eq!(
+            file_url(Path::new("/a%20b?.png")).as_deref(),
+            Some("file:///a%2520b%3F.png")
+        );
+        assert_eq!(file_url(Path::new("relative/b.png")), None);
+        assert_eq!(
+            file_url(Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff/b.png"))).as_deref(),
+            Some("file:///tmp/%FF/b.png")
+        );
     }
 
     #[cfg(windows)]
@@ -294,17 +305,18 @@ mod tests {
             }
         );
         assert_eq!(
-            file_url(Path::new(r"C:\a b\c#d.png")),
-            "file:///C:/a%20b/c%23d.png"
+            file_url(Path::new(r"C:\a b\c#d.png")).as_deref(),
+            Some("file:///C:/a%20b/c%23d.png")
         );
         assert_eq!(
-            file_url(Path::new(r"\\server\share\a b.png")),
-            "file://server/share/a%20b.png"
+            file_url(Path::new(r"\\server\share\a b.png")).as_deref(),
+            Some("file://server/share/a%20b.png")
         );
         assert_eq!(
-            file_url(Path::new(r"\\?\C:\a b.png")),
-            "file:///C:/a%20b.png"
+            file_url(Path::new(r"\\?\C:\a b.png")).as_deref(),
+            Some("file:///C:/a%20b.png")
         );
+        assert_eq!(file_url(Path::new(r"relative\a.png")), None);
     }
 
     #[test]

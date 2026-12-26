@@ -7304,3 +7304,74 @@ fn open_failure_with_no_active_tab() {
     cx.run_until_parked();
     assert!(cx.debug_bounds("open-error").is_some());
 }
+
+#[test]
+fn ime_after_fence_excludes_materialized_newline_from_marked_range() {
+    let (v, cx, _dir) = image_source_doc("```text\ncode\n```");
+    cx.update(|window, cx| {
+        v.update(cx, |v, cx| {
+            let b = &mut v.tabs.active_mut().unwrap().editor.as_mut().unwrap().buffer;
+            let end = b.text.len();
+            b.goto(end, false);
+            b.virtual_line = Some(super::buffer::VirtualLine::AfterFence(end));
+            gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                v,
+                None,
+                "a",
+                Some(1..1),
+                window,
+                cx,
+            );
+            let b = &v.tabs.active().unwrap().editor.as_ref().unwrap().buffer;
+            assert_eq!(b.text, "```text\ncode\n```\na");
+            assert_eq!(b.marked, Some(end + 1..end + 2));
+            gpui::EntityInputHandler::replace_text_in_range(v, None, "b", window, cx);
+        });
+    });
+    assert_eq!(buffer_text(&v, cx), "```text\ncode\n```\nb");
+}
+
+#[test]
+fn select_all_replaces_entire_single_block_documents() {
+    for md in ["# Title", "*a* *b*", "```\nalpha\n```"] {
+        let dir = TempDir::new("select-all-single");
+        let path = dir.join("doc.md");
+        std::fs::write(&path, md).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        cx.dispatch_action(SelectAll);
+        cx.simulate_input("done");
+        assert_eq!(buffer_text(&v, cx), "done", "source: {md:?}");
+    }
+
+    // Double-clicking a word whose endpoints match Select All must not erase
+    // unselected Markdown syntax or non-text blocks like horizontal rules.
+    let dir = TempDir::new("select-word-not-all");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "# Title\n\n---\n").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let title = text_point(&v, cx, &[0], 2);
+    cx.simulate_event(MouseDownEvent {
+        position: title,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.run_until_parked();
+    assert_eq!(selected(&v, cx).as_deref(), Some("Title"));
+    cx.simulate_input("done");
+    assert_eq!(buffer_text(&v, cx), "# done\n\n---\n");
+
+    // Dragging across the whole multi-block CRLF document still replaces it.
+    let dir = TempDir::new("drag-all-crlf");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "First\r\nSecond\r\n\r\nLast").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let start = text_point(&v, cx, &[0], 0);
+    let end = text_point(&v, cx, &[1], 4);
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    cx.simulate_input("done");
+    assert_eq!(buffer_text(&v, cx), "done");
+}

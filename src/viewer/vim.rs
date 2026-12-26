@@ -186,9 +186,9 @@ impl State {
             }
             "gv" => {
                 if let Some((mut sel, head)) = self.saved {
-                    sel.anchor = valid(b, sel.anchor);
+                    sel.anchor = clamp_gv(b, sel.anchor);
                     self.visual = Some(sel);
-                    b.goto(valid(b, head), false);
+                    b.goto(clamp_gv(b, head), false);
                 }
                 return;
             }
@@ -318,6 +318,11 @@ impl State {
 
 fn valid(b: &Buffer, at: usize) -> usize {
     b.text.floor_char_boundary(at.min(b.text.len()))
+}
+
+fn clamp_gv(b: &Buffer, at: usize) -> usize {
+    let at = valid(b, at);
+    at.min(b.line(b.row(at)).end)
 }
 
 pub(super) fn overwrite(b: &Buffer, text: &str, replace: bool) -> Range<usize> {
@@ -860,5 +865,31 @@ mod tests {
         assert_eq!(b.text, "(hi)");
         state.run(&mut b, "u", 4, &mut reg);
         assert_eq!(b.text, "");
+    }
+
+    #[test]
+    fn gv_clamps_crlf_and_preserves_valid_endpoints() {
+        // After deleting characters on a CRLF line, `gv` must not leave head on `\n`.
+        assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v D").0, "c\r\ndef");
+        assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v x").0, "c\r\ndef");
+        // Preserves valid non-grapheme char boundaries (e.g. `^` before combining mark).
+        assert_eq!(edit(" \u{0301}abc", "^ v esc gv d").0, " abc");
+
+        // Fresh visual deletion and `gv` from line.end (e.g. after mouse click
+        // past line end) must preserve the line.end endpoint and only delete `\n`.
+        for keys in [["v", "d"].as_slice(), &["v", "esc", "gv", "d"]] {
+            let mut b = Buffer::new("abc\ndef".into());
+            b.goto(3, false);
+            let mut state = State::default();
+            let mut reg = Register::default();
+            for key in keys {
+                if *key == "esc" {
+                    state.escape(&mut b);
+                } else {
+                    state.run(&mut b, key, 4, &mut reg);
+                }
+            }
+            assert_eq!(b.text, "abcdef", "{keys:?}");
+        }
     }
 }

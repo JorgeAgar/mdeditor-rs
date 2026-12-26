@@ -62,8 +62,10 @@ fn lex(s: &str) -> Vec<T> {
                         name.push(n);
                         it.next();
                     }
-                    // `\operatorname*`
-                    if it.peek() == Some(&'*') {
+                    // Starred command forms accepted by the parser.
+                    if matches!(name.as_str(), "operatorname" | "tag" | "hspace" | "vspace")
+                        && it.peek() == Some(&'*')
+                    {
                         it.next();
                     }
                     out.push(T::Cmd(name));

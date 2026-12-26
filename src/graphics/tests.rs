@@ -1726,12 +1726,12 @@ fn cache_tracks_pending_entries_by_kind() {
 
 #[test]
 fn mermaid_fonts_are_shared_while_cached_and_releasable() {
-    let _ = take_mermaid_fonts();
-    let first = mermaid_fonts("Sans");
-    let second = mermaid_fonts("Sans");
+    let slot = Mutex::new(None);
+    let first = mermaid_fonts_in(&slot, "Sans");
+    let second = mermaid_fonts_in(&slot, "Sans");
     assert!(Arc::ptr_eq(&first, &second));
-    assert!(take_mermaid_fonts().is_some());
-    assert!(take_mermaid_fonts().is_none());
+    assert!(take_mermaid_fonts_in(&slot).is_some());
+    assert!(take_mermaid_fonts_in(&slot).is_none());
 }
 
 #[test]

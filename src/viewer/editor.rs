@@ -673,7 +673,9 @@ impl Viewer {
         let cell_range = ed
             .live
             .as_ref()
-            .filter(|l| l.cell.is_some())
+            .filter(|l| {
+                l.cell.is_some() && range.start >= l.range.start && range.end <= l.range.end
+            })
             .map(|l| l.range.clone());
         let inserted = if let Some(cell_range) = cell_range {
             let (encoded, pad_pipe) = table::cell_input(b, cell_range.start, &range, text);
@@ -691,16 +693,16 @@ impl Viewer {
             start..start + encoded.len()
         } else if direct && ed.vim.replacing() {
             b.edit(vim::overwrite(b, text, true), text);
-            start..b.head
+            b.head - text.len()..b.head
         } else if direct
             && b.virtual_line.is_none()
             && !ed.live.as_ref().is_some_and(|l| l.code.is_some())
         {
             b.type_text(text);
-            start..b.head
+            b.head - text.len()..b.head
         } else {
             b.edit(range, text);
-            start..b.head
+            b.head - text.len()..b.head
         };
         self.reveal_caret();
         cx.notify();

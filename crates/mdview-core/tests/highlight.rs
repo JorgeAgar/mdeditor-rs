@@ -424,7 +424,9 @@ fn nested_block_comments() {
             t("main", Tok::Function),
         ]
     );
-    let nesting = ["rust", "swift", "kotlin", "scala", "dart", "haskell"];
+    let nesting = [
+        "rust", "swift", "kotlin", "scala", "dart", "haskell", "psql",
+    ];
     let mut checked = BTreeSet::new();
     for group in LANG_GROUPS {
         let lang = group[0];
@@ -472,6 +474,7 @@ fn nested_block_comments() {
             "lua",
             "nix",
             "php",
+            "psql",
             "rust",
             "scala",
             "sql",

@@ -258,12 +258,18 @@ pub struct EditSpan {
 /// document model so loading a file doesn't allocate editor metadata.
 pub fn edit_spans(src: &str) -> Vec<EditSpan> {
     let mut spans = Vec::new();
+    let mut open_links: Vec<Option<(usize, usize)>> = Vec::new();
     for (event, outer) in Parser::new_ext(
         src,
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
     )
     .into_offset_iter()
     {
+        if let Some(Some((_, max_end))) = open_links.last_mut()
+            && !matches!(event, Event::End(TagEnd::Link))
+        {
+            *max_end = (*max_end).max(outer.end);
+        }
         let raw = &src[outer.clone()];
         let (style, left, right) = match event {
             Event::Start(Tag::Strong) => (BOLD, 2, 2),
@@ -276,9 +282,31 @@ pub fn edit_spans(src: &str) -> Vec<EditSpan> {
                 let width = raw.bytes().take_while(|&c| c == b'`').count();
                 (CODE, width, width)
             }
-            Event::Start(Tag::Link { .. }) if raw.starts_with('[') => {
-                let Some(end) = raw.rfind("](") else { continue };
-                (LINK, 1, raw.len() - end)
+            Event::Start(Tag::Link { link_type, .. }) => {
+                if link_type == LinkType::Inline && raw.starts_with('[') {
+                    let idx = spans.len();
+                    spans.push(EditSpan {
+                        outer: outer.clone(),
+                        inner: outer.start + 1..outer.start + 1,
+                        style: LINK,
+                    });
+                    open_links.push(Some((idx, outer.start + 1)));
+                } else {
+                    open_links.push(None);
+                }
+                continue;
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some(Some((idx, label_end))) = open_links.pop() {
+                    let span = &mut spans[idx];
+                    let from = label_end.min(span.outer.end);
+                    if let Some(rel) = src[from..span.outer.end].find("](") {
+                        span.inner = span.outer.start + 1..from + rel;
+                    } else {
+                        spans.remove(idx);
+                    }
+                }
+                continue;
             }
             _ => continue,
         };
@@ -311,6 +339,26 @@ fn edit_ranges_preserve_nested_and_multibyte_text() {
             ("a`b", CODE),
             ("gone", STRIKE)
         ]
+    );
+
+    // URLs or titles containing `](` must not shift the link label end.
+    for (src, want) in [
+        ("[label](https://example.com \"a](b\")", "label"),
+        ("[label](<https://example.com/?x=](y>)", "label"),
+        ("[`a](b`](https://example.com \"c](d\")", "`a](b`"),
+        ("[](https://example.com \"a](b\")", ""),
+    ] {
+        let link = edit_spans(src)
+            .into_iter()
+            .find(|s| s.style == LINK)
+            .unwrap_or_else(|| panic!("no LINK span for {src:?}"));
+        assert_eq!(&src[link.inner], want, "{src:?}");
+    }
+    // Reference links whose label contains `](` are not inline links.
+    let ref_link = "[a `](`][r]\n\n[r]: https://example.com";
+    assert!(
+        edit_spans(ref_link).iter().all(|s| s.style != LINK),
+        "reference link misclassified as inline LINK"
     );
 }
 

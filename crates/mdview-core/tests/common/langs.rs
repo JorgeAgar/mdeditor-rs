@@ -24,7 +24,6 @@ pub const LANG_GROUPS: &[&[&str]] = &[
     &[
         "yaml",
         "yml",
-        "toml",
         "ini",
         "cfg",
         "conf",
@@ -33,6 +32,7 @@ pub const LANG_GROUPS: &[&[&str]] = &[
         "gitconfig",
         "desktop",
     ],
+    &["toml"],
     // The generic lexer, one `Lang` each.
     &["rust", "rs"],
     &["c", "h"],
@@ -64,7 +64,8 @@ pub const LANG_GROUPS: &[&[&str]] = &[
     &["ruby", "rb"],
     &["php"],
     &["lua"],
-    &["sql", "psql", "mysql", "sqlite", "postgresql", "plsql"],
+    &["sql", "mysql", "sqlite", "plsql"],
+    &["psql", "postgresql"],
     &["css", "scss", "sass", "less"],
     &["json", "jsonc", "json5", "geojson"],
     &["haskell", "hs"],

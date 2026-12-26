@@ -18,3 +18,6 @@ input_file: crates/mdview-core/tests/code/toml.txt
 |⟦prop|path⟧ = ⟦str|"src/main.rs"⟧ ⟦com|# comment⟧
 |⟦prop|date⟧ = ⟦num|2026-11-04T12:00:00Z⟧
 |
+|⟦ty|[pkg."a]b"]⟧
+|⟦prop|enabled⟧ = ⟦const|true⟧
+|

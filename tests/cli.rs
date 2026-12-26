@@ -701,8 +701,17 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> Output {
         }
         thread::sleep(Duration::from_millis(5));
     };
-    let (stdout, stderr) = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
-    let _ = readers.join();
+    let (stdout, stderr) = match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(out) => {
+            readers.join().expect("cli output reader thread panicked");
+            out
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            readers.join().expect("cli output reader thread panicked");
+            unreachable!("cli output reader thread exited without sending")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Default::default(),
+    };
     Output {
         status,
         stdout,

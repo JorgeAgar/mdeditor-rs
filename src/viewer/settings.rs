@@ -330,6 +330,7 @@ impl Preferences {
         p.vim = data["vim"].as_bool().unwrap_or(false);
         if let Some(keys) = data["keybinds"].as_object().filter(|k| !k.is_empty()) {
             let mut seen = std::collections::HashSet::new();
+            let mut conflict = false;
             for (label, b) in bindings() {
                 if label.is_empty() {
                     continue;
@@ -352,10 +353,19 @@ impl Preferences {
                 }
                 if !seen.insert(key.to_owned()) {
                     p.keys.clear();
+                    conflict = true;
                     break;
                 }
                 if key != id {
                     p.keys.insert(id.clone(), key.to_owned());
+                }
+            }
+            if conflict {
+                seen.clear();
+                for (label, b) in bindings() {
+                    if !label.is_empty() {
+                        seen.insert(b.keystrokes()[0].unparse());
+                    }
                 }
             }
             // Vim aliases are local to the modal handler, never global GPUI actions.
@@ -1225,4 +1235,27 @@ fn font_search_edits_only_the_filter_and_save_reloads_changed_families() {
             assert_eq!(v.fonts.ui, crate::pick_fonts(cx).ui);
         }
     });
+}
+
+#[test]
+fn global_keybind_conflict_resets_seen_before_vim_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    // Aborted global remap to ctrl-j must not disable Vim's default ctrl-j.
+    std::fs::write(
+        &path,
+        r#"{"keybinds": {"ctrl-e": "ctrl-j", "ctrl-s": "ctrl-j"}}"#,
+    )
+    .unwrap();
+    let prefs = Preferences::read(Some(path.clone()));
+    assert_eq!(prefs.stroke("ctrl-j"), "ctrl-j");
+
+    // Aborted global remap must still check VIM_PAGES against later global defaults (ctrl-q).
+    std::fs::write(
+        &path,
+        r#"{"keybinds": {"ctrl-e": "ctrl-n", "ctrl-j": "ctrl-q"}}"#,
+    )
+    .unwrap();
+    let prefs = Preferences::read(Some(path));
+    assert_eq!(prefs.stroke("ctrl-j"), "");
 }
