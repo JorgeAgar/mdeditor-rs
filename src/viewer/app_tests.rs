@@ -20,7 +20,7 @@ fn fonts() -> Fonts {
     }
 }
 
-fn parsed(src: &str) -> Result<(Document, Option<SystemTime>), String> {
+fn parsed(src: &str) -> FileResult {
     Ok((markdown::parse(src), None))
 }
 
@@ -211,6 +211,39 @@ fn set_mtime(path: &Path, secs: u64) {
 }
 
 #[test]
+fn missing_file_warning_survives_other_notices() {
+    let dir = TempDir::new("missing-notice");
+    let path = dir.join("test.md");
+    std::fs::write(&path, "hello").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    std::fs::remove_file(path).unwrap();
+    v.update(cx, |v, cx| {
+        v.tabs.active_mut().unwrap().warning = Some("Existing".into());
+        v.poll_changes(cx);
+        let tab = v.tabs.active_mut().unwrap();
+        assert_eq!(tab.warning.take().unwrap().as_str(), "Existing");
+        v.poll_changes(cx);
+        assert!(v.tabs.active().unwrap().missing_notice);
+    });
+}
+
+#[test]
+fn unchanged_read_error_keeps_the_same_document() {
+    let dir = TempDir::new("poll-error");
+    let path = dir.join("directory.md");
+    std::fs::create_dir(&path).unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    let id = with_tab(&v, cx, |t| t.doc_id);
+    v.update(cx, |v, cx| v.poll_changes(cx));
+    assert_eq!(with_tab(&v, cx, |t| t.doc_id), id);
+    std::fs::remove_dir(&path).unwrap();
+    v.update(cx, |v, cx| v.poll_changes(cx));
+    std::fs::write(&path, "# New").unwrap();
+    v.update(cx, |v, cx| v.poll_changes(cx));
+    assert_ne!(with_tab(&v, cx, |t| t.doc_id), id);
+}
+
+#[test]
 fn live_reload_polls_modification_times() {
     let dir = TempDir::new("live");
     let a = normalize(&dir.join("a.md"));
@@ -249,11 +282,14 @@ fn live_reload_polls_modification_times() {
     cx.executor().advance_clock(Duration::from_millis(800));
     cx.run_until_parked();
     assert!(doc_of(&v, cx, 1).contains("B1"));
-    // Back again: reloaded.
+    assert!(cx.update(|_, cx| v.read(cx).tabs.iter().nth(1).unwrap().missing_notice));
+    // Back again: reloaded even if the timestamp is unchanged.
     std::fs::write(&b, "# B2\n").unwrap();
+    set_mtime(&b, 1_000);
     cx.executor().advance_clock(Duration::from_millis(800));
     cx.run_until_parked();
     assert!(doc_of(&v, cx, 1).contains("B2"));
+    assert!(cx.update(|_, cx| !v.read(cx).tabs.iter().nth(1).unwrap().missing_notice));
 }
 
 fn long_doc() -> String {
@@ -5876,6 +5912,12 @@ fn preview_click_and_escape_does_not_jump_source_back_to_stale_scroll() {
 
 #[test]
 fn scrollbar_track_click_above_thumb_pages_up_with_warning_banner() {
+    for open_error in [false, true] {
+        check_scrollbar_banner(open_error);
+    }
+}
+
+fn check_scrollbar_banner(open_error: bool) {
     let dir = TempDir::new("scrollbar-notice");
     let path = dir.join("long.md");
     let body = (0..120)
@@ -5888,7 +5930,10 @@ fn scrollbar_track_click_above_thumb_pages_up_with_warning_banner() {
     // Scroll partway down and display a warning banner above the document viewport.
     v.update(cx, |v, cx| {
         let tab = v.tabs.active_mut().unwrap();
-        tab.warning = Some("Save failed: File changed on disk".into());
+        v.open_error = open_error;
+        if !open_error {
+            tab.warning = Some("Save failed: File changed on disk".into());
+        }
         tab.list.scroll_to(gpui::ListOffset {
             item_ix: 50,
             offset_in_item: px(0.),
@@ -5896,9 +5941,11 @@ fn scrollbar_track_click_above_thumb_pages_up_with_warning_banner() {
         cx.notify();
     });
     cx.run_until_parked();
-    // Second frame lays out the scrollbar using the updated viewport bounds.
-    v.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
+    // Also exercise the first frame of a global dialog error.
+    if !open_error {
+        v.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
 
     let click = with_tab(&v, cx, |t| {
         let viewport = t.list.viewport_bounds();

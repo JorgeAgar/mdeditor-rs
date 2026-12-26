@@ -145,6 +145,7 @@ impl Viewer {
             Err(e) => tab.warning = Some(format!("Save failed: {e}").into()),
             Ok(()) => {
                 tab.warning = None;
+                tab.missing_notice = false;
                 tab.mtime = modified(path);
                 if let Some(path) = new {
                     tab.path = normalize(&path);
@@ -315,7 +316,11 @@ impl Viewer {
         } else {
             self.tabs
                 .active()
-                .and_then(|tab| tab.warning.clone())
+                .and_then(|tab| {
+                    tab.warning
+                        .clone()
+                        .or_else(|| tab.missing_notice.then(|| MISSING_FILE.into()))
+                })
                 .unwrap_or_default()
         };
         div()
@@ -337,8 +342,10 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.open_error {
                             this.open_error = false;
-                        } else if let Some(t) = this.tabs.active_mut() {
-                            t.warning = None;
+                        } else if let Some(t) = this.tabs.active_mut()
+                            && t.warning.take().is_none()
+                        {
+                            t.missing_notice = false;
                         }
                         cx.notify();
                     })),
