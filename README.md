@@ -198,6 +198,9 @@ Choose **Save** to keep changes
 across launches. **Cancel** restores the previous theme. Click a keybind and
 press a new shortcut to reassign it. Esc cancels recording and **Reset all**
 restores the default keybinds. Editing and selection shortcuts stay fixed.
+Switching Vim mode cancels shortcut recording. With Vim off, a global
+shortcut can take over a hidden Vim page binding. Font search ignores
+shortcuts with Ctrl, Alt or Cmd.
 
 Hold **Ctrl** and scroll to zoom the text in Preview and Source across all
 tabs. Settings shows the percentage (50%–200% in 10% steps). Use **Reset**

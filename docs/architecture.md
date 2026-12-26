@@ -396,7 +396,10 @@ The optional Vim handler runs before editor keys. In Normal and Visual modes,
 the configurable page shortcuts (Ctrl+J and Ctrl+K by default) map to
 Ctrl+F and Ctrl+B. Settings stores them in the same keybind map but
 keeps them out of the global GPUI bindings. Insert
-keeps Ctrl+K for links. Each lazy Editor owns its
+keeps Ctrl+K for links. Toggling Vim cancels key recording. Assigning a
+global shortcut while Vim is off clears any matching hidden page binding
+in the draft, matching the preference loader. The font picker ignores
+Ctrl, Alt and platform shortcuts when filtering. Each lazy Editor owns its
 mode, pending keys, repeat command and visual endpoints. The Viewer shares a
 yank register across tabs. Insert accepts normal text input and Replace
 overwrites graphemes up to the line boundary. On Escape, the buffer combines
