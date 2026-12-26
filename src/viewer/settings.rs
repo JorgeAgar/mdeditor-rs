@@ -49,7 +49,7 @@ fn bindings() -> Vec<(&'static str, KeyBinding)> {
             KeyBinding::new("ctrl-r", Reload, Some("!Settings")),
         ),
         ("Reload", KeyBinding::new("f5", Reload, Some("!Settings"))),
-        ("Quit", KeyBinding::new("ctrl-q", Quit, Some("!Settings"))),
+        ("Quit", KeyBinding::new("ctrl-q", Quit, Some("!Recording"))),
         ("", KeyBinding::new("up", ScrollUp, Some("Viewer"))),
         ("", KeyBinding::new("down", ScrollDown, Some("Viewer"))),
         ("", KeyBinding::new("pageup", PageUp, Some("Viewer"))),
@@ -92,7 +92,7 @@ fn bindings() -> Vec<(&'static str, KeyBinding)> {
             KeyBinding::new("cmd-r", Reload, Some("!Settings")),
         ),
         #[cfg(target_os = "macos")]
-        ("Quit", KeyBinding::new("cmd-q", Quit, Some("!Settings"))),
+        ("Quit", KeyBinding::new("cmd-q", Quit, Some("!Recording"))),
         #[cfg(target_os = "macos")]
         (
             "Next tab",
@@ -575,7 +575,7 @@ pub(super) struct Panel {
     picker: Option<FontPicker>,
     draft: Preferences,
     commands: Vec<(&'static str, String)>,
-    recording: Option<String>,
+    pub(super) recording: Option<String>,
     pub(super) error: Option<String>,
 }
 

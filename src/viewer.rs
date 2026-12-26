@@ -831,6 +831,7 @@ impl Viewer {
     /// what `load` returns. Startup and `open_paths` both go through here, so
     /// the last path of a batch ends up active either way.
     fn show_path(&mut self, path: PathBuf, load: impl FnOnce(PathBuf) -> Loaded) {
+        self.menu = None;
         self.record_dir(&path);
         if !self.tabs.activate_first(|t| t.path == path) {
             let (path, res) = load(path);
@@ -951,6 +952,7 @@ impl Viewer {
     }
 
     fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.menu = None;
         if self.tabs.iter().nth(ix).is_some_and(Tab::dirty) {
             self.tabs.activate(ix);
             self.tabs.active_mut().unwrap().confirm_close = Some(CloseRequest::Tab);
@@ -1913,10 +1915,13 @@ impl Render for Viewer {
             .tabs
             .active()
             .is_some_and(|t| t.confirm_close.is_some());
+        let recording = self.panel.as_ref().is_some_and(|p| p.recording.is_some());
         div()
             .id("viewer")
             .on_action(cx.listener(|this, _: &Settings, _, cx| this.open_settings(cx)))
-            .key_context(if self.panel.is_some() || confirm {
+            .key_context(if recording || confirm {
+                "Settings Recording"
+            } else if self.panel.is_some() {
                 "Settings"
             } else if editing || live {
                 "Editor"
@@ -1956,22 +1961,28 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|this, action: &SelectTab, _, cx| {
+                this.menu = None;
                 this.tabs.activate(action.0);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
+                this.menu = None;
                 if !this.tabs.is_empty() {
                     this.tabs.next();
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
+                this.menu = None;
                 if !this.tabs.is_empty() {
                     this.tabs.prev();
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Reload, window, cx| {
+                if this.menu.take().is_some() {
+                    cx.notify();
+                }
                 if let Some(tab) = this.tabs.active_mut() {
                     if tab.path.as_os_str().is_empty() {
                         return;

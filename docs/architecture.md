@@ -700,6 +700,8 @@ Each dirty tab records whether the prompt came from closing a tab, closing
 the window or quitting. Discard and successful saves resume that request,
 checking for another dirty tab before closing the window or quitting.
 Cancel clears the request. A failed save leaves the prompt open.
+Close requests dismiss Settings and the document context menu before
+showing a prompt. Tab changes and explicit reloads also clear the menu.
 
 
 ### Keeping the passage visible

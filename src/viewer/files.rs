@@ -189,6 +189,8 @@ impl Viewer {
 
     pub(super) fn may_close(&mut self, request: CloseRequest, cx: &mut Context<Self>) -> bool {
         if let Some(ix) = self.tabs.position(Tab::dirty) {
+            self.panel = None;
+            self.menu = None;
             self.tabs.activate(ix);
             self.tabs.active_mut().unwrap().confirm_close = Some(request);
             cx.notify();
