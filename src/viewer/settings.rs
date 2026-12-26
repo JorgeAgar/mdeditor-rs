@@ -396,7 +396,7 @@ impl Preferences {
                 let key = keys
                     .get(id)
                     .and_then(|k| k.as_str())
-                    .filter(|k| allowed_for(id, k))
+                    .filter(|k| k.is_empty() || allowed_for(id, k))
                     .unwrap_or(id);
                 if seen.insert(key.to_owned()) {
                     if key != id {
@@ -650,6 +650,10 @@ impl Viewer {
                 self.panel = None
             }
         } else if let Some(font) = &mut p.picker {
+            if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+                cx.stop_propagation();
+                return;
+            }
             match k.key.as_str() {
                 "backspace" => {
                     font.query.pop();
@@ -666,13 +670,21 @@ impl Viewer {
                     Some("Use a modifier or function key. Editing shortcuts are reserved.".into());
             } else if p.draft.vim && key == "ctrl-r" {
                 p.error = Some("Ctrl+R is reserved for Vim redo while Vim mode is enabled.".into());
-            } else if let Some((label, _)) = p
-                .commands
-                .iter()
-                .find(|(_, other)| other != id && p.draft.stroke(other) == key)
-            {
+            } else if let Some((label, _)) = p.commands.iter().find(|(_, other)| {
+                other != id
+                    && p.draft.stroke(other) == key
+                    && (p.draft.vim || !VIM_PAGES.iter().any(|&(_, alias)| alias == other))
+            }) {
                 p.error = Some(format!("{} is assigned to {label}.", display_key(&key)));
             } else {
+                // Match Preferences::read even if Vim is enabled again before Save.
+                if !p.draft.vim {
+                    for (_, alias) in VIM_PAGES {
+                        if p.draft.stroke(alias) == key {
+                            p.draft.keys.insert(alias.into(), String::new());
+                        }
+                    }
+                }
                 if key == *id {
                     p.draft.keys.remove(id);
                 } else {
@@ -1079,6 +1091,8 @@ impl Viewer {
                     button("vim", if vim { "On" } else { "Off" }, vim).on_click(cx.listener(
                         |this, _, _, cx| {
                             let p = this.panel.as_mut().unwrap();
+                            p.recording = None;
+                            p.error = None;
                             p.draft.vim = !p.draft.vim;
                             cx.notify();
                         },
@@ -1450,6 +1464,10 @@ fn font_search_edits_only_the_filter_and_save_reloads_changed_families() {
         v.prefs = Preferences::read(Some(dir.path().join("prefs.json")));
         v.open_settings(cx);
         v.panel.as_mut().unwrap().picker = Some(FontPicker::new(false, vec!["Noto Sans".into()]));
+    });
+    cx.simulate_keystrokes("ctrl-a ctrl-space alt-f cmd-v");
+    v.update(cx, |v, _| {
+        assert_eq!(v.panel.as_ref().unwrap().picker.as_ref().unwrap().query, "");
     });
     for mono in [false, true] {
         v.update(cx, |v, cx| {
