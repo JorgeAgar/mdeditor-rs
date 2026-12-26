@@ -76,7 +76,9 @@ actions!(
 #[action(namespace = mdeditor, no_json)]
 struct SelectTab(usize);
 
-pub type Loaded = (PathBuf, Result<(Document, Option<SystemTime>), String>);
+// Preserve the pre-read stamp on both paths without a second stat.
+pub type FileResult = Result<(Document, Option<SystemTime>), (String, Option<SystemTime>)>;
+pub type Loaded = (PathBuf, FileResult);
 
 /// Read + parse a file. Safe to call from any thread.
 pub fn load(path: PathBuf) -> Loaded {
@@ -88,10 +90,7 @@ pub fn load(path: PathBuf) -> Loaded {
     (path, parse_file(bytes, mtime))
 }
 
-fn parse_file(
-    bytes: std::io::Result<Vec<u8>>,
-    mtime: Option<SystemTime>,
-) -> Result<(Document, Option<SystemTime>), String> {
+fn parse_file(bytes: std::io::Result<Vec<u8>>, mtime: Option<SystemTime>) -> FileResult {
     bytes
         .map(|bytes| {
             (
@@ -99,7 +98,7 @@ fn parse_file(
                 mtime,
             )
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| (e.to_string(), mtime))
 }
 
 /// The file's modification time, if it can be read.
@@ -228,14 +227,16 @@ struct Tab {
     hits: Hits,
 }
 
+const MISSING_FILE: &str = "File unavailable on disk. Showing the last loaded copy.";
+
 impl Tab {
-    fn new(path: PathBuf, res: Result<(Document, Option<SystemTime>), String>) -> Self {
+    fn new(path: PathBuf, res: FileResult) -> Self {
         let title = tab_title(&path).into();
         let base_dir: Arc<Path> = path
             .parent()
             .map(Arc::from)
             .unwrap_or_else(|| Arc::from(Path::new("/")));
-        let (doc, mtime) = res.unwrap_or_else(|e| (error_doc(&path, &e), None));
+        let (doc, mtime) = res.unwrap_or_else(|(e, stamp)| (error_doc(&path, &e), stamp));
         let rows = Arc::new(Rows::from_document(&doc));
         let list = ListState::new(rows.len(), ListAlignment::Top, px(LIST_OVERDRAW));
         let image_stamps = snapshot_image_stamps(&doc, &base_dir);
@@ -465,11 +466,8 @@ impl Tab {
 
     /// Swaps in a newly loaded document, keeping the scroll position on the
     /// same block. Returns the previous document and its local image stamps.
-    fn replace(
-        &mut self,
-        res: Result<(Document, Option<SystemTime>), String>,
-    ) -> (Arc<Document>, HashMap<PathBuf, ImageStamp>) {
-        let (doc, mtime) = res.unwrap_or_else(|e| (error_doc(&self.path, &e), None));
+    fn replace(&mut self, res: FileResult) -> (Arc<Document>, HashMap<PathBuf, ImageStamp>) {
+        let (doc, mtime) = res.unwrap_or_else(|(e, stamp)| (error_doc(&self.path, &e), stamp));
         let rows = Arc::new(Rows::from_document(&doc));
         let top = self.list.logical_scroll_top();
         let mapped = rows.remap_row(&doc.blocks, &self.rows, &self.doc.blocks, top.item_ix);
@@ -491,6 +489,13 @@ impl Tab {
         self.doc_id = next_id();
         self.rows = rows;
         self.mtime = mtime;
+        if self
+            .warning
+            .as_ref()
+            .is_some_and(|w| w.as_str() == MISSING_FILE)
+        {
+            self.warning = None;
+        }
         let next_stamps = snapshot_image_stamps(&doc, &self.base_dir);
         let prev_stamps = std::mem::replace(&mut self.image_stamps, next_stamps);
         let old_doc = std::mem::replace(&mut self.doc, Arc::new(doc));
@@ -922,10 +927,15 @@ impl Viewer {
             if tab.path.as_os_str().is_empty() || tab.dirty() {
                 continue;
             }
-            if needs_reload(tab.mtime, modified(&tab.path)) {
-                if tab.editing() || tab.live().is_some() {
-                    continue;
-                }
+            if tab.editing() || tab.live().is_some() {
+                continue;
+            }
+            let now = modified(&tab.path);
+            if now.is_none() && tab.mtime.take().is_some() {
+                tab.warning.get_or_insert_with(|| MISSING_FILE.into());
+                changed = true;
+            }
+            if needs_reload(tab.mtime, now) {
                 tab.editor = None;
                 let (_, res) = load(tab.path.clone());
                 let (old, prev_stamps) = tab.replace(res);
@@ -1197,7 +1207,7 @@ impl Viewer {
             }
         };
         let dragging = drag.is_some();
-        let origin = if tab.warning.is_some() && !tab.editing() {
+        let origin = if (self.open_error || tab.warning.is_some()) && !tab.editing() {
             f32::from(tab.list.viewport_bounds().top()).max(TAB_BAR_HEIGHT)
         } else {
             TAB_BAR_HEIGHT
@@ -2170,7 +2180,8 @@ mod tests {
         let dir = TempDir::new("missing");
         let (p, res) = load(dir.join("nope.md"));
         assert_eq!(p, dir.join("nope.md"));
-        let err = res.err().unwrap();
+        let (err, stamp) = res.err().unwrap();
+        assert_eq!(stamp, None);
         #[cfg(unix)]
         assert!(err.contains("No such file"), "{err}");
         #[cfg(windows)]
@@ -2180,7 +2191,8 @@ mod tests {
     #[test]
     fn load_directory() {
         let dir = TempDir::new("dir");
-        let err = load(dir.to_path_buf()).1.err().unwrap();
+        let (err, stamp) = load(dir.to_path_buf()).1.err().unwrap();
+        assert_eq!(stamp, modified(&dir));
         #[cfg(unix)]
         assert!(err.contains("directory"), "{err}");
         #[cfg(windows)]
@@ -2287,7 +2299,7 @@ mod tests {
 
     #[test]
     fn tab_from_error_shows_the_error_document() {
-        let tab = Tab::new(PathBuf::from("/x/gone.md"), Err("boom".into()));
+        let tab = Tab::new(PathBuf::from("/x/gone.md"), Err(("boom".into(), None)));
         assert_eq!(tab.title.as_ref(), "gone.md");
         assert_eq!(tab.mtime, None);
         assert_eq!(heading(&tab.doc, 0), "Could not open file");
@@ -2364,7 +2376,7 @@ mod tests {
     fn replace_with_an_error() {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(5);
         let mut tab = Tab::new(PathBuf::from("/x/a.md"), Ok((doc_with(2), Some(t0))));
-        tab.replace(Err("gone".into()));
+        tab.replace(Err(("gone".into(), None)));
         assert_eq!(tab.mtime, None);
         assert_eq!(heading(&tab.doc, 0), "Could not open file");
         assert!(all_text(&tab.doc).contains("gone"));

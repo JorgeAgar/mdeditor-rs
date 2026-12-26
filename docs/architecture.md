@@ -441,7 +441,11 @@ flowchart LR
   result in a GPUI `Global` cache from the main thread, then notifies the
   `Viewer`. See [rendering.md](rendering.md#images-rendered-in-the-background).
 - Live reload is an async task on the main thread: a 750 ms timer, then
-  `stat()` on each open file. It doesn't use a file-watcher thread.
+  `stat()` on each clean, inactive Preview file. `FileResult` carries the
+  pre-read timestamp even on failure, so a stable error document keeps its
+  scroll position. A missing path clears the stamp and raises a warning
+  while retaining the last document. Reappearance reloads even at the same
+  timestamp. Both tab and dialog notices shift the scrollbar origin.
 
 ## Single-instance protocol
 
