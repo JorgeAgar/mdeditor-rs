@@ -7,6 +7,12 @@ pub mod ipc;
 #[path = "windows.rs"]
 pub mod ipc;
 
+#[cfg(windows)]
+pub use ipc::windows_path;
+
+#[cfg(all(not(windows), test))]
+pub mod windows_path;
+
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub mod mac;
 

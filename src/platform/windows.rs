@@ -1,4 +1,7 @@
 //! Per-user named pipe IPC. No GPU, font or window initialization on handoff.
+#[path = "windows_path.rs"]
+pub(crate) mod windows_path;
+
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions},
@@ -260,7 +263,7 @@ fn shell_path(path: &std::path::Path) -> Option<HSTRING> {
     if raw.contains(&0) {
         return None;
     }
-    let mut units = crate::viewer::simplify_windows_verbatim(&raw).unwrap_or(raw);
+    let mut units = windows_path::simplify_windows_verbatim(&raw).unwrap_or(raw);
     if !units.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]) {
         for u in &mut units {
             if *u == b'/' as u16 {

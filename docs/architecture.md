@@ -6,7 +6,7 @@
 .
 ├── src/
 │   ├── main.rs        Entry point: IPC/events, preference loading, font choice, window creation
-│   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
+│   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, windows_path.rs simplifies verbatim paths, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
 │   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), completion.rs (image paths), files.rs (tab actions and toolbar), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
