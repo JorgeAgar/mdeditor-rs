@@ -5689,6 +5689,50 @@ fn code_block_copy_button_copies_full_code_and_resets_feedback_after_one_second(
 }
 
 #[test]
+fn settings_cannot_hide_close_requests() {
+    for request in [CloseRequest::Window, CloseRequest::Quit] {
+        let (v, cx, _dir) = image_source_doc("draft");
+        cx.simulate_input("!");
+        let text = buffer_text(&v, cx);
+        settings_click(cx, "settings-button");
+        assert!(!v.update(cx, |v, cx| v.may_close(request, cx)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("confirm-close-dialog").is_some());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(buffer_text(&v, cx), text);
+        assert!(with_tab(&v, cx, |t| t.dirty() && t.confirm_close.is_none()));
+    }
+}
+
+#[test]
+fn tab_actions_dismiss_context_menu() {
+    let dir = TempDir::new("menu-actions");
+    let a = dir.join("a.md");
+    let b = dir.join("b.md");
+    std::fs::write(&a, "hello").unwrap();
+    std::fs::write(&b, "world").unwrap();
+    let (v, cx) = open(vec![load(a), load(b)]);
+    v.update(cx, |v, cx| v.prefs.clone().install(cx));
+    for key in [
+        "ctrl-tab",
+        "ctrl-shift-tab",
+        "ctrl-1",
+        "f5",
+        "ctrl-w",
+        "ctrl-w",
+    ] {
+        cx.simulate_mouse_down(
+            point(px(200.), px(100.)),
+            MouseButton::Right,
+            Default::default(),
+        );
+        assert!(cx.update(|_, cx| v.read(cx).menu.is_some()));
+        cx.simulate_keystrokes(key);
+        assert!(cx.update(|_, cx| v.read(cx).menu.is_none()), "{key}");
+    }
+}
+
+#[test]
 fn confirm_close_shows_centered_floating_dialog_for_unsaved_changes() {
     let dir = TempDir::new("confirm-close-dialog");
     let a = dir.join("a.md");

@@ -115,6 +115,9 @@ changed elsewhere, use Save As to keep both copies. Close and quit pause
 on a dirty tab so you can save, discard or cancel. When closing the window
 or quitting, Save and Discard continue through the remaining unsaved tabs.
 Cancel stops the close.
+A window close or quit request dismisses Settings without applying its draft
+so the unsaved document prompt is immediately visible. Switching, reloading
+or closing a tab dismisses its context menu.
 There is no autosave. **F5** refreshes local images even with unsaved
 edits. Reloading unchanged Markdown keeps the current view and undo history.
 
