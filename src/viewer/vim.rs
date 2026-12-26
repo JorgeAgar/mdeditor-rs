@@ -543,6 +543,7 @@ impl Viewer {
                 self.editor_key(arrow, Default::default(), window, cx);
                 if matches!(key.as_str(), "j" | "k")
                     && let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut())
+                    && ed.buffer.virtual_line.is_none()
                     && ed.live.as_ref().is_none_or(|l| l.cell.is_none())
                 {
                     let b = &mut ed.buffer;
@@ -552,6 +553,9 @@ impl Viewer {
             }
             if live.code.is_none() && matches!(key.as_str(), "w" | "W" | "b" | "B" | "e" | "E") {
                 let b = &mut ed.buffer;
+                if b.virtual_line.is_some() && !matches!(key.as_str(), "b" | "B") {
+                    return true;
+                }
                 let range = live.range.clone();
                 let display = live.word_display(b);
                 let from = display.display(b.head - range.start);

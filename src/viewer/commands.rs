@@ -259,7 +259,8 @@ impl Buffer {
         } else {
             let insert = format!("{open}{}{close}", &self.text[sel.clone()]);
             self.edit(sel, &insert);
-            self.goto(start + open.len(), false);
+            // The first edit below a block also inserts the line ending.
+            self.goto(self.head - close.len() - len, false);
         }
         self.goto(self.head + len, true);
     }
