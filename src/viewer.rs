@@ -1915,10 +1915,13 @@ impl Render for Viewer {
             .tabs
             .active()
             .is_some_and(|t| t.confirm_close.is_some());
+        let recording = self.panel.as_ref().is_some_and(|p| p.recording.is_some());
         div()
             .id("viewer")
             .on_action(cx.listener(|this, _: &Settings, _, cx| this.open_settings(cx)))
-            .key_context(if self.panel.is_some() || confirm {
+            .key_context(if recording || confirm {
+                "Settings Recording"
+            } else if self.panel.is_some() {
                 "Settings"
             } else if editing || live {
                 "Editor"

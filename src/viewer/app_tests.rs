@@ -5705,6 +5705,22 @@ fn settings_cannot_hide_close_requests() {
 }
 
 #[test]
+fn settings_quit_shortcut_shows_confirmation_unless_recording() {
+    let (v, cx, _dir) = image_source_doc("draft");
+    v.update(cx, |v, cx| v.prefs.clone().install(cx));
+    cx.simulate_input("!");
+    settings_click(cx, "settings-button");
+    settings_click(cx, "bind-ctrl-e");
+    cx.simulate_keystrokes("ctrl-q");
+    assert!(cx.debug_bounds("confirm-close-dialog").is_none());
+    cx.simulate_keystrokes("escape ctrl-q");
+    assert!(cx.debug_bounds("confirm-close-dialog").is_some());
+    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
+    cx.simulate_keystrokes("escape");
+    assert!(with_tab(&v, cx, |t| t.dirty() && t.confirm_close.is_none()));
+}
+
+#[test]
 fn tab_actions_dismiss_context_menu() {
     let dir = TempDir::new("menu-actions");
     let a = dir.join("a.md");
