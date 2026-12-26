@@ -1466,42 +1466,59 @@ fn font_search_edits_only_the_filter_and_save_reloads_changed_families() {
             assert!(panel.picker.is_none());
             assert_eq!(panel.draft.mono_font.is_some(), mono);
             assert_eq!(panel.draft.ui_font.is_some(), !mono);
-            panel.draft = v.prefs.clone();
+            panel.picker = Some(FontPicker::new(mono, vec!["Noto Sans".into()]));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let automatic = cx.debug_bounds("font-option-0").unwrap();
+        cx.simulate_click(automatic.center(), Default::default());
+        v.update(cx, |v, cx| {
+            let panel = v.panel.as_mut().unwrap();
+            assert_eq!(panel.draft, v.prefs);
             panel.picker = Some(FontPicker::new(mono, vec!["Noto Sans".into()]));
             cx.notify();
         });
     }
-    v.update(cx, |v, cx| {
+    cx.simulate_keystrokes("escape");
+    cx.simulate_resize(gpui::size(px(600.), px(400.)));
+    let trigger = cx.debug_bounds("ui-font").unwrap();
+    // At the exact midpoint, prefer opening below the button.
+    cx.simulate_click(point(trigger.center().x, px(200.)), Default::default());
+    let scroll = v.update(cx, |v, cx| {
+        let panel = v.panel.as_mut().unwrap();
+        assert!(panel.picker.is_some());
+        assert!(!panel.above);
+        assert_eq!(panel.menu_height, px(162.));
         let names = (0..100).map(|i| format!("Noto {i:02}")).collect();
         let picker = FontPicker::new(false, names);
-        picker
-            .scroll
-            .scroll_to_item_strict(50, gpui::ScrollStrategy::Top);
-        v.panel.as_mut().unwrap().picker = Some(picker);
+        let scroll = picker.scroll.clone();
+        scroll.scroll_to_item_strict(50, gpui::ScrollStrategy::Top);
+        panel.picker = Some(picker);
         cx.notify();
+        scroll
     });
     cx.run_until_parked();
-    let scroll_y = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| {
-            v.read(cx)
-                .panel
-                .as_ref()
-                .unwrap()
-                .picker
-                .as_ref()
-                .unwrap()
-                .scroll
-                .0
-                .borrow()
-                .base_handle
-                .offset()
-                .y
-        })
-    };
-    assert_eq!(scroll_y(cx), px(-1500.));
+    let menu = cx.debug_bounds("font-menu").unwrap();
+    assert_eq!(menu.top(), trigger.bottom());
+    assert!(menu.bottom() <= px(400.));
+    // The list fills the remaining space after reserving the filter and border.
+    assert_eq!(
+        scroll.0.borrow().last_item_size.unwrap().item.height,
+        px(120.)
+    );
+    cx.simulate_click(
+        point(menu.center().x, menu.top() + px(12.)),
+        Default::default(),
+    );
+    assert_eq!(
+        scroll.0.borrow().last_item_size.unwrap().contents.height,
+        px(3030.)
+    );
+    let scroll_y = || scroll.0.borrow().base_handle.offset().y;
+    assert_eq!(scroll_y(), px(-1500.));
     assert!(cx.debug_bounds("font-option-99").is_none());
     cx.simulate_keystrokes("n");
-    assert_eq!(scroll_y(cx), px(0.));
+    assert_eq!(scroll_y(), px(0.));
     cx.simulate_keystrokes("o t o space 9");
     v.update(cx, |v, _| {
         let picker = v.panel.as_ref().unwrap().picker.as_ref().unwrap();
