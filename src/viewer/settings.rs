@@ -732,8 +732,12 @@ impl Viewer {
         }
         let mut positions = div().flex().flex_wrap().gap_1();
         for (key, label, position) in CORNERS {
+            let selected = p.draft.toast_position == position;
             positions = positions.child(
-                button(key, label, p.draft.toast_position == position)
+                button(key, label, selected)
+                    .when(selected, |b| {
+                        b.debug_selector(|| "selected-toast-position".into())
+                    })
                     .px_2()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.panel.as_mut().unwrap().draft.toast_position = position;

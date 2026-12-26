@@ -7402,7 +7402,9 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
         ("bottom-right", false, false),
     ] {
         cx.dispatch_action(Settings);
+        let choice = cx.debug_bounds(key).unwrap();
         settings_click(cx, key);
+        assert_eq!(cx.debug_bounds("selected-toast-position"), Some(choice));
         settings_click(cx, "save-settings");
         v.update(cx, |v, cx| {
             v.prefs = Preferences::read(Some(path.clone()));
