@@ -958,6 +958,13 @@ impl Viewer {
     }
 
     pub(super) fn live_click(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.place_live_caret(e, cx);
+        if let Some(ed) = self.editor() {
+            ed.vim.reset_insert(&ed.buffer);
+        }
+    }
+
+    fn place_live_caret(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.active() else {
             return;
         };

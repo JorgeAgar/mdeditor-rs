@@ -113,7 +113,7 @@ impl State {
 
     pub(super) fn reset_insert(&mut self, b: &Buffer) {
         if self.insert.is_some() {
-            self.insert = Some(Insertion::new(b, b.head));
+            self.insert = Some(Insertion::new(b, b.selection().start));
         }
     }
 
@@ -131,7 +131,11 @@ impl State {
         if let Some(Insertion { start, mark }) = self.insert.take() {
             // Pair insertion can leave newly inserted text after the caret.
             let end = b.insertion_end(mark, start);
-            self.typed = b.text.get(start..end).unwrap_or_default().to_owned();
+            self.typed = if b.history_mark() == mark {
+                String::new()
+            } else {
+                b.text.get(start..end).unwrap_or_default().to_owned()
+            };
             self.after_caret = (end - b.head).min(self.typed.len());
             if self.block_rows > 0 {
                 self.finish_block(b, start);
@@ -295,9 +299,7 @@ impl State {
                 b.goto(at, false);
             }
             _ => {
-                if !self.visual()
-                    && let Some(delta) = motion::vertical_delta(key, page)
-                {
+                if let Some(delta) = motion::vertical_delta(key, page) {
                     let at = b.vertical(delta);
                     b.goto_vertical(at.min(last(b, b.row(at))), false);
                     return;
@@ -426,6 +428,22 @@ impl Viewer {
         if !self.vim_enabled() {
             return false;
         }
+        if self.vim_normal() && !k.modifiers.alt && (k.modifiers.control || k.modifiers.platform) {
+            let command = self.vim_state().is_some_and(|v| v.command.is_some());
+            if matches!(
+                k.key.as_str(),
+                "i" | "x" | "z" | "y" | "backspace" | "delete"
+            ) || (k.key == "k" && k.unparse() != self.prefs.stroke("ctrl-k"))
+                || (k.modifiers.platform && matches!(k.key.as_str(), "b" | "v"))
+                || command
+                    && matches!(
+                        k.key.as_str(),
+                        "a" | "b" | "v" | "k" | "left" | "right" | "home" | "end" | "r"
+                    )
+            {
+                return true;
+            }
+        }
         let pressed = k.unparse();
         let mut key = if self.vim_normal() && pressed == self.prefs.stroke("ctrl-j") {
             "ctrl-f".into()
@@ -471,6 +489,10 @@ impl Viewer {
             match key.as_str() {
                 "enter" => {
                     let cmd = ed.vim.command.take().unwrap();
+                    if matches!(cmd.as_str(), "w" | "q") {
+                        ed.vim.leave_visual(&ed.buffer);
+                    }
+                    let yank = cmd == "y" && ed.vim.visual();
                     match cmd.as_str() {
                         "w" => self.save(false, window, cx),
                         "q" => self.close_tab(self.tabs.active_index(), cx),
@@ -485,6 +507,11 @@ impl Viewer {
                                     Some(format!("Unknown Vim command: {cmd}").into());
                             }
                         }
+                    }
+                    if yank {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            self.vim_register.text.clone(),
+                        ));
                     }
                     self.reveal_caret();
                 }
@@ -523,7 +550,7 @@ impl Viewer {
                 _ => first(b, (count - 1).min(b.lines.len() - 1)),
             };
             let at = at.min(last(b, b.row(at)));
-            if !ed.vim.visual() && matches!(key.as_str(), "j" | "k") {
+            if matches!(key.as_str(), "j" | "k") {
                 b.goto_vertical(at, false);
             } else {
                 b.goto(at, false);
@@ -896,8 +923,13 @@ mod tests {
 
         // #24: Visual Block `c` across a shorter intermediate line keeps start column.
         assert_eq!(
-            edit("foo bar\n\nbaz qux", "w ctrl-v j j w c X esc").0,
+            edit("foo bar\n\nbaz qux", "w ctrl-v j j c X esc").0,
             "foo Xar\n    X\nbaz Xux"
+        );
+        // With the column retained, another w extends through the last word.
+        assert_eq!(
+            edit("foo bar\n\nbaz qux", "w ctrl-v j j w c X esc").0,
+            "foo X\n    X\nbaz X"
         );
 
         // #25: Single-step `u` after `O`, Visual Block `c`, Backspace, and auto-pairing.

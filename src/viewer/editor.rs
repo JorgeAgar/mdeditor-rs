@@ -504,6 +504,12 @@ impl Viewer {
                 .unwrap()
                 .key(b, l.range.clone(), key, m.shift, m.control || m.platform)
         {
+            if matches!(
+                key,
+                "left" | "right" | "up" | "down" | "home" | "end" | "tab" | "enter"
+            ) {
+                ed.vim.reset_insert(b);
+            }
             self.reveal_caret();
             cx.stop_propagation();
             cx.notify();
