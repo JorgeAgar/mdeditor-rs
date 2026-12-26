@@ -7412,6 +7412,10 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
         });
         cx.run_until_parked();
         let toast = cx.debug_bounds("pdf-toast").unwrap();
+        assert!(
+            toast.top() > cx.debug_bounds("tab-strip").unwrap().bottom(),
+            "{key}"
+        );
         assert_eq!(toast.origin.x < default.origin.x, left);
         assert_eq!(toast.origin.y < default.origin.y, top);
         settings_click(cx, "pdf-toast");

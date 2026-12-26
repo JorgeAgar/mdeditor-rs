@@ -2066,6 +2066,9 @@ impl Render for Viewer {
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::grid_release))
                     .child(content)
                     .children(scrollbar)
+                    .when(self.pdf_toast.is_some(), |d| {
+                        d.child(self.render_pdf_toast(theme, cx))
+                    })
                     .when(self.thumb_drag.is_some(), |d| {
                         d.child(self.track_thumb_drag(cx))
                     })
@@ -2081,9 +2084,6 @@ impl Render for Viewer {
                 |d, tab| d.child(self.confirm_close_dialog(tab, theme, cx)),
             )
             .children(image_menu)
-            .when(self.pdf_toast.is_some(), |d| {
-                d.child(self.render_pdf_toast(theme, cx))
-            })
             .when_some(self.panel.as_ref(), |d, p| {
                 d.child(self.settings_panel(p, theme, cx))
             })

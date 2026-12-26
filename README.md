@@ -116,8 +116,8 @@ edits. Reloading unchanged Markdown keeps the current view and undo history.
   restores the environment overrides and platform defaults.
 - Click the **Export to PDF** icon (document with a down arrow) and choose a destination ending in `.pdf`. Widen the
   window to at least 460 px to see the PDF button. A successful export shows
-  a notification in the bottom-right corner for three seconds. Click it to
-  dismiss it early. Choose any corner in **Settings → PDF notification**.
+  a notification in the bottom-right corner of the document for three seconds. Click it to
+  dismiss it early. Both top positions stay below the toolbar. Choose any corner in **Settings → PDF notification**.
 
 #### Optional PDF exporter
 

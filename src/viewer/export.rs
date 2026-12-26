@@ -54,6 +54,7 @@ impl Viewer {
             .child(div().text_color(theme.tip).child("✓"))
             .child("PDF exported")
             .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.pdf_toast = None;
                 cx.notify();
