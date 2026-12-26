@@ -240,6 +240,33 @@ diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/eleme
          window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
              if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
                  accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
+diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/elements/text.rs gpui-0.2.2-mdview/src/elements/text.rs
+--- gpui-0.2.2/src/elements/text.rs
++++ gpui-0.2.2-mdview/src/elements/text.rs
+@@ -790,9 +790,10 @@
+                         let clickable_ranges = mem::take(&mut self.clickable_ranges);
+                         window.on_mouse_event(
+                             move |event: &MouseUpEvent, phase, window: &mut Window, cx| {
+-                                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+-                                    if let Ok(mouse_up_index) =
+-                                        text_layout.index_for_position(event.position)
++                                if phase == DispatchPhase::Bubble {
++                                    if hitbox.is_hovered(window)
++                                        && let Ok(mouse_up_index) =
++                                            text_layout.index_for_position(event.position)
+                                     {
+                                         click_listener(
+                                             &clickable_ranges,
+@@ -805,6 +806,9 @@
+                                         )
+                                     }
+ 
++                                    // mdview: always clear mouse_down on mouse-up even if the
++                                    // pointer left the hitbox during a drag, so the next link
++                                    // click in this paragraph still registers a fresh mouse-down.
+                                     mouse_down.take();
+                                     window.refresh();
+                                 }
 diff -ru -x Cargo.lock -x .cargo_vcs_info.json -x MDVIEW.md gpui-0.2.2/src/platform/blade/blade_renderer.rs gpui-0.2.2-mdview/src/platform/blade/blade_renderer.rs
 --- gpui-0.2.2/src/platform/blade/blade_renderer.rs
 +++ gpui-0.2.2-mdview/src/platform/blade/blade_renderer.rs

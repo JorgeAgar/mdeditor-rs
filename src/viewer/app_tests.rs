@@ -8007,3 +8007,109 @@ fn virtual_eof_formatting() {
         }
     }
 }
+
+#[test]
+fn preview_drag_out_of_link_paragraph_keeps_next_link_clickable() {
+    // #102: Dragging out of a paragraph with links and releasing in another paragraph
+    // must not leave InteractiveText's mouse_down stuck for the next link click.
+    let pad = (0..40).map(|i| format!("filler {i}\n")).collect::<String>();
+    let src =
+        format!("See [Link A](#sec) and [Link B](#sec).\n\nSecond paragraph.\n\n{pad}\n# Sec\n");
+    let dir = TempDir::new("link-drag-out");
+    let path = dir.join("links.md");
+    std::fs::write(&path, &src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let start = text_point(&v, cx, &[0], 1);
+    let end = text_point(&v, cx, &[1], 6);
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    assert!(selected(&v, cx).is_some());
+
+    // Clear selection, then click Link A: must jump to #sec instead of entering live edit.
+    cx.dispatch_action(Cancel);
+    assert_eq!(selected(&v, cx), None);
+    let link_a = text_point(&v, cx, &[0], 6);
+    cx.simulate_click(link_a, Default::default());
+    assert!(
+        with_tab(&v, cx, |t| t.live().is_none()
+            && t.list.logical_scroll_top().item_ix > 0),
+        "Link A must scroll to #sec after a prior cross-paragraph drag"
+    );
+}
+
+#[test]
+fn preview_double_and_triple_click_support_context_menu_copy_and_primary() {
+    // #103: Click 1 enters live edit on a real file; click 2/3 still allow right-click
+    // Copy and populate Linux primary selection.
+    let dir = TempDir::new("preview-dbl-copy");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "Hello world here\n\nSecond paragraph").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let word = text_point(&v, cx, &[0], 7);
+    cx.simulate_click(word, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("world")
+    );
+    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
+    let copy = cx
+        .debug_bounds("menu-copy")
+        .expect("right-click on live Preview selection must open Copy menu");
+    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
+    assert_eq!(clipboard(cx).as_deref(), Some("world"));
+}
+
+#[test]
+fn preview_live_drag_from_link_in_other_paragraph_selects_only_target_paragraph() {
+    // #104: While live-editing Paragraph 1, dragging from a link in Paragraph 2
+    // must select only the dragged text in Paragraph 2, not from Paragraph 1's caret.
+    let dir = TempDir::new("live-link-drag");
+    let path = dir.join("drag.md");
+    std::fs::write(
+        &path,
+        "First paragraph here.\n\nSee [Example](https://example.com) for more details.",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // Enter live edit in Paragraph 1.
+    let p1 = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p1, Default::default());
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+
+    // Drag from `Example` in Paragraph 2 across `for more`.
+    let link_start = text_point(&v, cx, &[1], 4);
+    let drag_end = text_point(&v, cx, &[1], 20);
+    cx.simulate_mouse_down(link_start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(drag_end, MouseButton::Left, Default::default());
+
+    let sel = selected(&v, cx).expect("dragging from link must select text");
+    assert!(
+        !sel.contains("First paragraph"),
+        "drag from Paragraph 2 link must not select from Paragraph 1: {sel:?}"
+    );
+    assert!(
+        sel.contains("Example") && sel.contains("for more"),
+        "expected dragged text from Paragraph 2, got: {sel:?}"
+    );
+}

@@ -570,6 +570,9 @@ impl Viewer {
             }
             cx.notify();
         }
+        if self.tabs.active().and_then(Tab::live).is_some() {
+            self.share_primary(cx);
+        }
     }
 }
 

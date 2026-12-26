@@ -962,6 +962,7 @@ impl Viewer {
         if let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut()) {
             ed.vim.reset_insert(&ed.buffer);
         }
+        self.share_primary(cx);
     }
 
     fn place_live_caret(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -1072,7 +1073,7 @@ impl Viewer {
     }
 
     pub(super) fn live_drag(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !e.dragging() || self.thumb_drag.is_some() {
+        if !e.dragging() || self.thumb_drag.is_some() || self.selecting.is_some() {
             return;
         }
         let vim = self.vim_enabled();

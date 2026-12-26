@@ -790,9 +790,10 @@ impl Element for InteractiveText {
                         let clickable_ranges = mem::take(&mut self.clickable_ranges);
                         window.on_mouse_event(
                             move |event: &MouseUpEvent, phase, window: &mut Window, cx| {
-                                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                                    if let Ok(mouse_up_index) =
-                                        text_layout.index_for_position(event.position)
+                                if phase == DispatchPhase::Bubble {
+                                    if hitbox.is_hovered(window)
+                                        && let Ok(mouse_up_index) =
+                                            text_layout.index_for_position(event.position)
                                     {
                                         click_listener(
                                             &clickable_ranges,
@@ -805,6 +806,9 @@ impl Element for InteractiveText {
                                         )
                                     }
 
+                                    // mdview: always clear mouse_down on mouse-up even if the
+                                    // pointer left the hitbox during a drag, so the next link
+                                    // click in this paragraph still registers a fresh mouse-down.
                                     mouse_down.take();
                                     window.refresh();
                                 }
