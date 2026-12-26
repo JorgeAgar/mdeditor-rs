@@ -6790,6 +6790,10 @@ fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     cx.run_until_parked();
     cx.dispatch_action(Settings);
     for id in ["mono-font", "ui-font"] {
+        let font = cx.debug_bounds(id).unwrap();
+        let theme = cx.debug_bounds("theme-select").unwrap();
+        assert_eq!(font.size, theme.size);
+        assert_eq!(font.left(), theme.left());
         settings_click(cx, id);
         cx.simulate_keystrokes("a space b backspace escape");
         assert!(cx.debug_bounds("settings-panel").is_some());

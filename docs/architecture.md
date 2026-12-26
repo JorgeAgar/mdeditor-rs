@@ -371,6 +371,7 @@ shows the compile-time release version (or `preview build` for non-release
 builds, determined in `build.rs`), previews a draft palette and isolates key
 recording with a GPUI key context. Theme and PDF notification share a dropdown
 control. Only one menu opens at a time. Esc dismisses it without closing Settings.
+Both font pickers use the same trigger and retain their searchable family list.
 Save replaces the JSON file atomically before applying the draft. Keybind
 overrides map each default stroke to a replacement, so aliases remain independent.
 Ctrl+1 through Ctrl+9 and Ctrl+0 dispatch SelectTab with indices 0–9 in both

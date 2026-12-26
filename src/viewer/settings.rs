@@ -692,6 +692,30 @@ impl Viewer {
     }
 }
 
+fn select_trigger(
+    id: &'static str,
+    label: SharedString,
+    open: bool,
+    t: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .w(px(155.))
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .justify_between()
+        .items_center()
+        .px_3()
+        .h(px(30.))
+        .rounded_md()
+        .bg(t.code_bg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(t.hover))
+        .gap_2()
+        .child(div().min_w_0().truncate().child(label))
+        .child(if open { "▴" } else { "▾" })
+}
+
 impl Panel {
     fn select<T: Copy + PartialEq + 'static>(
         &self,
@@ -704,30 +728,17 @@ impl Panel {
     ) -> gpui::Div {
         let open = self.dropdown == Some(id);
         let label = options.iter().find(|entry| entry.2 == current).unwrap().1;
-        let trigger = div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .flex()
-            .justify_between()
-            .items_center()
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .bg(t.code_bg)
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.hover))
-            .child(label)
-            .child(if open { "▴" } else { "▾" })
-            .on_click(cx.listener(move |this, _, _, cx| {
+        let trigger = select_trigger(id, label.into(), open, t).on_click(cx.listener(
+            move |this, _, _, cx| {
                 cx.stop_propagation();
                 let panel = this.panel.as_mut().unwrap();
                 panel.recording = None;
                 panel.dropdown = (!open).then_some(id);
                 cx.notify();
-            }));
+            },
+        ));
         let control = div()
             .debug_selector(move || format!("{id}-{label}"))
-            .w(px(155.))
             .child(trigger);
         control.when(open, |d| {
             let mut menu = div()
@@ -857,31 +868,25 @@ impl Viewer {
             .child(limit_button("tab-reset", "Reset", TabLimit::default().0));
         let font_row = |id: &'static str, label, mono: bool, name: &Option<String>| {
             row().py_1().child(label).child(
-                div()
-                    .id(id)
-                    .debug_selector(move || id.into())
-                    .px_3()
-                    .py_1()
-                    .max_w(px(285.))
-                    .truncate()
-                    .rounded_md()
-                    .bg(t.code_bg)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.hover))
-                    .child(name.clone().unwrap_or_else(|| "Automatic".into()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut names = cx.text_system().all_font_names();
-                        names.sort_by_cached_key(|name| name.to_lowercase());
-                        names.dedup();
-                        let panel = this.panel.as_mut().unwrap();
-                        panel.recording = None;
-                        panel.picker = Some(FontPicker {
-                            mono,
-                            names,
-                            query: String::new(),
-                        });
-                        cx.notify();
-                    })),
+                select_trigger(
+                    id,
+                    name.clone().unwrap_or_else(|| "Automatic".into()).into(),
+                    false,
+                    t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut names = cx.text_system().all_font_names();
+                    names.sort_by_cached_key(|name| name.to_lowercase());
+                    names.dedup();
+                    let panel = this.panel.as_mut().unwrap();
+                    panel.recording = None;
+                    panel.picker = Some(FontPicker {
+                        mono,
+                        names,
+                        query: String::new(),
+                    });
+                    cx.notify();
+                })),
             )
         };
         let vim = p.draft.vim;
