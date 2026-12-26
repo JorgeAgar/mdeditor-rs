@@ -465,6 +465,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if m.alt {
+            return;
+        }
         if (m.control || m.platform)
             && matches!(
                 key,
@@ -506,8 +509,9 @@ impl Viewer {
         {
             if matches!(
                 key,
-                "left" | "right" | "up" | "down" | "home" | "end" | "tab" | "enter"
-            ) {
+                "left" | "right" | "up" | "down" | "home" | "end" | "tab"
+            ) || (key == "enter" && !m.shift)
+            {
                 ed.vim.reset_insert(b);
             }
             self.reveal_caret();

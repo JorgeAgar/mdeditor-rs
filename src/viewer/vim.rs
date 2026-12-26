@@ -131,10 +131,10 @@ impl State {
         if let Some(Insertion { start, mark }) = self.insert.take() {
             // Pair insertion can leave newly inserted text after the caret.
             let end = b.insertion_end(mark, start);
-            self.typed = if b.history_mark() == mark {
-                String::new()
-            } else {
+            self.typed = if b.has_edits_since(mark) {
                 b.text.get(start..end).unwrap_or_default().to_owned()
+            } else {
+                String::new()
             };
             self.after_caret = (end - b.head).min(self.typed.len());
             if self.block_rows > 0 {
@@ -428,12 +428,15 @@ impl Viewer {
         if !self.vim_enabled() {
             return false;
         }
+        let pressed = k.unparse();
         if self.vim_normal() && !k.modifiers.alt && (k.modifiers.control || k.modifiers.platform) {
             let command = self.vim_state().is_some_and(|v| v.command.is_some());
             if matches!(
                 k.key.as_str(),
                 "i" | "x" | "z" | "y" | "backspace" | "delete"
-            ) || (k.key == "k" && k.unparse() != self.prefs.stroke("ctrl-k"))
+            ) || (k.key == "k"
+                && pressed != self.prefs.stroke("ctrl-j")
+                && pressed != self.prefs.stroke("ctrl-k"))
                 || (k.modifiers.platform && matches!(k.key.as_str(), "b" | "v"))
                 || command
                     && matches!(
@@ -444,7 +447,6 @@ impl Viewer {
                 return true;
             }
         }
-        let pressed = k.unparse();
         let mut key = if self.vim_normal() && pressed == self.prefs.stroke("ctrl-j") {
             "ctrl-f".into()
         } else if self.vim_normal() && pressed == self.prefs.stroke("ctrl-k") {

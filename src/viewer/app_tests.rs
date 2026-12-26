@@ -6589,9 +6589,9 @@ fn vim_preview_doc(text: &str) -> (Entity<Viewer>, &'static mut VisualTestContex
 #[test]
 fn vim_modal_protects_document_from_editing_shortcuts() {
     for keys in [
-        "e ctrl-backspace ctrl-delete ctrl-i",
+        "e ctrl-backspace ctrl-delete ctrl-i alt-backspace ctrl-alt-i",
         "e v ctrl-i ctrl-delete",
-        "e shift-; s ctrl-home ctrl-backspace ctrl-i ctrl-x",
+        "e shift-; s ctrl-home ctrl-backspace ctrl-i ctrl-x alt-left",
     ] {
         let (v, cx, _dir) = vim_preview_doc("hello world");
         cx.simulate_keystrokes(keys);
@@ -6602,6 +6602,28 @@ fn vim_modal_protects_document_from_editing_shortcuts() {
             "{keys}"
         );
     }
+
+    // Swapping Vim page down (`ctrl-j`) onto `ctrl-k` must still page down.
+    let lines = (0..60)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (v, cx, _dir) = vim_preview_doc(&lines);
+    cx.simulate_keystrokes("ctrl-e");
+    settings_click(cx, "settings-button");
+    settings_click(cx, "bind-ctrl-k");
+    cx.simulate_keystrokes("alt-k");
+    settings_click(cx, "bind-ctrl-j");
+    cx.simulate_keystrokes("ctrl-k");
+    settings_click(cx, "save-settings");
+    cx.simulate_keystrokes("g g ctrl-k");
+    assert!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            b.row(b.head) > 0
+        }),
+        "ctrl-j remapped to ctrl-k must still page down in Vim Normal mode"
+    );
 }
 
 #[test]
@@ -6662,6 +6684,34 @@ fn vim_modal_dot_after_cell_tab() {
     assert_eq!(
         buffer_text(&v, cx),
         "| foo | X |\n| --- | --- |\n| X1 | 2 |"
+    );
+
+    // Shift+Enter inserts `<br>` inside the cell and must remain part of `.` repeat.
+    let (v, cx, _dir) = vim_preview_doc("| foo | bar |\n| --- | --- |\n| 1 | 2 |");
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("b");
+    cx.simulate_keystrokes("escape");
+    let p = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes(".");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| a<br>bfoo | bar |\n| --- | --- |\n| a<br>b1 | 2 |"
+    );
+
+    // Undoing an edit after cell Tab must not leak the restored cell text into `.`.
+    let (v, cx, _dir) = vim_preview_doc("| foo | bar |\n| --- | --- |\n| 1 | 2 |");
+    cx.simulate_keystrokes("i tab");
+    cx.simulate_input("X");
+    cx.simulate_keystrokes("ctrl-z escape");
+    let p = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes(".");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| foo | bar |\n| --- | --- |\n| 1 | 2 |"
     );
 }
 

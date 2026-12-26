@@ -236,6 +236,10 @@ impl Buffer {
         self.serial
     }
 
+    pub fn has_edits_since(&self, mark: u64) -> bool {
+        self.undo.back().is_some_and(|e| e.after > mark)
+    }
+
     // A Vim insertion arrives as separate IME commits. Join adjacent edits
     // without copying the document or crossing a save or cursor jump.
     pub fn join_typing(&mut self, mark: u64) {
