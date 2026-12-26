@@ -6802,8 +6802,14 @@ fn cancel_pdf_and_font_picker_keep_preview_lazy() {
         settings_click(cx, id);
         settings_click(cx, id);
         cx.simulate_keystrokes("a space b backspace escape");
+        assert!(cx.update(|_, cx| v.read(cx).panel.is_some()));
         assert!(cx.debug_bounds("settings-panel").is_some());
     }
+    settings_click(cx, "ui-font");
+    settings_click(cx, "settings-version");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
+    cx.dispatch_action(Settings);
     settings_click(cx, "cancel-settings");
     assert!(with_tab(&v, cx, |tab| tab.editor.is_none() && tab.warning.is_none()));
 }
