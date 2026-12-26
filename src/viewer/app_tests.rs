@@ -7522,3 +7522,47 @@ fn pdf_success_only_clears_an_export_error() {
         );
     });
 }
+
+#[test]
+fn virtual_eof_vim_navigation() {
+    for (src, keys) in [
+        ("```\ncode\n```", "j"),
+        ("| A | B |\n| - | - |\n| 1 | 2 |", "j j"),
+    ] {
+        let (v, cx, _dir) = vim_preview_doc(src);
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("w i");
+        cx.simulate_input("x");
+        assert_eq!(buffer_text(&v, cx), format!("{src}\nx"));
+    }
+}
+
+#[test]
+fn virtual_eof_up_returns_to_final_table_row() {
+    let src = "| A | B |\n| - | - |\n| 1 | 2 |";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    cx.simulate_keystrokes("i down down up");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 1);
+    assert_eq!(buffer_text(&v, cx), src);
+}
+
+#[test]
+fn virtual_eof_formatting() {
+    for nl in ["\n", "\r\n"] {
+        for (key, expected) in [("ctrl-b", "**x**"), ("ctrl-i", "*x*"), ("ctrl-k", "[x]()")] {
+            let src = format!("```{nl}code{nl}```");
+            let dir = TempDir::new("virtual-format");
+            let path = dir.join("note.md");
+            std::fs::write(&path, &src).unwrap();
+            let (v, cx) = open(vec![load(path)]);
+            let row = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap());
+            cx.simulate_click(
+                point(row.center().x, row.bottom() + px(40.)),
+                Default::default(),
+            );
+            cx.simulate_keystrokes(key);
+            cx.simulate_input("x");
+            assert_eq!(buffer_text(&v, cx), format!("{src}{nl}{expected}"));
+        }
+    }
+}

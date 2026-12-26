@@ -12,6 +12,7 @@ pub(super) struct Live {
     pub cell: Option<table::Cell>,
     pub code: Option<code::Code>,
     pub trailing: bool,
+    after_table: bool,
     rule: bool,
     // Document offsets still refer to the last parse until we leave this row.
     original_end: usize,
@@ -78,6 +79,10 @@ impl Live {
     // Use visual lines within a wrapped paragraph, then fall back to source
     // navigation when the next line belongs to another row.
     pub fn vertical(&self, b: &Buffer, direction: isize) -> Option<usize> {
+        // The virtual line shares its source offset with the last table row.
+        if self.after_table && direction < 0 {
+            return Some(b.previous());
+        }
         let caret = self.caret_bounds(b.head)?;
         let y = caret.top() + caret.size.height * (direction as f32 + 0.5);
         let bounds = self.layout.borrow().as_ref()?.bounds();
@@ -423,6 +428,7 @@ impl Tab {
             ix: low,
             grid: None,
             cell,
+            after_table: after_fence && table.is_some(),
             rule: !trailing
                 && self
                     .rows

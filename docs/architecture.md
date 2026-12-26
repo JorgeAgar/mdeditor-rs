@@ -658,8 +658,11 @@ prefix to map preview clicks and selections back to the source.
 
 For fenced code, `viewer/code.rs` maps each preview chunk to the source
 lines inside the fences. `Buffer::virtual_line` records a missing line
-between adjacent fences or after a closing fence at EOF. The first insertion
-creates the line in the same undo step. Moving the caret leaves the source
+between adjacent fences or after a closing fence or table at EOF. Vim keeps
+the virtual caret at EOF. For a table, Up targets the last physical row
+because there is no closing fence to skip. The first insertion creates the
+line in the same undo step. Wrapping uses the post-edit caret to account for
+the inserted LF or CRLF. Moving the caret leaves the source
 untouched. The last edit records whether it touched a line break so the
 viewer can rebuild chunk boundaries when needed. For inline edits the viewer
 checks the changed lines for possible closing fences. A candidate triggers

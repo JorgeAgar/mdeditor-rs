@@ -48,7 +48,9 @@ list markers as literal text.
 In Preview, click inside a fenced code block to edit it with syntax
 highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
 one, and Markdown characters stay literal. Arrow keys skip the fences.
-Press **Down** on the final line to continue writing below the block.
+Press **Down** (Vim **j**) at the end of a code block or table to continue
+writing below it. **Up** returns to the last row. Formatting shortcuts work
+on the new line before you type.
 Typing a closing fence immediately restores Markdown formatting below it.
 The closing line stays editable until you leave it. Press **Enter** there
 to start a line outside the block. Use **Source** to edit hidden fences
