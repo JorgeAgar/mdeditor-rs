@@ -334,7 +334,11 @@ Protocol 1 invokes `mdeditor-pdf --protocol 1 --base-dir DIR --font NAME
 --code-font NAME - -o -` without a shell. The editor pipes Markdown to
 stdin, directs stdout to a temporary file beside the destination and reads
 diagnostics from stderr. Only a successful exit and a PDF signature allow
-atomic replacement. Errors stay with the originating tab.
+atomic replacement. Errors stay with the originating tab. Success shows a
+window-level toast over the document without changing the viewport. A click
+dismisses it, and another success restarts its three-second timer. Settings
+stores the corner in `toast_position` (`top-left`, `top-right`, `bottom-left`
+or the default `bottom-right`).
 
 The helper calls `parse_editor_plain` to leave highlighting to Typst.
 Then layout.rs maps blocks
