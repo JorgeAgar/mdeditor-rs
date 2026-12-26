@@ -5245,12 +5245,25 @@ fn settings_record_save_reopen_and_reset() {
         v.prefs.clone().install(cx);
     });
     cx.simulate_keystrokes("ctrl-n ctrl-,");
+    assert!(cx.debug_bounds("dark").is_none());
+    assert!(cx.debug_bounds("theme-select-System").is_some());
+    settings_click(cx, "theme-select");
+    assert!(cx.debug_bounds("dark").is_some());
+    settings_click(cx, "theme-select");
+    assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
+    settings_click(cx, "theme-select");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
+    settings_click(cx, "theme-select");
     settings_click(cx, "dark");
+    assert!(cx.debug_bounds("theme-select-Dark").is_some());
+    assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
     assert!(cx.update(|_, cx| v.read(cx).current_theme(gpui::WindowAppearance::Light).dark));
     settings_click(cx, "cancel-settings");
     assert!(!cx.update(|_, cx| v.read(cx).current_theme(gpui::WindowAppearance::Light).dark));
     assert!(!path.exists());
     cx.simulate_keystrokes("ctrl-,");
+    settings_click(cx, "theme-select");
     settings_click(cx, "light");
     settings_click(cx, "vim");
     settings_click(cx, "bind-ctrl-e");
@@ -6769,6 +6782,41 @@ fn long_tab_path_wraps_inside_a_narrow_window() {
 }
 
 #[test]
+fn settings_menus_intercept_outside_clicks_and_scroll() {
+    let (v, cx) = open_docs(&["a.md"]);
+    for id in ["theme-select", "toast-select", "ui-font", "mono-font"] {
+        cx.dispatch_action(Settings);
+        settings_click(cx, id);
+        settings_click(cx, "cancel-settings");
+        assert!(cx.update(|_, cx| v.read(cx).panel.is_some()));
+        settings_click(cx, id);
+        let position = cx.debug_bounds("settings-version").unwrap().center();
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-180.))),
+            ..Default::default()
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
+    }
+}
+
+#[test]
+fn font_menu_stays_above_low_trigger_in_short_window() {
+    let (v, cx) = open_docs(&["a.md"]);
+    cx.simulate_resize(size(px(600.), px(400.)));
+    cx.dispatch_action(Settings);
+    settings_click(cx, "mono-font");
+    let trigger = cx.debug_bounds("mono-font").unwrap();
+    let menu = cx.debug_bounds("font-menu").unwrap();
+    assert_eq!(menu.bottom(), trigger.top());
+    assert!(menu.top() >= px(0.));
+    cx.simulate_resize(size(px(320.), px(240.)));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
+}
+
+#[test]
 fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     let (v, cx) = open_docs(&["a.md"]);
     cx.update(|_, cx| export::set_test_helper(cx, Some(PathBuf::from("mdeditor-pdf"))));
@@ -6777,10 +6825,26 @@ fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     cx.run_until_parked();
     cx.dispatch_action(Settings);
     for id in ["mono-font", "ui-font"] {
+        let font = cx.debug_bounds(id).unwrap();
+        let theme = cx.debug_bounds("theme-select").unwrap();
+        assert_eq!(font.size, theme.size);
+        assert_eq!(font.left(), theme.left());
+        settings_click(cx, id);
+        let menu = cx.debug_bounds("font-menu").unwrap();
+        assert_eq!(menu.top(), font.bottom());
+        assert_eq!(menu.right(), font.right());
+        assert_eq!(cx.debug_bounds("theme-select"), Some(theme));
+        settings_click(cx, id);
         settings_click(cx, id);
         cx.simulate_keystrokes("a space b backspace escape");
+        assert!(cx.update(|_, cx| v.read(cx).panel.is_some()));
         assert!(cx.debug_bounds("settings-panel").is_some());
     }
+    settings_click(cx, "ui-font");
+    settings_click(cx, "settings-version");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
+    cx.dispatch_action(Settings);
     settings_click(cx, "cancel-settings");
     assert!(with_tab(&v, cx, |tab| tab.editor.is_none() && tab.warning.is_none()));
 }
@@ -7402,9 +7466,13 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
         ("bottom-right", false, false),
     ] {
         cx.dispatch_action(Settings);
+        settings_click(cx, "toast-select");
         let choice = cx.debug_bounds(key).unwrap();
         settings_click(cx, key);
-        assert_eq!(cx.debug_bounds("selected-toast-position"), Some(choice));
+        assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
+        settings_click(cx, "toast-select");
+        assert_eq!(cx.debug_bounds("selected-toast-select"), Some(choice));
+        settings_click(cx, "toast-select");
         settings_click(cx, "save-settings");
         v.update(cx, |v, cx| {
             v.prefs = Preferences::read(Some(path.clone()));

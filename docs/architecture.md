@@ -369,7 +369,13 @@ Preferences are installed before the first frame and shared with reopened
 windows. Missing or invalid JSON falls back to defaults. The settings panel
 shows the compile-time release version (or `preview build` for non-release
 builds, determined in `build.rs`), previews a draft palette and isolates key
-recording with a GPUI key context.
+recording with a GPUI key context. Theme and PDF notification share a dropdown
+control. Only one menu opens at a time. Esc dismisses it without closing Settings.
+Both font pickers anchor a scrollable, searchable list below the same style of
+trigger. The settings body stays mounted behind a transparent layer that consumes
+outside clicks and scrolls. Resizing dismisses the open menu. Each picker owns
+its scroll position, caches lowercase names and renders only visible rows using
+GPUI’s uniform list. Editing the filter resets the list to the first result.
 Save replaces the JSON file atomically before applying the draft. Keybind
 overrides map each default stroke to a replacement, so aliases remain independent.
 Ctrl+1 through Ctrl+9 and Ctrl+0 dispatch SelectTab with indices 0–9 in both
