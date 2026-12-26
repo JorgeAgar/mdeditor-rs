@@ -521,11 +521,12 @@ impl Tab {
                     // Split off a newly completed divider without waiting
                     // for focus to move. Rejoin the text if it is undone.
                     let line = &b.text[b.line(b.row(old.start))];
+                    let rule_line = &line[commands::quote_prefix(line).len()..];
                     outside = live.trailing
                         || (lines_changed && !soft_break)
                         || raw.is_empty()
                         || live.rule
-                        || markdown::is_dash_rule(line);
+                        || markdown::is_dash_rule(rule_line);
                     if raw.contains('\n')
                         && commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
                     {
