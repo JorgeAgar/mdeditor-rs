@@ -8,7 +8,7 @@ pub mod ipc;
 pub mod ipc;
 
 #[cfg(windows)]
-pub use ipc::windows_path;
+pub(crate) use ipc::windows_path;
 
 #[cfg(all(not(windows), test))]
 pub mod windows_path;
