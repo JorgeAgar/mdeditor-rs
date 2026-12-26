@@ -322,21 +322,7 @@ fn valid(b: &Buffer, at: usize) -> usize {
 
 fn clamp_gv(b: &Buffer, at: usize) -> usize {
     let at = valid(b, at);
-    let row = b.row(at);
-    let line = b.line(row);
-    let clamped = at.min(line.end);
-    if clamped == line.end {
-        return line.end;
-    }
-    let mut g = line.start;
-    for (rel, _) in b.text[line.clone()].grapheme_indices(true) {
-        if line.start + rel <= clamped {
-            g = line.start + rel;
-        } else {
-            break;
-        }
-    }
-    g
+    at.min(b.line(b.row(at)).end)
 }
 
 pub(super) fn overwrite(b: &Buffer, text: &str, replace: bool) -> Range<usize> {
@@ -882,15 +868,12 @@ mod tests {
     }
 
     #[test]
-    fn gv_clamps_crlf_and_grapheme_offsets() {
+    fn gv_clamps_crlf_and_preserves_valid_endpoints() {
         // After deleting characters on a CRLF line, `gv` must not leave head on `\n`.
         assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v D").0, "c\r\ndef");
         assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v x").0, "c\r\ndef");
-        // Saved byte offset inside a multi-codepoint grapheme snaps to grapheme start.
-        let mut b = Buffer::new("a\u{1f469}\u{200d}\u{1f4bb}z".into());
-        assert_eq!(clamp_gv(&b, 5), 1);
-        b.goto(clamp_gv(&b, 5), false);
-        assert_eq!(b.head, 1);
+        // Preserves valid non-grapheme char boundaries (e.g. `^` before combining mark).
+        assert_eq!(edit(" \u{0301}abc", "^ v esc gv d").0, " abc");
 
         // Fresh visual deletion and `gv` from line.end (e.g. after mouse click
         // past line end) must preserve the line.end endpoint and only delete `\n`.
