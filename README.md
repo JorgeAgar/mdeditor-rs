@@ -230,6 +230,11 @@ caret line. Nested list items have their own relative numbers. Word motions
 and Visual selections stay in Preview, including inside tables. Visual
 commands operate on the Markdown source, so a selection can include hidden
 markers. Use Ctrl+E to inspect them in Source.
+Visual vertical motions retain their column across short lines in Source.
+Clicking in Preview or navigating cells during Insert starts a new repeat
+range. Normal and Visual modes block document editing shortcuts, and the
+command bar keeps them out of the document. Visual `:w` and `:q` leave the
+selection, and `:y` also copies it to the system clipboard.
 
 With Vim enabled, open **Settings → Keybinds**, click **Vim page down**
 or **Vim page up**, press a replacement shortcut and choose **Save**.

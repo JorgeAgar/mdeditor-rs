@@ -413,6 +413,11 @@ row and rendered text on screen. Table word motions cross cells without
 stopping at the pipes. Nested list items share a virtual row. Their document
 paths identify individual source lines for clicks and gutter labels, whose
 vertical positions come from the text layouts.
+Vim tracks the replacement start when Preview clicks or cell navigation
+move an insertion. Source vertical motions retain their preferred column in
+Visual mode. The Vim handler consumes editing shortcuts before editor input,
+ends Visual selections on Ex save and quit, and publishes Visual Ex yanks
+to the clipboard.
 
 ## Threads
 

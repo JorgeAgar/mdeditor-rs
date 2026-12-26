@@ -6587,6 +6587,135 @@ fn vim_preview_doc(text: &str) -> (Entity<Viewer>, &'static mut VisualTestContex
 }
 
 #[test]
+fn vim_modal_protects_document_from_editing_shortcuts() {
+    for keys in [
+        "e ctrl-backspace ctrl-delete ctrl-i alt-backspace ctrl-alt-i",
+        "e v ctrl-i ctrl-delete",
+        "e shift-; s ctrl-home ctrl-backspace ctrl-i ctrl-x alt-left",
+    ] {
+        let (v, cx, _dir) = vim_preview_doc("hello world");
+        cx.simulate_keystrokes(keys);
+        assert_eq!(buffer_text(&v, cx), "hello world", "{keys}");
+        assert_eq!(
+            with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+            4,
+            "{keys}"
+        );
+    }
+
+    // Swapping Vim page down (`ctrl-j`) onto `ctrl-k` must still page down.
+    let lines = (0..60)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (v, cx, _dir) = vim_preview_doc(&lines);
+    cx.simulate_keystrokes("ctrl-e");
+    settings_click(cx, "settings-button");
+    settings_click(cx, "bind-ctrl-k");
+    cx.simulate_keystrokes("alt-k");
+    settings_click(cx, "bind-ctrl-j");
+    cx.simulate_keystrokes("ctrl-k");
+    settings_click(cx, "save-settings");
+    cx.simulate_keystrokes("g g ctrl-k");
+    assert!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            b.row(b.head) > 0
+        }),
+        "ctrl-j remapped to ctrl-k must still page down in Vim Normal mode"
+    );
+}
+
+#[test]
+fn vim_modal_visual_ex() {
+    let (v, cx, _dir) = vim_preview_doc("hello\nworld");
+    cx.simulate_keystrokes("shift-v shift-; w enter");
+    assert!(!with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .visual()));
+    cx.simulate_keystrokes("shift-v shift-; y enter");
+    assert_eq!(clipboard(cx).as_deref(), Some("hello"));
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("escape shift-v shift-; q enter escape");
+    assert!(!with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .visual()));
+    assert!(with_tab(&v, cx, |t| t.dirty()));
+}
+
+#[test]
+fn vim_modal_visual_column() {
+    for keys in ["w ctrl-v j j d", "w ctrl-v 1 j 1 j d"] {
+        let (v, cx, _dir) = vim_preview_doc("foo bar\n\nbaz qux");
+        cx.simulate_keystrokes("ctrl-e");
+        cx.simulate_keystrokes(keys);
+        assert_eq!(buffer_text(&v, cx), "foo ar\n\nbaz ux", "{keys}");
+    }
+}
+
+#[test]
+fn vim_modal_dot_after_preview_click() {
+    let (v, cx, _dir) = vim_preview_doc("first\n\nsecond");
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("A");
+    let p = text_point(&v, cx, &[1], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_input("B");
+    cx.simulate_keystrokes("escape .");
+    assert_eq!(buffer_text(&v, cx), "Afirst\n\nBBsecond");
+}
+
+#[test]
+fn vim_modal_dot_after_cell_tab() {
+    let (v, cx, _dir) = vim_preview_doc("| foo | bar |\n| --- | --- |\n| 1 | 2 |");
+    cx.simulate_keystrokes("i tab");
+    cx.simulate_input("X");
+    cx.simulate_keystrokes("escape");
+    let p = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes(".");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| foo | X |\n| --- | --- |\n| X1 | 2 |"
+    );
+
+    // Shift+Enter inserts `<br>` inside the cell and must remain part of `.` repeat.
+    let (v, cx, _dir) = vim_preview_doc("| foo | bar |\n| --- | --- |\n| 1 | 2 |");
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("b");
+    cx.simulate_keystrokes("escape");
+    let p = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes(".");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| a<br>bfoo | bar |\n| --- | --- |\n| a<br>b1 | 2 |"
+    );
+
+    // Undoing an edit after cell Tab must not leak the restored cell text into `.`.
+    let (v, cx, _dir) = vim_preview_doc("| foo | bar |\n| --- | --- |\n| 1 | 2 |");
+    cx.simulate_keystrokes("i tab");
+    cx.simulate_input("X");
+    cx.simulate_keystrokes("ctrl-z escape");
+    let p = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes(".");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| foo | bar |\n| --- | --- |\n| 1 | 2 |"
+    );
+}
+
+#[test]
 fn vim_preview_visual_keeps_formatting_and_edits_columns() {
     let (v, cx, _dir) = vim_preview_doc("one two\nabc\nxyz\n\n# Heading");
     cx.simulate_keystrokes("ctrl-v j l");
