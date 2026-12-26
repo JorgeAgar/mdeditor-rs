@@ -1338,12 +1338,14 @@ impl Viewer {
                 key: at.pos.key.clone(),
                 offset: at.base + r.end,
             },
+            all: false,
         };
         tab.selection = Some(match e.click_count {
             0 | 1 => match tab.selection.take() {
                 Some(old) if e.modifiers.shift => Selection {
                     anchor: old.anchor,
                     head: at.pos.clone(),
+                    all: false,
                 },
                 _ => Selection::caret(at.pos.clone()),
             },
@@ -1371,6 +1373,7 @@ impl Viewer {
             && sel.head != at.pos
         {
             sel.head = at.pos;
+            sel.all = false;
             cx.notify();
         }
     }

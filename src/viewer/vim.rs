@@ -186,9 +186,9 @@ impl State {
             }
             "gv" => {
                 if let Some((mut sel, head)) = self.saved {
-                    sel.anchor = valid(b, sel.anchor);
+                    sel.anchor = clamp_gv(b, sel.anchor);
                     self.visual = Some(sel);
-                    b.goto(valid(b, head), false);
+                    b.goto(clamp_gv(b, head), false);
                 }
                 return;
             }
@@ -317,7 +317,11 @@ impl State {
 }
 
 fn valid(b: &Buffer, at: usize) -> usize {
-    let at = b.text.floor_char_boundary(at.min(b.text.len()));
+    b.text.floor_char_boundary(at.min(b.text.len()))
+}
+
+fn clamp_gv(b: &Buffer, at: usize) -> usize {
+    let at = valid(b, at);
     let row = b.row(at);
     let line = b.line(row);
     let clamped = at.min(last(b, row));
@@ -881,8 +885,18 @@ mod tests {
         assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v x").0, "\r\ndef");
         // Saved byte offset inside a multi-codepoint grapheme snaps to grapheme start.
         let mut b = Buffer::new("a\u{1f469}\u{200d}\u{1f4bb}z".into());
-        assert_eq!(valid(&b, 5), 1);
-        b.goto(valid(&b, 5), false);
+        assert_eq!(clamp_gv(&b, 5), 1);
+        b.goto(clamp_gv(&b, 5), false);
         assert_eq!(b.head, 1);
+
+        // Fresh visual deletion from line.end (e.g. after mouse click past line end)
+        // must only delete the line break, not the preceding character.
+        let mut b = Buffer::new("abc\ndef".into());
+        b.goto(3, false);
+        let mut state = State::default();
+        let mut reg = Register::default();
+        state.run(&mut b, "v", 4, &mut reg);
+        state.run(&mut b, "d", 4, &mut reg);
+        assert_eq!(b.text, "abcdef");
     }
 }

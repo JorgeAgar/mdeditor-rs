@@ -7333,7 +7333,7 @@ fn ime_after_fence_excludes_materialized_newline_from_marked_range() {
 
 #[test]
 fn select_all_replaces_entire_single_block_documents() {
-    for md in ["# Title", "*a* *b*"] {
+    for md in ["# Title", "*a* *b*", "```\nalpha\n```"] {
         let dir = TempDir::new("select-all-single");
         let path = dir.join("doc.md");
         std::fs::write(&path, md).unwrap();
@@ -7342,4 +7342,23 @@ fn select_all_replaces_entire_single_block_documents() {
         cx.simulate_input("done");
         assert_eq!(buffer_text(&v, cx), "done", "source: {md:?}");
     }
+
+    // Double-clicking a word whose endpoints match Select All must not erase
+    // unselected Markdown syntax or non-text blocks like horizontal rules.
+    let dir = TempDir::new("select-word-not-all");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "# Title\n\n---\n").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let title = text_point(&v, cx, &[0], 2);
+    cx.simulate_event(MouseDownEvent {
+        position: title,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.run_until_parked();
+    assert_eq!(selected(&v, cx).as_deref(), Some("Title"));
+    cx.simulate_input("done");
+    assert_eq!(buffer_text(&v, cx), "# done\n\n---\n");
 }

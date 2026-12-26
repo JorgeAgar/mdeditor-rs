@@ -223,7 +223,7 @@ impl Tab {
     // Require unambiguous endpoints before replacing a rendered selection.
     fn selected_source(&self, selection: &Selection) -> Option<Range<usize>> {
         let (start, end) = selection.ordered();
-        if selection::select_all(&self.doc).as_ref() == Some(selection) {
+        if selection.all {
             return Some(0..self.editor.as_ref()?.buffer.text.len());
         }
         if start.key != end.key {
@@ -604,6 +604,7 @@ impl Tab {
         Some(Selection {
             anchor: position(b.anchor),
             head: position(b.head),
+            all: false,
         })
     }
 
@@ -919,7 +920,9 @@ impl Viewer {
         };
         tab.activate(range.start, true);
         if !range.is_empty() {
-            tab.editor.as_mut().unwrap().buffer.goto(range.end, true);
+            let b = &mut tab.editor.as_mut().unwrap().buffer;
+            b.goto(range.start, false);
+            b.goto(range.end, true);
         }
         tab.selection = None;
         tab.motion.stop();

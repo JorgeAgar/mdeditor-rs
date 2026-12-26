@@ -42,6 +42,7 @@ pub struct Pos {
 pub struct Selection {
     pub anchor: Pos,
     pub head: Pos,
+    pub all: bool,
 }
 
 impl Selection {
@@ -50,6 +51,7 @@ impl Selection {
         Self {
             anchor: pos.clone(),
             head: pos,
+            all: false,
         }
     }
 
@@ -190,6 +192,7 @@ pub fn select_all(doc: &Document) -> Option<Selection> {
             key: last.key.clone(),
             offset: last.text.len(),
         },
+        all: true,
     })
 }
 
@@ -352,7 +355,11 @@ mod tests {
     }
 
     fn sel(a: Pos, b: Pos) -> Selection {
-        Selection { anchor: a, head: b }
+        Selection {
+            anchor: a,
+            head: b,
+            all: false,
+        }
     }
 
     fn keys_and_texts(src: &str) -> Vec<(Vec<u32>, String, &'static str)> {

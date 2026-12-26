@@ -673,7 +673,9 @@ impl Viewer {
         let cell_range = ed
             .live
             .as_ref()
-            .filter(|l| l.cell.is_some())
+            .filter(|l| {
+                l.cell.is_some() && range.start >= l.range.start && range.end <= l.range.end
+            })
             .map(|l| l.range.clone());
         let inserted = if let Some(cell_range) = cell_range {
             let (encoded, pad_pipe) = table::cell_input(b, cell_range.start, &range, text);

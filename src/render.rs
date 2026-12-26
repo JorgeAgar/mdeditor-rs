@@ -1732,6 +1732,7 @@ mod selection_tests {
         let sel = Selection {
             anchor: at(12),
             head: at(15),
+            all: false,
         };
         let text = "abcdefgh";
         let got = selected_runs(runs(&[8]), text, &key, 10, Some(&sel), bg);
@@ -1743,6 +1744,7 @@ mod selection_tests {
         let sel = Selection {
             anchor: at(4),
             head: at(30),
+            all: false,
         };
         let got = selected_runs(runs(&[8]), text, &key, 10, Some(&sel), bg);
         assert_eq!(shape(&got, bg), [(8, 0, true)]);
@@ -1759,6 +1761,7 @@ mod selection_tests {
         let sel = Selection {
             anchor: at(2),
             head: at(3),
+            all: false,
         };
         let got = selected_runs(runs(&[4]), "aéb", &key, 0, Some(&sel), bg);
         assert_eq!(
