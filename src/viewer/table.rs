@@ -208,7 +208,9 @@ impl Cell {
                 let suffix = if last { " |" } else { "" };
                 let row = format!("{left}{prefix}{suffix}{right}");
                 b.edit(line, &row);
-                b.goto(cell.start + prefix.len(), false);
+                if let Some(empty) = self.ranges(b).get(self.col) {
+                    b.goto(empty.start, false);
+                }
                 return;
             }
         }

@@ -5979,10 +5979,20 @@ fn short_gfm_table_row_supports_clicking_and_tabbing_into_missing_cells() {
 }
 
 #[test]
+fn compact_table_refill_without_padding() {
+    let src = "A|B\n---|---\nfoo|bar";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    cx.simulate_keystrokes("i tab backspace");
+    cx.simulate_input("C");
+    assert_eq!(buffer_text(&v, cx), "A| C|\n---|---\nfoo|bar");
+}
+
+#[test]
 fn compact_table_clearing_keeps_columns() {
     for (at, key, row, expected) in [
         ("A", "delete", 0, ["", "B"]),
         ("B", "end backspace", 0, ["A", ""]),
+        ("foo", "delete", 2, ["oo", "bar"]),
         ("foo", "ctrl-delete", 2, ["", "bar"]),
         ("bar", "ctrl-a backspace", 2, ["foo", ""]),
         ("foo", "ctrl-a ctrl-x", 2, ["", "bar"]),
@@ -6013,6 +6023,12 @@ fn compact_table_clearing_keeps_columns() {
             markdown::parse_editor(&text).blocks.as_slice(),
             [Block::Table { .. }]
         ));
+        let col = usize::from(matches!(at, "B" | "bar"));
+        with_tab(&v, cx, |t| {
+            let live = t.live().unwrap();
+            assert_eq!(live.cell.unwrap().col, col);
+            assert_eq!(t.editor.as_ref().unwrap().buffer.head, live.range.start);
+        });
         cx.simulate_keystrokes("ctrl-z");
         assert_eq!(buffer_text(&v, cx), src);
     }
