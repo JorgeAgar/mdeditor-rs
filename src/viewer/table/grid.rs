@@ -556,6 +556,7 @@ impl Viewer {
     ) {
         let vim = self.vim_enabled();
         let zoom = self.zoom_factor();
+        let mut ended = false;
         if let Some(tab) = self.tabs.active_mut()
             && tab
                 .live()
@@ -568,9 +569,14 @@ impl Viewer {
             } else {
                 tab.cancel_grid_drag();
             }
+            ended = true;
             cx.notify();
         }
-        if self.tabs.active().and_then(Tab::live).is_some() {
+        if ended
+            || self.tabs.active().is_some_and(|tab| {
+                tab.live().is_some() && tab.list.viewport_bounds().contains(&e.position)
+            })
+        {
             self.share_primary(cx);
         }
     }

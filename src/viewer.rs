@@ -2078,6 +2078,9 @@ impl Render for Viewer {
                                     if let Some(tab) = this.tabs.active_mut() {
                                         tab.selection = None;
                                         if let Some(ed) = tab.editor.as_mut() {
+                                            if let Some(live) = ed.live.as_mut() {
+                                                live.grid = None;
+                                            }
                                             let head = ed.buffer.head;
                                             ed.buffer.goto(head, false);
                                         }

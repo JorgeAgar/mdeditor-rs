@@ -8076,12 +8076,39 @@ fn preview_double_and_triple_click_support_context_menu_copy_and_primary() {
         .expect("right-click on live Preview selection must open Copy menu");
     cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
     assert_eq!(clipboard(cx).as_deref(), Some("world"));
+
+    // Triple-click selects the entire line and updates Copy + primary selection.
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 3,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 3,
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("Hello world here")
+    );
+    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
+    let copy = cx
+        .debug_bounds("menu-copy")
+        .expect("right-click on triple-click selection must open Copy menu");
+    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
+    assert_eq!(clipboard(cx).as_deref(), Some("Hello world here"));
 }
 
 #[test]
 fn preview_live_drag_from_link_in_other_paragraph_selects_only_target_paragraph() {
-    // #104: While live-editing Paragraph 1, dragging from a link in Paragraph 2
-    // must select only the dragged text in Paragraph 2, not from Paragraph 1's caret.
+    // #104: While live-editing Paragraph 1 (even with unsaved edits), dragging from a
+    // link in Paragraph 2 must select only the dragged text in Paragraph 2 and copy it.
     let dir = TempDir::new("live-link-drag");
     let path = dir.join("drag.md");
     std::fs::write(
@@ -8091,10 +8118,11 @@ fn preview_live_drag_from_link_in_other_paragraph_selects_only_target_paragraph(
     .unwrap();
     let (v, cx) = open(vec![load(path)]);
 
-    // Enter live edit in Paragraph 1.
+    // Enter live edit in Paragraph 1 and make an unsaved edit.
     let p1 = text_point(&v, cx, &[0], 2);
     cx.simulate_click(p1, Default::default());
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+    cx.simulate_input("X");
 
     // Drag from `Example` in Paragraph 2 across `for more`.
     let link_start = text_point(&v, cx, &[1], 4);
@@ -8105,11 +8133,32 @@ fn preview_live_drag_from_link_in_other_paragraph_selects_only_target_paragraph(
 
     let sel = selected(&v, cx).expect("dragging from link must select text");
     assert!(
-        !sel.contains("First paragraph"),
+        !sel.contains("First") && !sel.contains("FXirst"),
         "drag from Paragraph 2 link must not select from Paragraph 1: {sel:?}"
     );
     assert!(
         sel.contains("Example") && sel.contains("for more"),
         "expected dragged text from Paragraph 2, got: {sel:?}"
+    );
+    cx.dispatch_action(CopySelection);
+    assert_eq!(clipboard(cx).as_deref(), Some(sel.as_str()));
+
+    // Plain-clicking a link while a table grid selection is active must still follow it.
+    let pad = (0..40).map(|i| format!("filler {i}\n")).collect::<String>();
+    let src =
+        format!("| A | B |\n| --- | --- |\n| 1 | 2 |\n\nJump to [Sec](#sec).\n\n{pad}\n# Sec\n");
+    let dir = TempDir::new("grid-then-link");
+    let path = dir.join("grid_link.md");
+    std::fs::write(&path, &src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(cell, Default::default());
+    cx.simulate_keystrokes("end shift-right");
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_some()));
+    let link = text_point(&v, cx, &[1], 9);
+    cx.simulate_click(link, Default::default());
+    assert!(
+        with_tab(&v, cx, |t| t.list.logical_scroll_top().item_ix > 0),
+        "plain-clicking a link while a table grid is selected must still follow the link"
     );
 }
