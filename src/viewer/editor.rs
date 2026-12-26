@@ -192,9 +192,11 @@ impl Editor {
                         super::inline::DisplayText::cell(raw, &markdown::edit_spans(raw), None);
                     let disp_at = display.display(at.min(line.end) - line.start);
                     let word = selection::word_at(&display.text, disp_at);
-                    let start = line.start + display.source(word.start).min(raw.len());
-                    let end = line.start + display.source_before_marker(word.end).min(raw.len());
-                    start..end.max(start)
+                    let start = display.source(word.start).min(raw.len());
+                    let end = display.source_before_marker(word.end).min(raw.len());
+                    let balanced =
+                        super::table::Cell::balance_word_edit(raw, start..end.max(start));
+                    line.start + balanced.start..line.start + balanced.end
                 } else {
                     let word =
                         selection::word_at(&b.text[line.clone()], at.min(line.end) - line.start);

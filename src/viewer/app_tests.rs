@@ -8216,6 +8216,106 @@ fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
         cx.simulate_keystrokes("end ctrl-backspace");
         assert_eq!(buffer_text(&v, cx), expected, "{cell_src}");
     }
+
+    // Boundary Ctrl+Right/Ctrl+Left and Ctrl+Shift+Right/Left must never move backwards
+    // or select markers at formatted cell edges.
+    let dir = TempDir::new("cell-fmt-edges");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| **bold** |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("end");
+    let end_head = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
+    cx.simulate_keystrokes("ctrl-right ctrl-shift-right");
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            (b.anchor, b.head)
+        }),
+        (end_head, end_head)
+    );
+    cx.simulate_keystrokes("home");
+    let home_head = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
+    cx.simulate_keystrokes("ctrl-left ctrl-shift-left");
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            (b.anchor, b.head)
+        }),
+        (home_head, home_head)
+    );
+
+    // Extending and shrinking Ctrl+Shift+Right/Left keeps selections balanced.
+    let dir = TempDir::new("cell-fmt-extend");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| **bold** next |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("ctrl-shift-right ctrl-shift-right");
+    cx.simulate_input("replaced");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| replaced |");
+
+    // Extending into a multi-word formatted span preserves anchor and balances delimiters.
+    let dir = TempDir::new("cell-fmt-extend-multi");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| foo **bar baz** |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("home ctrl-shift-right ctrl-shift-right");
+    cx.simulate_input("done");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| done |");
+
+    // Double-clicking plain text adjacent to bold/link selects balanced Markdown.
+    for (cell_src, expected) in [
+        ("| A |\n| --- |\n| foo**bar** |", "| A |\n| --- |\n| X |"),
+        ("| A |\n| --- |\n| **foo**bar |", "| A |\n| --- |\n| X |"),
+        (
+            "| A |\n| --- |\n| foo[bar](https://example.com) |",
+            "| A |\n| --- |\n| X |",
+        ),
+    ] {
+        let dir = TempDir::new("cell-fmt-adj-dbl");
+        let path = dir.join("t.md");
+        std::fs::write(&path, cell_src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        let p = text_point(&v, cx, &[0, 1, 0], 1);
+        cx.simulate_click(p, Default::default());
+        let caret = with_tab(&v, cx, |t| {
+            t.live()
+                .unwrap()
+                .caret_bounds(t.editor.as_ref().unwrap().buffer.head)
+                .unwrap()
+                .center()
+        });
+        cx.simulate_event(MouseDownEvent {
+            position: caret,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: caret,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        cx.simulate_input("X");
+        assert_eq!(buffer_text(&v, cx), expected, "{cell_src}");
+    }
+
+    // Caret strictly inside revealed `**` marker + Ctrl+Backspace deletes cleanly.
+    let dir = TempDir::new("cell-fmt-mid-marker");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| **bold** |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("end left ctrl-backspace");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n|  |");
 }
 
 #[test]

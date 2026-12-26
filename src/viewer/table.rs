@@ -170,37 +170,60 @@ impl Cell {
             }
             at
         };
+        if target == disp {
+            return b.head;
+        }
         let local = if back {
             display.source(target)
         } else {
             display.source_before_marker(target)
         };
-        range.start + local.min(raw.len())
+        let mapped = range.start + local.min(raw.len());
+        if back {
+            mapped.min(b.head)
+        } else {
+            mapped.max(b.head)
+        }
     }
 
-    // Keep word deletions in a formatted cell from eating one side of a
-    // delimiter pair or a link URL while leaving its partner orphaned.
-    fn balance_word_edit(raw: &str, mut edit: Range<usize>) -> Range<usize> {
+    // Keep word selections and deletions in a formatted cell from eating one
+    // side of a delimiter pair or a link URL while leaving its partner orphaned.
+    pub(super) fn balance_word_edit(raw: &str, mut edit: Range<usize>) -> Range<usize> {
         let mut spans = markdown::edit_spans(raw);
         spans.sort_unstable_by_key(|s| s.outer.len());
         loop {
             let prev = edit.clone();
             for span in &spans {
-                let has_open = edit.start <= span.outer.start && edit.end > span.outer.start;
-                let has_close = edit.start < span.outer.end && edit.end >= span.outer.end;
-                if has_open && !has_close {
-                    if edit.end >= span.inner.end {
+                let touches_open = span.outer.start < span.inner.start
+                    && edit.start < span.inner.start
+                    && edit.end > span.outer.start;
+                let touches_close = span.inner.end < span.outer.end
+                    && edit.start < span.outer.end
+                    && edit.end > span.inner.end;
+                if touches_open && touches_close {
+                    edit.start = edit.start.min(span.outer.start);
+                    edit.end = edit.end.max(span.outer.end);
+                } else if touches_open {
+                    if edit.end >= span.inner.end
+                        || edit.start < span.outer.start && edit.end > span.inner.start
+                    {
+                        edit.start = edit.start.min(span.outer.start);
                         edit.end = span.outer.end;
                     } else if edit.end <= span.inner.start {
                         edit.end = span.outer.start;
+                        edit.start = edit.start.min(edit.end);
                     } else {
                         edit.start = edit.start.max(span.inner.start);
                     }
-                } else if has_close && !has_open {
-                    if edit.start <= span.inner.start {
+                } else if touches_close {
+                    if edit.start <= span.inner.start
+                        || edit.end > span.outer.end && edit.start < span.inner.end
+                    {
                         edit.start = span.outer.start;
+                        edit.end = edit.end.max(span.outer.end);
                     } else if edit.start >= span.inner.end {
                         edit.start = span.outer.end;
+                        edit.end = edit.end.max(edit.start);
                     } else {
                         edit.end = edit.end.min(span.inner.end);
                     }
@@ -272,41 +295,25 @@ impl Cell {
                 b.goto(range.start, false);
                 b.goto(range.end, true);
             }
-            (true, "left") => {
-                let mut at = Self::word_target(b, &range, true, false);
+            (true, "left" | "right") => {
+                let back = key == "left";
+                let at = Self::word_target(b, &range, back, false);
                 if shift {
                     let local_anchor = b.anchor.saturating_sub(range.start);
                     let local_target = at.saturating_sub(range.start);
-                    if local_target < local_anchor {
-                        let balanced = Self::balance_word_edit(
-                            &b.text[range.clone()],
-                            local_target..local_anchor,
-                        );
-                        if b.anchor == b.head && balanced.end < local_anchor {
-                            b.goto(range.start + balanced.end, false);
-                        }
-                        at = range.start + balanced.start;
+                    let lo = local_anchor.min(local_target);
+                    let hi = local_anchor.max(local_target);
+                    let balanced = Self::balance_word_edit(&b.text[range.clone()], lo..hi);
+                    if local_target <= local_anchor {
+                        b.goto(range.start + balanced.end, false);
+                        b.goto(range.start + balanced.start, true);
+                    } else {
+                        b.goto(range.start + balanced.start, false);
+                        b.goto(range.start + balanced.end, true);
                     }
+                } else {
+                    b.goto(at, false);
                 }
-                b.goto(at, shift);
-            }
-            (true, "right") => {
-                let mut at = Self::word_target(b, &range, false, false);
-                if shift {
-                    let local_anchor = b.anchor.saturating_sub(range.start);
-                    let local_target = at.saturating_sub(range.start);
-                    if local_anchor < local_target {
-                        let balanced = Self::balance_word_edit(
-                            &b.text[range.clone()],
-                            local_anchor..local_target,
-                        );
-                        if b.anchor == b.head && balanced.start > local_anchor {
-                            b.goto(range.start + balanced.start, false);
-                        }
-                        at = range.start + balanced.end;
-                    }
-                }
-                b.goto(at, shift);
             }
             (true, "backspace" | "delete") if selection.is_empty() => {
                 let back = key == "backspace";
