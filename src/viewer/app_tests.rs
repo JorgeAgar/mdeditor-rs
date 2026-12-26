@@ -5230,6 +5230,23 @@ fn settings_vim_toggle_cancels_recording() {
 }
 
 #[test]
+fn settings_displaced_custom_vim_shortcut_stays_unbound() {
+    let (v, cx, dir) = vim_preview_doc("hello");
+    settings_click(cx, "settings-button");
+    settings_click(cx, "bind-ctrl-j");
+    cx.simulate_keystrokes("f8");
+    settings_click(cx, "vim");
+    settings_click(cx, "bind-ctrl-e");
+    cx.simulate_keystrokes("f8");
+    settings_click(cx, "vim");
+    settings_click(cx, "save-settings");
+    let saved = Preferences::read(Some(dir.join("prefs.json")));
+    assert_eq!(saved.stroke("ctrl-e"), "f8");
+    assert_eq!(saved.stroke("ctrl-j"), "");
+    v.update(cx, |v, _| assert_eq!(v.prefs, saved));
+}
+
+#[test]
 fn settings_hidden_vim_shortcuts_yield_to_global_bindings() {
     let (v, cx, dir) = vim_preview_doc("hello");
     settings_click(cx, "settings-button");

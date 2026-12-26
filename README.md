@@ -199,7 +199,8 @@ across launches. **Cancel** restores the previous theme. Click a keybind and
 press a new shortcut to reassign it. Esc cancels recording and **Reset all**
 restores the default keybinds. Editing and selection shortcuts stay fixed.
 Switching Vim mode cancels shortcut recording. With Vim off, a global
-shortcut can take over a hidden Vim page binding. Font search ignores
+shortcut can take over a hidden Vim page binding. The displaced action stays
+unbound until reassigned or reset. Font search ignores
 shortcuts with Ctrl, Alt or Cmd.
 
 Hold **Ctrl** and scroll to zoom the text in Preview and Source across all

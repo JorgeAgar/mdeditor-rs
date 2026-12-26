@@ -398,7 +398,7 @@ Ctrl+F and Ctrl+B. Settings stores them in the same keybind map but
 keeps them out of the global GPUI bindings. Insert
 keeps Ctrl+K for links. Toggling Vim cancels key recording. Assigning a
 global shortcut while Vim is off clears any matching hidden page binding
-in the draft, matching the preference loader. The font picker ignores
+in the draft. The loader preserves the empty string as an unbound action. The font picker ignores
 Ctrl, Alt and platform shortcuts when filtering. Each lazy Editor owns its
 mode, pending keys, repeat command and visual endpoints. The Viewer shares a
 yank register across tabs. Insert accepts normal text input and Replace

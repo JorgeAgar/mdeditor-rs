@@ -396,7 +396,7 @@ impl Preferences {
                 let key = keys
                     .get(id)
                     .and_then(|k| k.as_str())
-                    .filter(|k| allowed_for(id, k))
+                    .filter(|k| k.is_empty() || allowed_for(id, k))
                     .unwrap_or(id);
                 if seen.insert(key.to_owned()) {
                     if key != id {
