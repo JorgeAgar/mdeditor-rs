@@ -193,6 +193,7 @@ enum CloseRequest {
 struct Tab {
     editor: Option<Box<Editor>>,
     warning: Option<SharedString>,
+    missing_notice: bool,
     confirm_close: Option<CloseRequest>,
     /// Unique among tabs, so a scrollbar drag knows if its tab is still active.
     id: u64,
@@ -243,6 +244,7 @@ impl Tab {
         Self {
             editor: None,
             warning: None,
+            missing_notice: false,
             confirm_close: None,
             id: next_id(),
             doc_id: next_id(),
@@ -489,13 +491,7 @@ impl Tab {
         self.doc_id = next_id();
         self.rows = rows;
         self.mtime = mtime;
-        if self
-            .warning
-            .as_ref()
-            .is_some_and(|w| w.as_str() == MISSING_FILE)
-        {
-            self.warning = None;
-        }
+        self.missing_notice = false;
         let next_stamps = snapshot_image_stamps(&doc, &self.base_dir);
         let prev_stamps = std::mem::replace(&mut self.image_stamps, next_stamps);
         let old_doc = std::mem::replace(&mut self.doc, Arc::new(doc));
@@ -932,7 +928,7 @@ impl Viewer {
             }
             let now = modified(&tab.path);
             if now.is_none() && tab.mtime.take().is_some() {
-                tab.warning.get_or_insert_with(|| MISSING_FILE.into());
+                tab.missing_notice = true;
                 changed = true;
             }
             if needs_reload(tab.mtime, now) {
@@ -1207,10 +1203,15 @@ impl Viewer {
             }
         };
         let dragging = drag.is_some();
-        let origin = if (self.open_error || tab.warning.is_some()) && !tab.editing() {
-            f32::from(tab.list.viewport_bounds().top()).max(TAB_BAR_HEIGHT)
-        } else {
-            TAB_BAR_HEIGHT
+        // The notice may move the list during this frame. Read the painted
+        // viewport at mouse-down rather than capturing the previous layout.
+        let origin = |this: &Self| {
+            this.tabs
+                .active()
+                .filter(|t| !t.editing())
+                .map_or(TAB_BAR_HEIGHT, |t| {
+                    f32::from(t.list.viewport_bounds().top()).max(TAB_BAR_HEIGHT)
+                })
         };
         let idle = theme.muted.opacity(0.45);
         let active = theme.muted.opacity(0.8);
@@ -1228,7 +1229,7 @@ impl Viewer {
                     cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                         // Not a click on the document, which would stop the glide.
                         cx.stop_propagation();
-                        let y = f32::from(e.position.y) - origin;
+                        let y = f32::from(e.position.y) - origin(this);
                         this.page_toward(y < thumb.top, window, cx);
                     }),
                 )
@@ -1249,7 +1250,7 @@ impl Viewer {
                                 cx.stop_propagation();
                                 this.start_thumb_drag(
                                     f32::from(e.position.y),
-                                    origin,
+                                    origin(this),
                                     track,
                                     thumb,
                                     cx,
@@ -1689,7 +1690,11 @@ impl Render for Viewer {
                 });
             }
         }
-        let notice = self.open_error || self.tabs.active().is_some_and(|t| t.warning.is_some());
+        let notice = self.open_error
+            || self
+                .tabs
+                .active()
+                .is_some_and(|t| t.warning.is_some() || t.missing_notice);
         let viewport = if notice {
             self.tabs
                 .active()

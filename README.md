@@ -276,7 +276,8 @@ opens it in a new tab, `#anchor` links scroll to the matching heading (repeated
 headings are `#name-1`, `#name-2`…, as on GitHub), and footnote references
 jump to their footnote. Clean tabs in Preview reload automatically when they change on
 disk unless a block is being edited.
-If a file disappears, Preview keeps the last copy and shows a warning.
+If a file disappears, Preview keeps the last copy and shows a warning
+after any earlier notice is dismissed.
 Restoring the file reloads it. For an unchanged read error, press **F5**
 to retry after fixing permissions. Scrollbar clicks account for notices.
 

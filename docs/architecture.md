@@ -266,6 +266,7 @@ classDiagram
         code_scroll: CodeScrollMap  shared horizontal scroll per split code block
         shown: ShownMap  last image of each math or diagram block
         mtime: Option~SystemTime~
+        missing_notice: bool
         list: ListState  scroll + measured heights
         scroll_rest: f32  rest of a key scroll, either way, for later frames
         motion: Motion  shared by Source and Preview
@@ -444,7 +445,8 @@ flowchart LR
   `stat()` on each clean, inactive Preview file. `FileResult` carries the
   pre-read timestamp even on failure, so a stable error document keeps its
   scroll position. A missing path clears the stamp and raises a warning
-  while retaining the last document. Reappearance reloads even at the same
+  while retaining the last document. The missing-file notice survives other
+  warnings and can be dismissed independently. Reappearance reloads even at the same
   timestamp. Both tab and dialog notices shift the scrollbar origin.
 
 ## Single-instance protocol
