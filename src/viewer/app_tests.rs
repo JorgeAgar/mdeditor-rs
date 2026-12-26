@@ -5245,12 +5245,20 @@ fn settings_record_save_reopen_and_reset() {
         v.prefs.clone().install(cx);
     });
     cx.simulate_keystrokes("ctrl-n ctrl-,");
+    assert!(cx.debug_bounds("dark").is_none());
+    settings_click(cx, "theme-select");
+    assert!(cx.debug_bounds("dark").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("dark").is_none());
+    settings_click(cx, "theme-select");
     settings_click(cx, "dark");
+    assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
     assert!(cx.update(|_, cx| v.read(cx).current_theme(gpui::WindowAppearance::Light).dark));
     settings_click(cx, "cancel-settings");
     assert!(!cx.update(|_, cx| v.read(cx).current_theme(gpui::WindowAppearance::Light).dark));
     assert!(!path.exists());
     cx.simulate_keystrokes("ctrl-,");
+    settings_click(cx, "theme-select");
     settings_click(cx, "light");
     settings_click(cx, "vim");
     settings_click(cx, "bind-ctrl-e");
@@ -7402,9 +7410,13 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
         ("bottom-right", false, false),
     ] {
         cx.dispatch_action(Settings);
+        settings_click(cx, "toast-select");
         let choice = cx.debug_bounds(key).unwrap();
         settings_click(cx, key);
-        assert_eq!(cx.debug_bounds("selected-toast-position"), Some(choice));
+        assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
+        settings_click(cx, "toast-select");
+        assert_eq!(cx.debug_bounds("selected-toast-select"), Some(choice));
+        settings_click(cx, "toast-select");
         settings_click(cx, "save-settings");
         v.update(cx, |v, cx| {
             v.prefs = Preferences::read(Some(path.clone()));

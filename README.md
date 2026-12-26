@@ -182,7 +182,9 @@ mdeditor-pdf - --base-dir examples --font "Inter" --code-font "JetBrains Mono" -
 
 Click the gear in the tab bar or press **Ctrl+,** (**Cmd+,** on macOS).
 The Settings header shows the app version on release builds and `preview build`
-otherwise. Preview System, Light or Dark, then choose **Save** to keep changes
+otherwise. Use the **Theme** and **PDF notification** dropdowns to preview a
+theme and choose a notification corner. Esc closes an open dropdown.
+Choose **Save** to keep changes
 across launches. **Cancel** restores the previous theme. Click a keybind and
 press a new shortcut to reassign it. Esc cancels recording and **Reset all**
 restores the default keybinds. Editing and selection shortcuts stay fixed.

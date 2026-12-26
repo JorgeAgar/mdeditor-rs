@@ -538,6 +538,7 @@ struct FontPicker {
 }
 
 pub(super) struct Panel {
+    pub(super) dropdown: Option<&'static str>,
     picker: Option<FontPicker>,
     draft: Preferences,
     commands: Vec<(&'static str, String)>,
@@ -582,6 +583,7 @@ impl Viewer {
             ed.vim.pending.clear();
         }
         self.panel = Some(Panel {
+            dropdown: None,
             picker: None,
             draft: self.prefs.clone(),
             commands: VIM_PAGES
@@ -603,7 +605,11 @@ impl Viewer {
     pub(super) fn settings_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
         let p = self.panel.as_mut().unwrap();
         p.error = None;
-        if let Some(font) = &mut p.picker {
+        if p.dropdown.is_some() {
+            if k.key == "escape" {
+                p.dropdown = None;
+            }
+        } else if let Some(font) = &mut p.picker {
             match k.key.as_str() {
                 "escape" => p.picker = None,
                 "backspace" => {
@@ -686,6 +692,81 @@ impl Viewer {
     }
 }
 
+impl Panel {
+    fn select<T: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        options: &[(&'static str, &'static str, T)],
+        current: T,
+        field: fn(&mut Preferences) -> &mut T,
+        t: Theme,
+        cx: &mut Context<Viewer>,
+    ) -> gpui::Div {
+        let open = self.dropdown == Some(id);
+        let label = options.iter().find(|entry| entry.2 == current).unwrap().1;
+        let trigger = div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex()
+            .justify_between()
+            .items_center()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .bg(t.code_bg)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.hover))
+            .child(label)
+            .child(if open { "▴" } else { "▾" })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let panel = this.panel.as_mut().unwrap();
+                panel.recording = None;
+                panel.dropdown = (!open).then_some(id);
+                cx.notify();
+            }));
+        div().w(px(155.)).child(trigger).when(open, |d| {
+            let mut menu = div()
+                .id("select-menu")
+                .occlude()
+                .w(px(155.))
+                .p_1()
+                .bg(t.bg)
+                .border_1()
+                .border_color(t.border)
+                .rounded_md()
+                .shadow_lg();
+            for &(key, label, value) in options {
+                let selected = current == value;
+                menu = menu.child(
+                    div()
+                        .id(key)
+                        .debug_selector(move || key.into())
+                        .when(selected, |d| {
+                            d.debug_selector(move || format!("selected-{id}"))
+                        })
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(t.selection).text_color(t.link))
+                        .hover(move |s| s.bg(t.hover))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let panel = this.panel.as_mut().unwrap();
+                            *field(&mut panel.draft) = value;
+                            panel.dropdown = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            d.child(deferred(
+                anchored().snap_to_window_with_margin(px(8.)).child(menu),
+            ))
+        })
+    }
+}
+
 impl Viewer {
     pub(super) fn settings_panel(
         &self,
@@ -715,36 +796,26 @@ impl Viewer {
                 .hover(move |s| s.bg(t.hover))
                 .child(label)
         };
-        let mut themes = div().flex().gap_1();
-        for (id, label, value) in [
-            ("system", "System", None),
-            ("light", "Light", Some(false)),
-            ("dark", "Dark", Some(true)),
-        ] {
-            themes = themes.child(
-                button(id, label, p.draft.theme == value).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.panel.as_mut().unwrap().draft.theme = value;
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        let mut positions = div().flex().flex_wrap().gap_1();
-        for (key, label, position) in CORNERS {
-            let selected = p.draft.toast_position == position;
-            positions = positions.child(
-                button(key, label, selected)
-                    .when(selected, |b| {
-                        b.debug_selector(|| "selected-toast-position".into())
-                    })
-                    .px_2()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.panel.as_mut().unwrap().draft.toast_position = position;
-                        cx.notify();
-                    })),
-            );
-        }
+        let themes = p.select(
+            "theme-select",
+            &[
+                ("system", "System", None),
+                ("light", "Light", Some(false)),
+                ("dark", "Dark", Some(true)),
+            ],
+            p.draft.theme,
+            |prefs| &mut prefs.theme,
+            t,
+            cx,
+        );
+        let positions = p.select(
+            "toast-select",
+            &CORNERS,
+            p.draft.toast_position,
+            |prefs| &mut prefs.toast_position,
+            t,
+            cx,
+        );
         let zoom_button = |id, label, value| {
             button(id, label, false).on_click(cx.listener(move |this, _, _, cx| {
                 this.panel.as_mut().unwrap().draft.zoom = value;
@@ -938,6 +1009,14 @@ impl Viewer {
             .inset_0()
             .size_full()
             .occlude()
+            .id("settings-overlay")
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(panel) = &mut this.panel
+                    && panel.dropdown.take().is_some()
+                {
+                    cx.notify();
+                }
+            }))
             .bg(gpui::rgba(0x10152070))
             .flex()
             .items_center()
