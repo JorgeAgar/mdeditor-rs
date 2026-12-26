@@ -892,4 +892,30 @@ mod tests {
             assert_eq!(b.text, "abcdef", "{keys:?}");
         }
     }
+
+    #[test]
+    fn visual_block_paste_past_eof_preserves_last_line_suffix() {
+        // Multi-line block paste extending past EOF must keep trailing text on
+        // the original last line instead of moving it to the last added line.
+        assert_eq!(edit("1\n2\nabcde", "ctrl-v j y G p").0, "1\n2\na1bcde\n 2");
+        assert_eq!(
+            edit("1\n2\n3\nabcde", "ctrl-v j j y G p").0,
+            "1\n2\n3\na1bcde\n 2\n 3"
+        );
+        assert_eq!(
+            edit("1\r\n2\r\nabcde", "ctrl-v j y G p").0,
+            "1\r\n2\r\na1bcde\r\n 2"
+        );
+        // Pasting via P on a single-line buffer with a pre-populated block register.
+        let mut b = Buffer::new("ébcde".into());
+        let mut state = State::default();
+        let mut reg = Register {
+            text: "1\n2".into(),
+            kind: Kind::Block,
+            crlf: false,
+        };
+        state.run(&mut b, "l", 4, &mut reg);
+        state.run(&mut b, "P", 4, &mut reg);
+        assert_eq!(b.text, "é1bcde\n 2");
+    }
 }

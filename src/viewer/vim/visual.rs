@@ -17,6 +17,10 @@ fn insert_block_at_col(b: &mut Buffer, at: usize, col: usize, text: &str) {
             pos = dest;
             result.push_str(&" ".repeat(col.saturating_sub(b.column_at(dest))));
         } else {
+            if pos < end {
+                result.push_str(&b.text[pos..end]);
+                pos = end;
+            }
             result.push_str(b.line_ending());
             result.push_str(&" ".repeat(col));
         }
