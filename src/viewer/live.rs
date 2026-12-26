@@ -635,11 +635,10 @@ impl Tab {
         live.rendered.replace(Some(display.clone()));
         let mut text = display.text.clone();
         text.push(' ');
-        let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-        let hashes = body.bytes().take_while(|&c| c == b'#').count();
-        let heading =
-            ((1..=6).contains(&hashes) && body[hashes..].starts_with(' ') && !raw.contains('\n'))
-                .then_some(hashes as u8);
+        let heading = (!raw.contains('\n'))
+            .then(|| super::inline::atx_heading(raw))
+            .flatten()
+            .map(|(_, hashes)| hashes as u8);
         Some(LiveRow {
             ix: live.ix,
             original_range: live.range.start..live.original_end,
@@ -1132,17 +1131,14 @@ fn rendered_prefix(raw: &str) -> usize {
             .take_while(|&b| matches!(b, b' ' | b'\t'))
             .count();
         bom + colon + 2 + ws
+    } else if let Some((bom, hashes)) = super::inline::atx_heading(rest) {
+        let ws = rest[bom + hashes..]
+            .bytes()
+            .take_while(|&b| matches!(b, b' ' | b'\t'))
+            .count();
+        bom + hashes + ws
     } else {
-        let hashes = body.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && body[hashes..].starts_with([' ', '\t']) {
-            let ws = body[hashes..]
-                .bytes()
-                .take_while(|&b| matches!(b, b' ' | b'\t'))
-                .count();
-            bom + hashes + ws
-        } else {
-            bom
-        }
+        bom
     };
     quote + extra
 }

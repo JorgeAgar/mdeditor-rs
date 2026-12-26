@@ -332,7 +332,7 @@ fn lang_def(lang: &str) -> Option<&'static Lang> {
         ..BASE
     };
     static RUBY: Lang = Lang {
-        keywords: "alias and begin break case class def defined? do else elsif end ensure for \
+        keywords: "alias and begin break case class def do else elsif end ensure for \
             if in module next not or redo rescue retry return super then undef unless until \
             when while yield require require_relative include extend attr_reader attr_writer \
             attr_accessor private protected public",
@@ -389,7 +389,6 @@ fn lang_def(lang: &str) -> Option<&'static Lang> {
         ..SQL
     };
     static CSS: Lang = Lang {
-        keywords: "important",
         constants: "",
         block_comment: Some(("/*", "*/")),
         at_attrs: true,
@@ -783,7 +782,6 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             while j < b.len() && (is_ident(b[j]) || (l.css && b[j] == b'-')) {
                 j += 1;
             }
-            // Ruby's `defined?`
             let word = &code[i..j];
             let next = b.get(j).copied();
             let tok = if l.rust && next == Some(b'!') && b.get(j + 1) != Some(&b'=') {

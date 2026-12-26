@@ -36,8 +36,10 @@ compare_snapshot() {
         return 0
     fi
     err "$what changed:"
-    diff -u --label "committed" --label "now" "$committed" "$generated" | sed 's/^/    /' | head -n 80
-    [[ -n $why ]] && info "$why"
+    diff -u --label "committed" --label "now" "$committed" "$generated" | sed -n '1,80s/^/    /p' || true
+    if [[ -n $why ]]; then
+        info "$why"
+    fi
     info "  If the change is intentional, bless it: ${C_BOLD}$bless${C_OFF}"
     return 1
 }

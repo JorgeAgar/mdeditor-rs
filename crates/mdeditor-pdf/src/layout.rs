@@ -1,7 +1,12 @@
 //! Only fixed templates are executable. Quote every user string with Typst's Repr.
 use crate::Options;
 use mdview_core::markdown::{Align, BOLD, Block, CODE, Document, ITALIC, Link, RichText, STRIKE};
-use std::{collections::HashMap, fmt::Write, io::Cursor, path::Path};
+use std::{
+    collections::HashMap,
+    fmt::Write,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 use typst::{
     foundations::{Bytes, Repr},
     syntax::{FileId, VirtualPath},
@@ -143,15 +148,33 @@ fn svg(bytes: Vec<u8>) -> Option<Picture> {
     })
 }
 
-fn local(base: &Path, url: &str) -> Option<Picture> {
+fn has_authority_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once("://") else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn local_path(base: &Path, url: &str) -> Option<PathBuf> {
+    if has_authority_scheme(url)
+        || (url.len() >= 5 && url.as_bytes()[..5].eq_ignore_ascii_case(b"data:"))
+    {
+        return None;
+    }
     let name = url.split(['?', '#']).next()?;
     let decoded = percent_encoding::percent_decode_str(name)
         .decode_utf8()
         .ok()?;
-    if decoded.contains("://") || decoded.starts_with("//") || decoded.starts_with(r"\\") {
+    if decoded.starts_with("//") || decoded.starts_with(r"\\") {
         return None;
     }
-    let path = base.join(decoded.as_ref());
+    Some(base.join(decoded.as_ref()))
+}
+
+fn local(base: &Path, url: &str) -> Option<Picture> {
+    let path = local_path(base, url)?;
     if !path.is_file() {
         return None;
     }
@@ -699,4 +722,33 @@ fn long_unbroken_words_can_wrap_without_changing_link_targets() {
     assert!(code.contains(&url));
     assert!(!code.contains(&format!("text({})", word.repr())));
     assert!(code.contains("\u{200b}".repr().trim_matches('"')));
+}
+
+#[test]
+fn local_image_paths_match_preview_scheme_rules() {
+    let base = Path::new("/docs");
+    assert_eq!(
+        local_path(base, "dir/foo://bar.png"),
+        Some(base.join("dir/foo://bar.png"))
+    );
+    assert_eq!(
+        local_path(base, "https%3A//bar.png"),
+        Some(base.join("https://bar.png"))
+    );
+    assert_eq!(
+        local_path(base, "img.png?ref=https://example.com#frag"),
+        Some(base.join("img.png"))
+    );
+    for rejected in [
+        "https://example.com/a.png",
+        "http://example.com/a.png",
+        "file:///etc/passwd",
+        "data:image/png;base64,AA==",
+        "DATA:image/svg+xml,<svg/>",
+        "//cdn.example.com/a.png",
+        "%2F%2Fserver/share/a.png",
+        r"\\server\share\a.png",
+    ] {
+        assert_eq!(local_path(base, rejected), None, "{rejected}");
+    }
 }
