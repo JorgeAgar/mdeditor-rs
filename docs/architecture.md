@@ -656,6 +656,9 @@ list continuation rules. An empty quote steps back one level and inserts
 a separator in the same undo step. The inline renderer uses the same
 prefix to map preview clicks and selections back to the source.
 
+Word motions that cross a hidden delimiter restart before the opening line
+or after the closing line. The search uses the boundary of the active chunk
+so blank lines in the code do not change which fence it crosses.
 For fenced code, `viewer/code.rs` maps each preview chunk to the source
 lines inside the fences. `Buffer::virtual_line` records a missing line
 between adjacent fences or after a closing fence at EOF. The first insertion

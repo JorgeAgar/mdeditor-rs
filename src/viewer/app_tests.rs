@@ -6445,6 +6445,39 @@ fn vim_preview_visual_keeps_formatting_and_edits_columns() {
 }
 
 #[test]
+fn preview_fence_words() {
+    let src = "Hello world\n\n```rust\nfoo\n```\n\nafter";
+    for (keys, dest) in [
+        ("w", "after"),
+        ("shift-w", "after"),
+        ("e e", "r"),
+        ("shift-e shift-e", "r"),
+        ("b", "world"),
+        ("shift-b", "world"),
+        ("i ctrl-left", "world"),
+        ("i ctrl-shift-left", "world"),
+    ] {
+        let (v, cx, _dir) = vim_preview_doc(src);
+        let start = src.find("foo").unwrap();
+        v.update(cx, |v, cx| {
+            let t = v.tabs.active_mut().unwrap();
+            assert!(t.ensure_editor());
+            t.activate(start, true);
+            cx.notify();
+        });
+        cx.simulate_keystrokes(keys);
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            assert_eq!(b.head, src.rfind(dest).unwrap(), "{keys}");
+            if keys == "i ctrl-shift-left" {
+                assert_eq!(b.anchor, start);
+            }
+            assert_eq!(b.text, src);
+        });
+    }
+}
+
+#[test]
 fn vim_preview_words_traverse_cells() {
     let (v, cx, _dir) = vim_preview_doc("| one two | three |\n| --- | --- |\n| four | five |");
     cx.simulate_keystrokes("w w");

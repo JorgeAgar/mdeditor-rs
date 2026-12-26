@@ -550,7 +550,20 @@ impl Viewer {
                 }
                 return true;
             }
-            if live.code.is_none() && matches!(key.as_str(), "w" | "W" | "b" | "B" | "e" | "E") {
+            if matches!(key.as_str(), "w" | "W" | "b" | "B" | "e" | "E") {
+                if live.code.is_some() {
+                    let b = &mut ed.buffer;
+                    let mut at = motion::word(&b.text, b.head, &key);
+                    if let Some(edge) = live.word_edge(b, at) {
+                        at = motion::word(&b.text, edge, &key);
+                        if at == b.text.len() || edge == 0 {
+                            return true;
+                        }
+                    }
+                    b.goto(at.min(last(b, b.row(at))), false);
+                    self.reveal_caret();
+                    return true;
+                }
                 let b = &mut ed.buffer;
                 let range = live.range.clone();
                 let display = live.word_display(b);
