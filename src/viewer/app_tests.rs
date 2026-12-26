@@ -7361,4 +7361,17 @@ fn select_all_replaces_entire_single_block_documents() {
     assert_eq!(selected(&v, cx).as_deref(), Some("Title"));
     cx.simulate_input("done");
     assert_eq!(buffer_text(&v, cx), "# done\n\n---\n");
+
+    // Dragging across the whole multi-block CRLF document still replaces it.
+    let dir = TempDir::new("drag-all-crlf");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "First\r\nSecond\r\n\r\nLast").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let start = text_point(&v, cx, &[0], 0);
+    let end = text_point(&v, cx, &[1], 4);
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    cx.simulate_input("done");
+    assert_eq!(buffer_text(&v, cx), "done");
 }

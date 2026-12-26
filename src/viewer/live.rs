@@ -228,6 +228,11 @@ impl Tab {
         }
         if start.key != end.key {
             let b = &self.editor.as_ref()?.buffer;
+            if selection::select_all(&self.doc)
+                .is_some_and(|all| all.anchor == selection.anchor && all.head == selection.head)
+            {
+                return Some(0..b.text.len());
+            }
             let hits = self.hits.borrow();
             let endpoint = |pos: &Pos| {
                 let h = hits.iter().find(|h| {
