@@ -33,6 +33,23 @@ impl Live {
         }
     }
 
+    // Restart a word search outside a hidden delimiter. Use the chunk
+    // boundary, since whitespace can span several source lines.
+    pub fn word_edge(&self, b: &Buffer, at: usize) -> Option<usize> {
+        let code = self.code.as_ref()?;
+        if code.first && at < self.range.start {
+            let opening = b.row(self.range.start).checked_sub(1)?;
+            return Some(b.lines[opening]);
+        }
+        if code.last && at > self.range.end && code.closing.is_none() {
+            let closing = b.row(self.range.end) + usize::from(!code.missing_line);
+            if closing < b.lines.len() {
+                return Some(b.line(closing).end);
+            }
+        }
+        None
+    }
+
     // A fence occupies a source line but has no caret positions in Preview.
     pub fn skip_fence(&self, b: &Buffer, at: usize, vertical: bool) -> usize {
         let Some(code) = &self.code else { return at };
@@ -1130,7 +1147,7 @@ fn source_offset(raw: &str, visible: &str, at: usize) -> usize {
     selection::floor_boundary(raw, at.min(raw.len()))
 }
 
-fn rendered_prefix(raw: &str) -> usize {
+pub(super) fn rendered_prefix(raw: &str) -> usize {
     let quote = commands::quote_prefix(raw).len();
     let rest = &raw[quote..];
     let body = rest.strip_prefix('\u{feff}').unwrap_or(rest);

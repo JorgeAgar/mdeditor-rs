@@ -563,7 +563,50 @@ impl Viewer {
                 }
                 return true;
             }
-            if live.code.is_none() && matches!(key.as_str(), "w" | "W" | "b" | "B" | "e" | "E") {
+            if matches!(key.as_str(), "w" | "W" | "b" | "B" | "e" | "E") {
+                if live.code.is_some() {
+                    let b = &mut ed.buffer;
+                    let mut at = motion::word(&b.text, b.head, &key);
+                    if let Some(edge) = live.word_edge(b, at) {
+                        at = motion::word(&b.text, edge, &key);
+                        if at == b.text.len() || edge == 0 {
+                            return true;
+                        }
+                    }
+                    let target = at.min(last(b, b.row(at)));
+                    b.goto(target, false);
+                    self.reveal_caret();
+                    // Resolve the destination in the newly activated row. A
+                    // source word may be a hidden fence or a Markdown prefix.
+                    if let Some(ed) = self.editor()
+                        && let Some(live) = &ed.live
+                        && (live.code.is_none() || !live.range.contains(&target))
+                    {
+                        let b = &mut ed.buffer;
+                        let back = matches!(key.as_str(), "b" | "B");
+                        let display = live.word_display(b);
+                        let text = &display.text;
+                        let offset = if back {
+                            motion::word(text, text.len(), &key)
+                        } else {
+                            let prefix = if live.code.is_none() && live.cell.is_none() {
+                                live::rendered_prefix(&b.text[live.range.clone()])
+                            } else {
+                                0
+                            };
+                            let start = display.display(prefix);
+                            let body = &text[start..];
+                            start
+                                + if matches!(key.as_str(), "e" | "E") {
+                                    motion::first_word_end(body, &key)
+                                } else {
+                                    body.len() - body.trim_start().len()
+                                }
+                        };
+                        b.goto(live.range.start + display.source(offset), false);
+                    }
+                    return true;
+                }
                 let b = &mut ed.buffer;
                 if b.virtual_line.is_some() && !matches!(key.as_str(), "b" | "B") {
                     return true;

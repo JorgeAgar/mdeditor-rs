@@ -543,7 +543,15 @@ impl Viewer {
                 }
                 "z" => b.history(m.shift),
                 "y" => b.history(true),
-                "left" => b.goto(b.word_left(), m.shift),
+                "left" => {
+                    let at = b.word_left();
+                    let dest = ed
+                        .live
+                        .as_ref()
+                        .and_then(|l| l.word_edge(b, at))
+                        .map_or(at, |edge| b.word_left_from(edge));
+                    b.goto(dest, m.shift);
+                }
                 "right" => b.goto(b.word_right(), m.shift),
                 "home" => b.goto(0, m.shift),
                 "end" => b.goto(b.text.len(), m.shift),

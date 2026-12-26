@@ -94,7 +94,10 @@ impl Buffer {
         Self::next_in(&self.text, self.head)
     }
     pub fn word_left(&self) -> usize {
-        self.text[..self.head]
+        self.word_left_from(self.head)
+    }
+    pub fn word_left_from(&self, at: usize) -> usize {
+        self.text[..at]
             .unicode_word_indices()
             .next_back()
             .map_or(0, |(i, _)| i)

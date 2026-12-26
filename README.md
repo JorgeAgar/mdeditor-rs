@@ -55,6 +55,9 @@ Typing a closing fence immediately restores Markdown formatting below it.
 The closing line stays editable until you leave it. Press **Enter** there
 to start a line outside the block. Use **Source** to edit hidden fences
 or the language label.
+In Preview, **Ctrl+Left** and **Ctrl+Shift+Left** skip the language label.
+Vim word motions (**w**, **e**, **b** and their uppercase forms) cross
+hidden fences to reach the surrounding text.
 
 Click a cell in a top-level table to edit it in Preview. **Tab** and
 **Shift+Tab** select the next or previous cell. **Enter** selects the cell
