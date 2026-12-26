@@ -412,7 +412,10 @@ range per selected row for blocks. Command mode handles a small set of Ex
 commands. Source paints numbers only for visible lines, outside the scrolling
 text mask. Preview projects Visual ranges through DisplayText for the active
 row and rendered text on screen. Table word motions cross cells without
-stopping at the pipes. Nested list items share a virtual row. Their document
+stopping at the pipes and exit past the table's outer lines (skipping the
+hidden separator row on header-only tables). Vim `j`/`k`, counted `j`/`k`,
+`a`, and Insert `Escape` inside Preview tables stay clamped within the active
+cell bounds. Nested list items share a virtual row. Their document
 paths identify individual source lines for clicks and gutter labels, whose
 vertical positions come from the text layouts.
 Vim tracks the replacement start when Preview clicks or cell navigation

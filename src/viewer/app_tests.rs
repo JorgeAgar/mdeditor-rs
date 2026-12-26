@@ -8415,4 +8415,96 @@ fn table_cell_up_down_navigate_multiline_cell_lines_before_rows() {
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 0);
     cx.simulate_keystrokes("down end down");
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 2);
+fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
+    // 1. Vertical `j` into a shorter cell in a compact table clamps to cell_last (not `|`).
+    let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|1|2|");
+    cx.simulate_keystrokes("l l l l l j x");
+    assert_eq!(buffer_text(&v, cx), "|Header|B|\n|---|---|\n||2|");
+
+    let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|1|2|");
+    cx.simulate_keystrokes("l l l l l j a");
+    cx.simulate_input("Z");
+    assert_eq!(buffer_text(&v, cx), "|Header|B|\n|---|---|\n|1Z|2|");
+
+    // 2. Escape from Insert at the start of a later cell stays in that cell.
+    let (v, cx, _dir) = vim_preview_doc("| Alpha | Beta |\n| --- | --- |\n| 1 | 2 |");
+    let beta = text_point(&v, cx, &[0, 0, 1], 0);
+    cx.simulate_click(beta, Default::default());
+    cx.simulate_keystrokes("i escape");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().col), 1);
+
+    // 3. Counted `1j`, `2j`, `1k` skip the hidden separator line `| --- | --- |`.
+    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
+    cx.simulate_keystrokes("1 j");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (1, 0)
+    );
+    cx.simulate_keystrokes("1 k");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (0, 0)
+    );
+    cx.simulate_keystrokes("2 j");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (2, 0)
+    );
+
+    // 4. `a` at the end of a compact cell and in an empty spaced cell stays inside the cell.
+    let (v, cx, _dir) = vim_preview_doc("|Alpha|Beta|\n|---|---|\n|1|2|");
+    let end_alpha = text_point(&v, cx, &[0, 0, 0], 5);
+    cx.simulate_click(end_alpha, Default::default());
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("!");
+    assert_eq!(buffer_text(&v, cx), "|Alpha!|Beta|\n|---|---|\n|1|2|");
+
+    let (v, cx, _dir) = vim_preview_doc("|  | Beta |\n| --- | --- |\n| 1 | 2 |");
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("escape");
+    let cell_1 = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_1, Default::default());
+    cx.simulate_keystrokes(".");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| hi | Beta |\n| --- | --- |\n| 1hi | 2 |"
+    );
+
+    // 5. `w`/`W` on a header-only table skips `| --- | --- |` and reaches following text.
+    for key in ["w", "W"] {
+        let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n\nAfter");
+        let b_cell = text_point(&v, cx, &[0, 0, 1], 0);
+        cx.simulate_click(b_cell, Default::default());
+        cx.simulate_keystrokes(key);
+        cx.simulate_keystrokes("i");
+        cx.simulate_input("!");
+        assert_eq!(
+            buffer_text(&v, cx),
+            "| A | B |\n| --- | --- |\n\n!After",
+            "{key}"
+        );
+    }
+
+    // Header-only table at EOF must not land on the separator line.
+    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |");
+    let b_cell = text_point(&v, cx, &[0, 0, 1], 0);
+    cx.simulate_click(b_cell, Default::default());
+    cx.simulate_keystrokes("w");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (0, 1)
+    );
 }

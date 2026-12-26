@@ -117,7 +117,7 @@ impl State {
         }
     }
 
-    pub(super) fn escape(&mut self, b: &mut Buffer) -> bool {
+    pub(super) fn escape(&mut self, b: &mut Buffer, live: Option<&live::Live>) -> bool {
         let active = !self.pending.is_empty()
             || self.count != 0
             || self.command.is_some()
@@ -143,7 +143,10 @@ impl State {
             }
             b.join_typing(self.history_mark);
             self.replace = false;
-            b.goto(b.previous().max(b.lines[b.row(b.head)]), false);
+            let floor = live
+                .filter(|l| l.cell.is_some())
+                .map_or_else(|| b.lines[b.row(b.head)], |l| l.range.start);
+            b.goto(b.previous().max(floor), false);
         }
         active
     }
@@ -168,7 +171,7 @@ impl State {
                     let range = overwrite(b, &typed, self.replace);
                     b.edit(range, &typed);
                     b.goto(b.head - after_caret, false);
-                    self.escape(b);
+                    self.escape(b, live);
                 }
             }
             return;
@@ -223,10 +226,15 @@ impl State {
                 return;
             }
             "i" | "I" | "a" | "A" | "o" | "O" | "R" => {
+                let cell = live.filter(|l| l.cell.is_some()).map(|l| l.range.clone());
+                let limit = cell.as_ref().map_or(line.end, |r| r.end);
                 match key {
-                    "I" => b.goto(first(b, row), false),
-                    "a" => b.goto(b.next().min(line.end), false),
-                    "A" => b.goto(line.end, false),
+                    "I" => b.goto(
+                        cell.as_ref().map_or_else(|| first(b, row), |r| r.start),
+                        false,
+                    ),
+                    "a" => b.goto(b.next().min(limit), false),
+                    "A" => b.goto(limit, false),
                     "o" => b.edit(line.end..line.end, b.line_ending()),
                     "O" => {
                         b.edit(line.start..line.start, b.line_ending());
@@ -472,7 +480,7 @@ impl Viewer {
                 .tabs
                 .active_mut()
                 .and_then(|t| t.editor.as_mut())
-                .is_some_and(|ed| ed.vim.escape(&mut ed.buffer));
+                .is_some_and(|ed| ed.vim.escape(&mut ed.buffer, ed.live.as_ref()));
             if handled {
                 self.reveal_caret();
             }
@@ -544,6 +552,28 @@ impl Viewer {
         }
         if ed.vim.count > 0 && matches!(key.as_str(), "j" | "k" | "G" | "gg") {
             let count = std::mem::take(&mut ed.vim.count);
+            if matches!(key.as_str(), "j" | "k")
+                && !ed.vim.visual()
+                && ed.live.as_ref().is_some_and(|l| l.cell.is_some())
+            {
+                let steps = count.min(ed.buffer.lines.len());
+                let arrow = if key == "j" { "down" } else { "up" };
+                for _ in 0..steps {
+                    self.editor_key(arrow, Default::default(), window, cx);
+                }
+                if let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut())
+                    && ed.buffer.virtual_line.is_none()
+                {
+                    let b = &mut ed.buffer;
+                    let limit = ed
+                        .live
+                        .as_ref()
+                        .filter(|l| l.cell.is_some())
+                        .map_or_else(|| last(b, b.row(b.head)), |l| cell_last(b, l.range.clone()));
+                    b.goto(b.head.min(limit), false);
+                }
+                return true;
+            }
             let b = &mut ed.buffer;
             let delta = count.min(b.lines.len()) as isize;
             let at = match key.as_str() {
@@ -585,10 +615,14 @@ impl Viewer {
                 if matches!(key.as_str(), "j" | "k")
                     && let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut())
                     && ed.buffer.virtual_line.is_none()
-                    && ed.live.as_ref().is_none_or(|l| l.cell.is_none())
                 {
                     let b = &mut ed.buffer;
-                    b.goto(b.head.min(last(b, b.row(b.head))), false);
+                    let limit = ed
+                        .live
+                        .as_ref()
+                        .filter(|l| l.cell.is_some())
+                        .map_or_else(|| last(b, b.row(b.head)), |l| cell_last(b, l.range.clone()));
+                    b.goto(b.head.min(limit), false);
                 }
                 return true;
             }
@@ -662,11 +696,19 @@ impl Viewer {
                                 next_display.text.len() - next_display.text.trim_start().len()
                             };
                             b.goto(next.start + next_display.source(disp_at), false);
+                        } else if back {
+                            let edge = b.line(cell.first_line()).start;
+                            if edge > 0 {
+                                let dest = motion::word(&b.text, edge, &key);
+                                if b.row(dest) < cell.first_line() {
+                                    b.goto(dest.min(last(b, b.row(dest))), false);
+                                }
+                            }
                         } else {
-                            let line = b.line(b.row(b.head));
-                            let edge = if back { line.start } else { line.end };
+                            let end_line = cell.last_line();
+                            let edge = b.line(end_line).end;
                             let dest = motion::word(&b.text, edge, &key);
-                            if b.row(dest) != b.row(b.head) {
+                            if dest < b.text.len() && b.row(dest) > end_line {
                                 b.goto(dest.min(last(b, b.row(dest))), false);
                             }
                         }
@@ -846,6 +888,13 @@ pub(super) fn number(row: usize, caret: usize) -> usize {
     }
 }
 
+fn cell_last(b: &Buffer, range: Range<usize>) -> usize {
+    b.text[range.clone()]
+        .char_indices()
+        .next_back()
+        .map_or(range.start, |(i, _)| range.start + i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,7 +905,7 @@ mod tests {
         let mut reg = Register::default();
         for key in keys.split_whitespace() {
             if key == "esc" {
-                state.escape(&mut b);
+                state.escape(&mut b, None);
             } else if state.insert.is_some() {
                 let range = overwrite(&b, key, state.replace);
                 b.edit(range, key);
@@ -948,7 +997,7 @@ mod tests {
         for ch in ["l", "o"] {
             b.type_text(ch);
         }
-        state.escape(&mut b);
+        state.escape(&mut b, None);
         assert_eq!(b.text, "hello");
         state.run(&mut b, "u", 4, &mut reg, None);
         assert_eq!(b.text, "");
@@ -959,7 +1008,7 @@ mod tests {
         for ch in ["(", "h", "i"] {
             b.type_text(ch);
         }
-        state.escape(&mut b);
+        state.escape(&mut b, None);
         assert_eq!(b.text, "(hi)");
         state.run(&mut b, "u", 4, &mut reg, None);
         assert_eq!(b.text, "");
@@ -982,7 +1031,7 @@ mod tests {
             let mut reg = Register::default();
             for key in keys {
                 if *key == "esc" {
-                    state.escape(&mut b);
+                    state.escape(&mut b, None);
                 } else {
                     state.run(&mut b, key, 4, &mut reg, None);
                 }
