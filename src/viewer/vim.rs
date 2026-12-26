@@ -553,9 +553,10 @@ impl Viewer {
         if ed.vim.count > 0 && matches!(key.as_str(), "j" | "k" | "G" | "gg") {
             let count = std::mem::take(&mut ed.vim.count);
             if matches!(key.as_str(), "j" | "k")
-                && !ed.vim.visual()
-                && ed.live.as_ref().is_some_and(|l| l.cell.is_some())
+                && let Some(live) = ed.live.as_mut()
+                && live.cell.is_some()
             {
+                live.grid = None;
                 let steps = count.min(ed.buffer.lines.len());
                 let arrow = if key == "j" { "down" } else { "up" };
                 for _ in 0..steps {
@@ -744,11 +745,18 @@ impl Viewer {
                 }
                 return true;
             }
+            let cell_repeat = key == "."
+                && ed.vim.repeat_selection.is_none()
+                && matches!(ed.vim.repeat.as_str(), "i" | "I" | "a" | "A")
+                && !ed.vim.typed.contains(['|', '\n', '\r']);
             if live.cell.is_some()
                 && !ed.vim.visual()
+                && !cell_repeat
                 && !matches!(
                     key.as_str(),
-                    "i" | "a"
+                    "i" | "I"
+                        | "a"
+                        | "A"
                         | "v"
                         | "V"
                         | "ctrl-v"
@@ -889,10 +897,7 @@ pub(super) fn number(row: usize, caret: usize) -> usize {
 }
 
 fn cell_last(b: &Buffer, range: Range<usize>) -> usize {
-    b.text[range.clone()]
-        .char_indices()
-        .next_back()
-        .map_or(range.start, |(i, _)| range.start + i)
+    motion::previous(&b.text, range.end).max(range.start)
 }
 
 #[cfg(test)]

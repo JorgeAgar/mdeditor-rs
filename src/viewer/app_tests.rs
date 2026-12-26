@@ -8507,4 +8507,85 @@ fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
         )),
         (0, 1)
     );
+
+    // 6. `I` and `A` stay in Preview and clamp to the active cell bounds.
+    let (v, cx, _dir) = vim_preview_doc("| Alpha | Beta |\n| --- | --- |\n| 1 | 2 |");
+    let beta = text_point(&v, cx, &[0, 0, 1], 2);
+    cx.simulate_click(beta, Default::default());
+    cx.simulate_keystrokes("shift-i");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_input("[");
+    cx.simulate_keystrokes("escape shift-a");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_input("]");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| Alpha | [Beta] |\n| --- | --- |\n| 1 | 2 |"
+    );
+
+    // 7. `.` repeat stays in Preview and clamps in empty spaced and compact cells.
+    let (v, cx, _dir) = vim_preview_doc("|  | Beta |\n| --- | --- |\n|  | 2 |");
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("escape j .");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| hi | Beta |\n| --- | --- |\n| hi | 2 |"
+    );
+    let (v, cx, _dir) = vim_preview_doc("|Alpha|Beta|\n|---|---|\n||2|");
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("escape j .");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    assert_eq!(buffer_text(&v, cx), "|Ahilpha|Beta|\n|---|---|\n|hi|2|");
+
+    // 8. Counted `1j`/`2j`/`1k` in Visual mode skip `| --- | --- |`.
+    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
+    cx.simulate_keystrokes("v 1 j");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (1, 0)
+    );
+    cx.simulate_keystrokes("1 k");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (0, 0)
+    );
+    cx.simulate_keystrokes("2 j");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (2, 0)
+    );
+
+    // 9. `cell_last` keeps multi-codepoint grapheme clusters intact when clamping.
+    let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|e\u{0301}|2|");
+    cx.simulate_keystrokes("l l l l l j");
+    assert!(
+        with_tab(&v, cx, |t| {
+            let live = t.live().unwrap();
+            t.editor.as_ref().unwrap().buffer.head == live.range.start
+        }),
+        "clamping onto combining grapheme cluster must land on its start"
+    );
+
+    // 10. `e`/`E`/`b`/`B` exit tables cleanly including CRLF and empty header rows.
+    let (v, cx, _dir) = vim_preview_doc("Before\r\n\r\n| A | B |\r\n| --- | --- |\r\n\r\nAfter");
+    let a_cell = text_point(&v, cx, &[1, 0, 0], 0);
+    cx.simulate_click(a_cell, Default::default());
+    cx.simulate_keystrokes("b");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+    let b_cell = text_point(&v, cx, &[1, 0, 1], 0);
+    cx.simulate_click(b_cell, Default::default());
+    cx.simulate_keystrokes("e");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 2);
 }
