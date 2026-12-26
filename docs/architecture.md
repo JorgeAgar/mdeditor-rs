@@ -650,6 +650,12 @@ offsets even where the display hides syntax. The two selection endpoints
 map back to rendered positions when a selection spans multiple rows.
 The list still draws only the visible rows.
 
+When deleting all text in an outer table cell, the editor adds any missing
+outer pipe in the same undo step. Vim Visual and Ex deletions use the same
+cell operation when the selection exactly covers the cell. Row deletion and grid reordering use
+`fit_header` to match the separator width. Extra values are joined with
+escaped pipes so the promoted header retains their text.
+
 `commands::quote_prefix` finds consecutive quote markers and preserves
 their original spacing. The input handler uses this prefix before applying
 list continuation rules. An empty quote steps back one level and inserts

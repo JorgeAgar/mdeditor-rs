@@ -5980,6 +5980,72 @@ fn short_gfm_table_row_supports_clicking_and_tabbing_into_missing_cells() {
 }
 
 #[test]
+fn compact_table_vim_visual_deletion() {
+    for keys in ["w v d i", "w v c", "w v shift-; d enter i"] {
+        let (v, cx, _dir) = vim_preview_doc("A|B\n---|---\nfoo|bar");
+        cx.simulate_keystrokes(keys);
+        cx.simulate_input("C");
+        assert_eq!(buffer_text(&v, cx), "A| C|\n---|---\nfoo|bar", "{keys}");
+    }
+}
+
+#[test]
+fn compact_table_refill_without_padding() {
+    let src = "A|B\n---|---\nfoo|bar";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    cx.simulate_keystrokes("i tab backspace");
+    cx.simulate_input("C");
+    assert_eq!(buffer_text(&v, cx), "A| C|\n---|---\nfoo|bar");
+}
+
+#[test]
+fn compact_table_clearing_keeps_columns() {
+    for (at, key, row, expected) in [
+        ("A", "delete", 0, ["", "B"]),
+        ("B", "end backspace", 0, ["A", ""]),
+        ("foo", "delete", 2, ["oo", "bar"]),
+        ("foo", "ctrl-delete", 2, ["", "bar"]),
+        ("bar", "ctrl-a backspace", 2, ["foo", ""]),
+        ("foo", "ctrl-a ctrl-x", 2, ["", "bar"]),
+    ] {
+        let src = "A | B\n--- | ---\nfoo | bar";
+        let dir = TempDir::new("compact-table");
+        let path = dir.join("table.md");
+        std::fs::write(&path, src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        v.update(cx, |v, cx| {
+            let t = v.tabs.active_mut().unwrap();
+            assert!(t.ensure_editor());
+            t.activate(src.find(at).unwrap(), true);
+            cx.notify();
+        });
+        cx.simulate_keystrokes(key);
+        let text = buffer_text(&v, cx);
+        let line = text.lines().nth(row).unwrap();
+        assert_eq!(
+            markdown::table_cells(line)
+                .into_iter()
+                .map(|r| &line[r])
+                .collect::<Vec<_>>(),
+            expected,
+            "{key}: {text}"
+        );
+        assert!(matches!(
+            markdown::parse_editor(&text).blocks.as_slice(),
+            [Block::Table { .. }]
+        ));
+        let col = usize::from(matches!(at, "B" | "bar"));
+        with_tab(&v, cx, |t| {
+            let live = t.live().unwrap();
+            assert_eq!(live.cell.unwrap().col, col);
+            assert_eq!(t.editor.as_ref().unwrap().buffer.head, live.range.start);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(buffer_text(&v, cx), src);
+    }
+}
+
+#[test]
 fn table_cell_word_shortcuts_inline_br_escaping_and_ime_stay_intact() {
     let dir = TempDir::new("table-cell-edge");
     let path = dir.join("cells.md");
