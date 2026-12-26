@@ -1,4 +1,7 @@
 //! Per-user named pipe IPC. No GPU, font or window initialization on handoff.
+#[path = "windows_path.rs"]
+pub(crate) mod windows_path;
+
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions},
@@ -253,10 +256,22 @@ fn read_message(reader: &mut impl Read) -> io::Result<Vec<PathBuf>> {
 
 fn shell_path(path: &std::path::Path) -> Option<HSTRING> {
     let os = path.as_os_str();
-    if os.is_empty() || os.encode_wide().any(|u| u == 0) {
+    if os.is_empty() {
         return None;
     }
-    Some(HSTRING::from(os))
+    let raw: Vec<u16> = os.encode_wide().collect();
+    if raw.contains(&0) {
+        return None;
+    }
+    let mut units = windows_path::simplify_windows_verbatim(&raw).unwrap_or(raw);
+    if !units.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]) {
+        for u in &mut units {
+            if *u == b'/' as u16 {
+                *u = b'\\' as u16;
+            }
+        }
+    }
+    Some(HSTRING::from_wide(&units))
 }
 
 /// ShellExecute accepts native UTF-16 paths, including unpaired surrogates.
@@ -372,6 +387,18 @@ mod tests {
         assert_eq!(
             shell_path(&surrogate),
             Some(HSTRING::from(surrogate.as_os_str()))
+        );
+        assert_eq!(
+            shell_path(std::path::Path::new(r"\\?\C:\docs\report.pdf")),
+            Some(HSTRING::from(r"C:\docs\report.pdf"))
+        );
+        assert_eq!(
+            shell_path(std::path::Path::new(r"\\?\UNC\server\share\report.pdf")),
+            Some(HSTRING::from(r"\\server\share\report.pdf"))
+        );
+        assert_eq!(
+            shell_path(std::path::Path::new(r"C:\docs\sub/report.pdf")),
+            Some(HSTRING::from(r"C:\docs\sub\report.pdf"))
         );
     }
 }

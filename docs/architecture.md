@@ -6,7 +6,7 @@
 .
 ├── src/
 │   ├── main.rs        Entry point: IPC/events, preference loading, font choice, window creation
-│   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, mac.rs handles Finder/Dock
+│   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, windows_path.rs simplifies verbatim paths, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
 │   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), completion.rs (image paths), files.rs (tab actions and toolbar), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
@@ -282,7 +282,9 @@ classDiagram
 ```
 
 - Paths are canonicalized (`normalize`), so opening the same file twice just
-  switches to its tab (`Tabs::activate_first`).
+  switches to its tab (`Tabs::activate_first`). On Windows, `normalize` strips
+  the `\\?\` verbatim prefix from ordinary drive and UNC paths within `MAX_PATH`
+  so relative Markdown image and link joins keep Win32 path normalization.
 - Opening several paths (at startup, from a second `mdeditor` launch, or from
   the open dialog) handles them in order so the last path ends up active,
   whether it was already open or not (`Viewer::show_path`, used by
@@ -598,7 +600,8 @@ requests arriving during first-window startup cannot disconnect too early.
 
 Unix file URLs use the existing URL library to percent-encode names. Windows
 opens non-Markdown local files through ShellExecute with native UTF-16 paths,
-preserving drive, UNC and verbatim paths without URL conversion. Segoe UI and Consolas are font fallbacks;
+simplifying ordinary `\\?\` verbatim prefixes and converting `/` to `\` while
+preserving drive, UNC and non-simplifiable verbatim paths without URL conversion. Segoe UI and Consolas are font fallbacks;
 font environment overrides remain available. The optimized Windows executable
 uses the GUI subsystem so opening files does not create a console window.
 
