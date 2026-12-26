@@ -725,7 +725,11 @@ impl Panel {
                 panel.dropdown = (!open).then_some(id);
                 cx.notify();
             }));
-        div().w(px(155.)).child(trigger).when(open, |d| {
+        let control = div()
+            .debug_selector(move || format!("{id}-{label}"))
+            .w(px(155.))
+            .child(trigger);
+        control.when(open, |d| {
             let mut menu = div()
                 .id("select-menu")
                 .occlude()

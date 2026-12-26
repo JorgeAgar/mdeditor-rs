@@ -5246,12 +5246,17 @@ fn settings_record_save_reopen_and_reset() {
     });
     cx.simulate_keystrokes("ctrl-n ctrl-,");
     assert!(cx.debug_bounds("dark").is_none());
+    assert!(cx.debug_bounds("theme-select-System").is_some());
     settings_click(cx, "theme-select");
     assert!(cx.debug_bounds("dark").is_some());
+    settings_click(cx, "theme-select");
+    assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
+    settings_click(cx, "theme-select");
     cx.simulate_keystrokes("escape");
-    assert!(cx.debug_bounds("dark").is_none());
+    assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
     settings_click(cx, "theme-select");
     settings_click(cx, "dark");
+    assert!(cx.debug_bounds("theme-select-Dark").is_some());
     assert!(cx.update(|_, cx| v.read(cx).panel.as_ref().unwrap().dropdown.is_none()));
     assert!(cx.update(|_, cx| v.read(cx).current_theme(gpui::WindowAppearance::Light).dark));
     settings_click(cx, "cancel-settings");
