@@ -5979,6 +5979,16 @@ fn short_gfm_table_row_supports_clicking_and_tabbing_into_missing_cells() {
 }
 
 #[test]
+fn compact_table_vim_visual_deletion() {
+    for keys in ["w v d i", "w v c", "w v shift-; d enter i"] {
+        let (v, cx, _dir) = vim_preview_doc("A|B\n---|---\nfoo|bar");
+        cx.simulate_keystrokes(keys);
+        cx.simulate_input("C");
+        assert_eq!(buffer_text(&v, cx), "A| C|\n---|---\nfoo|bar", "{keys}");
+    }
+}
+
+#[test]
 fn compact_table_refill_without_padding() {
     let src = "A|B\n---|---\nfoo|bar";
     let (v, cx, _dir) = vim_preview_doc(src);

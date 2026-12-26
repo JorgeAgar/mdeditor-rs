@@ -67,7 +67,8 @@ Hover over a row or the header to reveal the dotted handles. Click the
 handle on the left to select a row or the one above a column to select it.
 Drag a handle to move the row or column to the highlighted boundary.
 Column alignment moves with the column.
-Clearing an edge cell adds an outer pipe when needed to keep columns in place.
+Clearing an edge cell adds an outer pipe when needed to keep columns in place,
+including when you delete the cell text in Vim Visual mode.
 When you promote a row to the header, missing cells stay empty and extra
 values share the last heading, separated by literal pipes.
 
