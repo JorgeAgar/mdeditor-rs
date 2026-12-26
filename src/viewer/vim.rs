@@ -324,7 +324,10 @@ fn clamp_gv(b: &Buffer, at: usize) -> usize {
     let at = valid(b, at);
     let row = b.row(at);
     let line = b.line(row);
-    let clamped = at.min(last(b, row));
+    let clamped = at.min(line.end);
+    if clamped == line.end {
+        return line.end;
+    }
     let mut g = line.start;
     for (rel, _) in b.text[line.clone()].grapheme_indices(true) {
         if line.start + rel <= clamped {
@@ -881,22 +884,29 @@ mod tests {
     #[test]
     fn gv_clamps_crlf_and_grapheme_offsets() {
         // After deleting characters on a CRLF line, `gv` must not leave head on `\n`.
-        assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v D").0, "\r\ndef");
-        assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v x").0, "\r\ndef");
+        assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v D").0, "c\r\ndef");
+        assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v x").0, "c\r\ndef");
         // Saved byte offset inside a multi-codepoint grapheme snaps to grapheme start.
         let mut b = Buffer::new("a\u{1f469}\u{200d}\u{1f4bb}z".into());
         assert_eq!(clamp_gv(&b, 5), 1);
         b.goto(clamp_gv(&b, 5), false);
         assert_eq!(b.head, 1);
 
-        // Fresh visual deletion from line.end (e.g. after mouse click past line end)
-        // must only delete the line break, not the preceding character.
-        let mut b = Buffer::new("abc\ndef".into());
-        b.goto(3, false);
-        let mut state = State::default();
-        let mut reg = Register::default();
-        state.run(&mut b, "v", 4, &mut reg);
-        state.run(&mut b, "d", 4, &mut reg);
-        assert_eq!(b.text, "abcdef");
+        // Fresh visual deletion and `gv` from line.end (e.g. after mouse click
+        // past line end) must preserve the line.end endpoint and only delete `\n`.
+        for keys in [["v", "d"].as_slice(), &["v", "esc", "gv", "d"]] {
+            let mut b = Buffer::new("abc\ndef".into());
+            b.goto(3, false);
+            let mut state = State::default();
+            let mut reg = Register::default();
+            for key in keys {
+                if *key == "esc" {
+                    state.escape(&mut b);
+                } else {
+                    state.run(&mut b, key, 4, &mut reg);
+                }
+            }
+            assert_eq!(b.text, "abcdef", "{keys:?}");
+        }
     }
 }
