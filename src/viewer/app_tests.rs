@@ -8257,16 +8257,27 @@ fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
     cx.simulate_input("replaced");
     assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| replaced |");
 
-    // Extending into a multi-word formatted span preserves anchor and balances delimiters.
+    // Extending into a multi-word formatted span preserves anchor and balances delimiters,
+    // and shrinking back with Ctrl+Shift+Left/Right must not get trapped.
     let dir = TempDir::new("cell-fmt-extend-multi");
     let path = dir.join("t.md");
     std::fs::write(&path, "| A |\n| --- |\n| foo **bar baz** |").unwrap();
     let (v, cx) = open(vec![load(path)]);
     let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
     cx.simulate_click(cell_a, Default::default());
-    cx.simulate_keystrokes("home ctrl-shift-right ctrl-shift-right");
-    cx.simulate_input("done");
-    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| done |");
+    cx.simulate_keystrokes("home ctrl-shift-right ctrl-shift-right ctrl-shift-left");
+    cx.simulate_input("done ");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| done **bar baz** |");
+
+    let dir = TempDir::new("cell-fmt-shrink-right");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| **bar baz** qux |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("end ctrl-shift-left ctrl-shift-left ctrl-shift-right");
+    cx.simulate_input(" end");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| **bar baz** end |");
 
     // Double-clicking plain text adjacent to bold/link selects balanced Markdown.
     for (cell_src, expected) in [

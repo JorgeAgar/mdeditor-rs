@@ -189,6 +189,9 @@ impl Cell {
     // Keep word selections and deletions in a formatted cell from eating one
     // side of a delimiter pair or a link URL while leaving its partner orphaned.
     pub(super) fn balance_word_edit(raw: &str, mut edit: Range<usize>) -> Range<usize> {
+        if edit.is_empty() {
+            return edit;
+        }
         let mut spans = markdown::edit_spans(raw);
         spans.sort_unstable_by_key(|s| s.outer.len());
         loop {
@@ -299,11 +302,45 @@ impl Cell {
                 let back = key == "left";
                 let at = Self::word_target(b, &range, back, false);
                 if shift {
+                    let raw = &b.text[range.clone()];
                     let local_anchor = b.anchor.saturating_sub(range.start);
-                    let local_target = at.saturating_sub(range.start);
-                    let lo = local_anchor.min(local_target);
-                    let hi = local_anchor.max(local_target);
-                    let balanced = Self::balance_word_edit(&b.text[range.clone()], lo..hi);
+                    let local_head = b.head.saturating_sub(range.start);
+                    let mut local_target = at.saturating_sub(range.start);
+                    let shrinking =
+                        (back && local_head > local_anchor) || (!back && local_head < local_anchor);
+                    let balance = |t: usize| {
+                        Self::balance_word_edit(raw, local_anchor.min(t)..local_anchor.max(t))
+                    };
+                    let mut balanced = balance(local_target);
+                    if shrinking && local_target != local_head {
+                        let moved = if back { balanced.end } else { balanced.start };
+                        if moved == local_head {
+                            let spans = markdown::edit_spans(raw);
+                            if back {
+                                if let Some(edge) = spans
+                                    .iter()
+                                    .filter(|s| {
+                                        s.outer.start < local_target && local_target <= s.outer.end
+                                    })
+                                    .map(|s| s.outer.start)
+                                    .min()
+                                {
+                                    local_target = edge.max(local_anchor);
+                                    balanced = balance(local_target);
+                                }
+                            } else if let Some(edge) = spans
+                                .iter()
+                                .filter(|s| {
+                                    s.outer.start <= local_target && local_target < s.outer.end
+                                })
+                                .map(|s| s.outer.end)
+                                .max()
+                            {
+                                local_target = edge.min(local_anchor);
+                                balanced = balance(local_target);
+                            }
+                        }
+                    }
                     if local_target <= local_anchor {
                         b.goto(range.start + balanced.end, false);
                         b.goto(range.start + balanced.start, true);
