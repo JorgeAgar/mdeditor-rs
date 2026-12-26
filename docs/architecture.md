@@ -671,7 +671,13 @@ When deleting all text in an outer table cell, the editor adds any missing
 outer pipe in the same undo step. Vim Visual and Ex deletions use the same
 cell operation when the selection exactly covers the cell. Row deletion and grid reordering use
 `fit_header` to match the separator width. Extra values are joined with
-escaped pipes so the promoted header retains their text.
+escaped pipes so the promoted header retains their text. `DisplayText::cell`
+maps escaped pipes (`\|`) onto the backslash byte (matching `<br>`) so clicks
+and word motions never split `\` from `|`, and cell word selections and
+deletions balance inline formatting markers instead of leaving orphaned
+delimiters or truncated link URLs. Multiline cells consult `Live::vertical`
+before switching rows on `Up`/`Down`, and `Shift+Click` / boundary
+`Shift+Arrow` stay in cell text mode when no adjacent cell is selected.
 
 `commands::quote_prefix` finds consecutive quote markers and preserves
 their original spacing. The input handler uses this prefix before applying

@@ -9,6 +9,9 @@ use std::ops::Range;
 pub(super) struct DisplayText {
     pub text: String,
     hidden: Vec<Range<usize>>,
+    // Hidden tails of atomic cell tokens (`<br>`, `\|`) that belong to the
+    // preceding visible character and must never be split by `source_before_marker`.
+    atomic: Vec<Range<usize>>,
     styles: Vec<(Range<usize>, u8)>,
     removed: Vec<usize>,
     // Display byte positions of each quote bar and its logical line end.
@@ -89,13 +92,23 @@ impl DisplayText {
         } else {
             Vec::new()
         };
+        let pipes: Vec<usize> = if cell {
+            raw.match_indices(r"\|").map(|(i, _)| i).collect()
+        } else {
+            Vec::new()
+        };
         if cell {
             for r in &brs {
                 out.hidden.push(r.start + 1..r.end);
+                out.atomic.push(r.start + 1..r.end);
             }
-            for (i, _) in raw.match_indices(r"\|") {
-                out.hidden.push(i..i + 1);
+            for &i in &pipes {
+                // Keep `\` as the displayed position (replaced with `|`) and hide
+                // `|`, matching `<br>`, so `source()` never lands between `\` and `|`.
+                out.hidden.push(i + 1..i + 2);
+                out.atomic.push(i + 1..i + 2);
             }
+            out.atomic.sort_unstable_by_key(|r| r.start);
         } else if raw.contains('>') || raw.contains("\r\n") {
             let mut start = 0;
             for line in raw.split('\n') {
@@ -179,9 +192,19 @@ impl DisplayText {
         }
         if cell {
             for r in &brs {
-                let pos = out.display(r.start);
-                if out.text[pos..].starts_with('<') {
-                    out.text.replace_range(pos..pos + 1, "\n");
+                if !out.hidden.iter().any(|h| h.contains(&r.start)) {
+                    let pos = out.display(r.start);
+                    if out.text[pos..].starts_with('<') {
+                        out.text.replace_range(pos..pos + 1, "\n");
+                    }
+                }
+            }
+            for &i in &pipes {
+                if !out.hidden.iter().any(|h| h.contains(&i)) {
+                    let pos = out.display(i);
+                    if out.text[pos..].starts_with('\\') {
+                        out.text.replace_range(pos..pos + 1, "|");
+                    }
                 }
             }
         }
@@ -229,6 +252,26 @@ impl DisplayText {
         let mut pos = at.min(self.text.len());
         for skip in &self.hidden {
             if skip.start > pos {
+                break;
+            }
+            pos += skip.len();
+        }
+        pos
+    }
+
+    /// Maps a display offset to a source offset, stopping before any hidden
+    /// formatting or link marker starting at `at`, while still advancing past
+    /// hidden tails of atomic cell tokens (`<br>`, `\|`).
+    pub fn source_before_marker(&self, at: usize) -> usize {
+        let mut pos = at.min(self.text.len());
+        for skip in &self.hidden {
+            if skip.start > pos {
+                break;
+            }
+            if skip.start == pos {
+                if let Some(a) = self.atomic.iter().find(|a| a.start == pos) {
+                    pos = a.end;
+                }
                 break;
             }
             pos += skip.len();
@@ -388,5 +431,41 @@ mod tests {
                 "empty link leaked underline style: {runs:?}"
             );
         }
+    }
+
+    #[test]
+    fn cell_escaped_pipe_and_formatted_markers_map_safely() {
+        // #81: `\|` keeps `\` as its display slot so source() never splits `\` and `|`.
+        let raw = r"a\|b";
+        let cell = DisplayText::cell(raw, &markdown::edit_spans(raw), None);
+        assert_eq!(cell.text, "a|b");
+        assert_eq!(cell.source(0), 0);
+        assert_eq!(cell.source(1), 1);
+        assert_eq!(cell.source(2), 3);
+        assert_eq!(cell.source(3), 4);
+        assert_eq!(cell.source_before_marker(1), 1);
+        assert_eq!(cell.source_before_marker(2), 3);
+
+        // #82: source_before_marker stops before closing markers while advancing past atomic tails.
+        let bold = "**bold** next";
+        let d = DisplayText::cell(bold, &markdown::edit_spans(bold), None);
+        assert_eq!(d.text, "bold next");
+        assert_eq!(d.source(0), 2);
+        assert_eq!(d.source_before_marker(4), 6);
+        assert_eq!(d.source(4), 8);
+
+        let link = "[example](https://example.com) ok";
+        let d = DisplayText::cell(link, &markdown::edit_spans(link), None);
+        assert_eq!(d.text, "example ok");
+        assert_eq!(d.source(0), 1);
+        assert_eq!(d.source_before_marker(7), 8);
+
+        let pipe_in_bold = r"**a\|** next";
+        let d = DisplayText::cell(pipe_in_bold, &markdown::edit_spans(pipe_in_bold), None);
+        assert_eq!(d.text, "a| next");
+        assert_eq!(d.source(0), 2);
+        assert_eq!(d.source_before_marker(1), 3);
+        assert_eq!(d.source_before_marker(2), 5);
+        assert_eq!(d.source(2), 7);
     }
 }
