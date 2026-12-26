@@ -6,7 +6,61 @@ use std::{
     process::{Command, Stdio},
 };
 
+const PDF_ERROR: &str = "PDF export failed:";
+
 impl Viewer {
+    pub(super) fn show_pdf_toast(&mut self, cx: &mut Context<Self>) {
+        // Replacing the task cancels the previous dismissal timer.
+        self.pdf_toast = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            this.update(cx, |this, cx| {
+                this.pdf_toast = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn render_pdf_toast(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use settings::ToastPosition::*;
+        let toast = div().absolute();
+        let toast = match self.prefs.toast_position {
+            TopLeft => toast.top_4().left_4(),
+            TopRight => toast.top_4().right_4(),
+            BottomLeft => toast.bottom_4().left_4(),
+            BottomRight => toast.bottom_4().right_4(),
+        };
+        toast
+            .id("pdf-toast")
+            .debug_selector(|| "pdf-toast".into())
+            .occlude()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .rounded_lg()
+            .shadow_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.bg)
+            .text_color(theme.fg)
+            .text_size(px(14.))
+            .child(div().text_color(theme.tip).child("✓"))
+            .child("PDF exported")
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pdf_toast = None;
+                cx.notify();
+            }))
+    }
+
     pub(super) fn export_pdf(&mut self, cx: &mut Context<Self>) {
         if self.tabs.active().is_none() {
             return;
@@ -15,7 +69,7 @@ impl Viewer {
             Ok(helper) => helper,
             Err(e) => {
                 if let Some(tab) = self.tabs.active_mut() {
-                    tab.warning = Some(format!("PDF export failed: {e}").into());
+                    tab.warning = Some(format!("{PDF_ERROR} {e}").into());
                     cx.notify();
                 }
                 return;
@@ -66,17 +120,37 @@ impl Viewer {
                 _ => Err(io::Error::other("Could not open the save dialog")),
             };
             this.update(cx, |this, cx| {
-                if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.warning = Some(match result {
-                        Ok(()) => "PDF exported".into(),
-                        Err(e) => format!("PDF export failed: {e}").into(),
-                    });
-                    cx.notify();
-                }
+                this.finish_pdf_export(id, result, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    pub(super) fn finish_pdf_export(
+        &mut self,
+        id: u64,
+        result: io::Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            match result {
+                Ok(()) => {
+                    if tab
+                        .warning
+                        .as_ref()
+                        .is_some_and(|w| w.starts_with(PDF_ERROR))
+                    {
+                        tab.warning = None;
+                    }
+                    self.show_pdf_toast(cx);
+                }
+                Err(e) => {
+                    tab.warning = Some(format!("{PDF_ERROR} {e}").into());
+                    cx.notify();
+                }
+            }
+        }
     }
 }
 

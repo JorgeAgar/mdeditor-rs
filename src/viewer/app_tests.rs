@@ -6880,19 +6880,17 @@ fn export_unsaved_draft_with_standalone_helper() {
     cx.simulate_new_path_selection(|_| Some(pdf.clone()));
     for _ in 0..1000 {
         cx.run_until_parked();
-        if with_tab(&v, cx, |tab| tab.warning.is_some()) {
+        if cx.debug_bounds("pdf-toast").is_some() {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     with_tab(&v, cx, |tab| {
-        assert_eq!(
-            tab.warning.as_ref().map(|s| s.as_ref()),
-            Some("PDF exported")
-        );
+        assert!(tab.warning.is_none());
         assert!(tab.dirty());
         assert_eq!(tab.editor.as_ref().unwrap().buffer.text, "# Unsaved Bogotá");
     });
+    assert!(cx.debug_bounds("pdf-toast").is_some());
     assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF-"));
 }
 
@@ -7374,4 +7372,85 @@ fn select_all_replaces_entire_single_block_documents() {
     cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
     cx.simulate_input("done");
     assert_eq!(buffer_text(&v, cx), "done");
+}
+
+#[test]
+fn pdf_toast_position_persists_and_dismissal_restarts() {
+    let dir = TempDir::new("toast-position");
+    let path = dir.join("settings.json");
+    let (v, cx) = open_docs(&["document"]);
+    v.update(cx, |v, cx| {
+        v.prefs = Preferences::read(Some(path.clone()));
+        v.finish_pdf_export(v.tabs.active().unwrap().id, Ok(()), cx);
+    });
+    cx.run_until_parked();
+    let default = cx.debug_bounds("pdf-toast").unwrap();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    v.update(cx, |v, cx| v.show_pdf_toast(cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| v.read(cx).pdf_toast.is_some()));
+    cx.executor().advance_clock(Duration::from_millis(1001));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| v.read(cx).pdf_toast.is_none()));
+
+    for (key, left, top) in [
+        ("top-left", true, true),
+        ("top-right", false, true),
+        ("bottom-left", true, false),
+        ("bottom-right", false, false),
+    ] {
+        cx.dispatch_action(Settings);
+        let choice = cx.debug_bounds(key).unwrap();
+        settings_click(cx, key);
+        assert_eq!(cx.debug_bounds("selected-toast-position"), Some(choice));
+        settings_click(cx, "save-settings");
+        v.update(cx, |v, cx| {
+            v.prefs = Preferences::read(Some(path.clone()));
+            v.finish_pdf_export(v.tabs.active().unwrap().id, Ok(()), cx);
+        });
+        cx.run_until_parked();
+        let toast = cx.debug_bounds("pdf-toast").unwrap();
+        assert!(
+            toast.top() > cx.debug_bounds("tab-strip").unwrap().bottom(),
+            "{key}"
+        );
+        assert_eq!(toast.origin.x < default.origin.x, left);
+        assert_eq!(toast.origin.y < default.origin.y, top);
+        settings_click(cx, "pdf-toast");
+        assert!(cx.update(|_, cx| v.read(cx).pdf_toast.is_none()));
+    }
+}
+
+#[test]
+fn pdf_success_only_clears_an_export_error() {
+    let (v, cx) = open_docs(&["one", "two"]);
+    v.update(cx, |v, cx| {
+        let id = v.tabs.active().unwrap().id;
+        v.finish_pdf_export(id, Err(std::io::Error::other("failed")), cx);
+        assert!(v.pdf_toast.is_none());
+        assert_eq!(
+            v.tabs
+                .active()
+                .unwrap()
+                .warning
+                .as_ref()
+                .map(|s| s.as_ref()),
+            Some("PDF export failed: failed")
+        );
+        v.finish_pdf_export(id, Ok(()), cx);
+        assert!(v.tabs.active().unwrap().warning.is_none());
+        v.tabs.active_mut().unwrap().warning = Some("Save failed".into());
+        v.finish_pdf_export(id, Ok(()), cx);
+        assert_eq!(
+            v.tabs
+                .active()
+                .unwrap()
+                .warning
+                .as_ref()
+                .map(|s| s.as_ref()),
+            Some("Save failed")
+        );
+    });
 }

@@ -156,3 +156,25 @@ fn copied_code_keeps_the_original_characters() {
     assert!(joined.contains(&line), "{text}");
     assert!(joined.contains(&chain), "{text}");
 }
+
+#[test]
+fn pdf_index_and_return_link_point_to_named_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("index.md"),
+        "## Índice\n\n- [Rust](#rust)\n- [Missing](#absent)\n\n## Rust\n\n[Volver](#índice)\n",
+    )
+    .unwrap();
+    let result = cli()
+        .current_dir(dir.path())
+        .args(["index.md", "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    let pdf = String::from_utf8_lossy(&result.stdout);
+    // Outline bookmarks also have /Dest entries, but only annotations are clickable.
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 2);
+    assert!(pdf.contains("/Dest (rust)"));
+    assert!(pdf.contains("/Dest <C3AD6E64696365>")); // UTF-8 for índice
+    assert!(pdf.contains("/Dests <<"));
+}

@@ -714,6 +714,7 @@ pub struct Viewer {
     menu: Option<Point<Pixels>>,
     completion: Option<Box<completion::Completion>>,
     open_error: bool,
+    pdf_toast: Option<gpui::Task<()>>,
     /// Code block whose copy button is showing the "copied" check mark (`Tab::id`, block `Key`).
     copied_code: Option<(u64, selection::Key)>,
     copied_code_task: Option<gpui::Task<()>>,
@@ -773,6 +774,7 @@ impl Viewer {
             menu: None,
             completion: Default::default(),
             open_error: false,
+            pdf_toast: None,
             copied_code: None,
             copied_code_task: None,
         };
@@ -2064,6 +2066,9 @@ impl Render for Viewer {
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::grid_release))
                     .child(content)
                     .children(scrollbar)
+                    .when(self.pdf_toast.is_some(), |d| {
+                        d.child(self.render_pdf_toast(theme, cx))
+                    })
                     .when(self.thumb_drag.is_some(), |d| {
                         d.child(self.track_thumb_drag(cx))
                     })

@@ -195,12 +195,29 @@ impl Default for TabLimit {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum ToastPosition {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+const CORNERS: [(&str, &str, ToastPosition); 4] = [
+    ("top-left", "Top left", ToastPosition::TopLeft),
+    ("top-right", "Top right", ToastPosition::TopRight),
+    ("bottom-left", "Bottom left", ToastPosition::BottomLeft),
+    ("bottom-right", "Bottom right", ToastPosition::BottomRight),
+];
+
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Preferences {
     path: Option<PathBuf>,
     pub(crate) ui_font: Option<String>,
     pub(crate) mono_font: Option<String>,
     theme: Option<bool>, // None follows the system, true is dark.
+    pub(super) toast_position: ToastPosition,
     vim: bool,
     zoom: Zoom,
     tab_limit: TabLimit,
@@ -310,6 +327,12 @@ impl Preferences {
         };
         p.ui_font = data["ui_font"].as_str().map(str::to_owned);
         p.mono_font = data["mono_font"].as_str().map(str::to_owned);
+        if let Some((_, _, position)) = CORNERS
+            .iter()
+            .find(|(key, _, _)| data["toast_position"] == *key)
+        {
+            p.toast_position = *position;
+        }
         p.theme = match data["theme"].as_str() {
             Some("light") => Some(false),
             Some("dark") => Some(true),
@@ -405,6 +428,7 @@ impl Preferences {
             &file,
             &serde_json::json!({
                 "theme": theme,
+                "toast_position": CORNERS.iter().find(|(_, _, pos)| *pos == self.toast_position).unwrap().0,
                 "ui_font": self.ui_font,
                 "mono_font": self.mono_font,
                 "zoom": self.zoom.0,
@@ -706,6 +730,21 @@ impl Viewer {
                 )),
             );
         }
+        let mut positions = div().flex().flex_wrap().gap_1();
+        for (key, label, position) in CORNERS {
+            let selected = p.draft.toast_position == position;
+            positions = positions.child(
+                button(key, label, selected)
+                    .when(selected, |b| {
+                        b.debug_selector(|| "selected-toast-position".into())
+                    })
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.panel.as_mut().unwrap().draft.toast_position = position;
+                        cx.notify();
+                    })),
+            );
+        }
         let zoom_button = |id, label, value| {
             button(id, label, false).on_click(cx.listener(move |this, _, _, cx| {
                 this.panel.as_mut().unwrap().draft.zoom = value;
@@ -779,8 +818,15 @@ impl Viewer {
                 .overflow_y_scroll()
                 .px_5()
                 .py_2()
-                .child(row().py_2().child("Theme").child(themes))
-                .child(row().py_2().child("Zoom").child(zoom))
+                .child(row().py_1().child("Theme").child(themes))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .py_1()
+                        .child("PDF notification")
+                        .child(positions),
+                )
+                .child(row().py_1().child("Zoom").child(zoom))
                 .child(font_row(
                     "ui-font",
                     "Reading & interface font",
@@ -793,8 +839,8 @@ impl Viewer {
                     true,
                     &p.draft.mono_font,
                 ))
-                .child(row().py_2().child("Tab title length").child(tab_limit))
-                .child(row().py_2().child("Vim mode").child(
+                .child(row().py_1().child("Tab title length").child(tab_limit))
+                .child(row().py_1().child("Vim mode").child(
                     button("vim", if vim { "On" } else { "Off" }, vim).on_click(cx.listener(
                         |this, _, _, cx| {
                             let p = this.panel.as_mut().unwrap();
