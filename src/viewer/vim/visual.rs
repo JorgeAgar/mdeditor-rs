@@ -103,7 +103,13 @@ impl State {
         }
     }
 
-    pub(super) fn apply_visual(&mut self, b: &mut Buffer, key: &str, reg: &mut Register) {
+    pub(super) fn apply_visual(
+        &mut self,
+        b: &mut Buffer,
+        key: &str,
+        reg: &mut Register,
+        live: Option<&live::Live>,
+    ) {
         let sel = self.visual.unwrap();
         let kind = sel.kind;
         let rows = self.rows(b);
@@ -188,7 +194,16 @@ impl State {
                         pos = r.end;
                     }
                 }
-                b.edit(span.clone(), &value);
+                if value.is_empty()
+                    && let Some(live) = live
+                    && let Some(cell) = live.cell
+                    && span == live.range
+                {
+                    cell.delete(b, live.range.clone(), span.clone());
+                    span.start = b.head;
+                } else {
+                    b.edit(span.clone(), &value);
+                }
             }
             if key == "c" {
                 self.insert = Some(super::Insertion::new(b, span.start));
@@ -205,11 +220,17 @@ impl State {
         b.goto(dest, false);
     }
 
-    pub(super) fn ex(&mut self, b: &mut Buffer, cmd: &str, reg: &mut Register) -> bool {
+    pub(super) fn ex(
+        &mut self,
+        b: &mut Buffer,
+        cmd: &str,
+        reg: &mut Register,
+        live: Option<&live::Live>,
+    ) -> bool {
         let visual = self.visual.is_some();
         let rows = self.rows(b);
         if visual && matches!(cmd, "d" | "y" | ">" | "<") {
-            self.apply_visual(b, cmd, reg);
+            self.apply_visual(b, cmd, reg, live);
             return true;
         }
         self.leave_visual(b);

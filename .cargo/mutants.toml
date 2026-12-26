@@ -3,6 +3,10 @@
 # so those explicit exclusions remain listed/reported until the tool is fixed.
 # Exact mutation names keep exclusions scoped to reviewed equivalent substitutions.
 exclude_re = [
+    # At equal width split_off returns only the last heading. Joining one
+    # value adds no separator, so the resulting header is identical.
+    '^src/viewer/table\.rs:399:20: replace > with >= in fit_header$',
+
 
     # At exactly the print bound (with the other side within bounds),
     # thumbnail keeps the original dimensions and maps each pixel to itself.

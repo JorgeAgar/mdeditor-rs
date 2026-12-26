@@ -650,6 +650,12 @@ offsets even where the display hides syntax. The two selection endpoints
 map back to rendered positions when a selection spans multiple rows.
 The list still draws only the visible rows.
 
+When deleting all text in an outer table cell, the editor adds any missing
+outer pipe in the same undo step. Vim Visual and Ex deletions use the same
+cell operation when the selection exactly covers the cell. Row deletion and grid reordering use
+`fit_header` to match the separator width. Extra values are joined with
+escaped pipes so the promoted header retains their text.
+
 `commands::quote_prefix` finds consecutive quote markers and preserves
 their original spacing. The input handler uses this prefix before applying
 list continuation rules. An empty quote steps back one level and inserts
@@ -661,8 +667,11 @@ or after the closing line. The search uses the boundary of the active chunk
 so blank lines in the code do not change which fence it crosses.
 For fenced code, `viewer/code.rs` maps each preview chunk to the source
 lines inside the fences. `Buffer::virtual_line` records a missing line
-between adjacent fences or after a closing fence at EOF. The first insertion
-creates the line in the same undo step. Moving the caret leaves the source
+between adjacent fences or after a closing fence or table at EOF. Vim keeps
+the virtual caret at EOF. For a table, Up targets the last physical row
+because there is no closing fence to skip. The first insertion creates the
+line in the same undo step. Wrapping uses the post-edit caret to account for
+the inserted LF or CRLF. Moving the caret leaves the source
 untouched. The last edit records whether it touched a line break so the
 viewer can rebuild chunk boundaries when needed. For inline edits the viewer
 checks the changed lines for possible closing fences. A candidate triggers

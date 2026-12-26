@@ -2290,8 +2290,9 @@ fn a_step_back_from_an_edge_is_not_absorbed() {
     // One line (32 px) up aims 8 px past the top; one frame later the glide
     // is still on its way...
     wheel_now(&v, cx, 1.);
+    // Measure from the event, excluding time spent scheduling the test.
     let going = with_tab(&v, cx, |tab| {
-        tab.advance_motion(Instant::now() + Duration::from_millis(16))
+        tab.advance_motion(tab.motion.glide_start() + Duration::from_millis(16))
     });
     assert!(going);
     let mid = scrolled_px(&v, cx);
@@ -5979,6 +5980,72 @@ fn short_gfm_table_row_supports_clicking_and_tabbing_into_missing_cells() {
 }
 
 #[test]
+fn compact_table_vim_visual_deletion() {
+    for keys in ["w v d i", "w v c", "w v shift-; d enter i"] {
+        let (v, cx, _dir) = vim_preview_doc("A|B\n---|---\nfoo|bar");
+        cx.simulate_keystrokes(keys);
+        cx.simulate_input("C");
+        assert_eq!(buffer_text(&v, cx), "A| C|\n---|---\nfoo|bar", "{keys}");
+    }
+}
+
+#[test]
+fn compact_table_refill_without_padding() {
+    let src = "A|B\n---|---\nfoo|bar";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    cx.simulate_keystrokes("i tab backspace");
+    cx.simulate_input("C");
+    assert_eq!(buffer_text(&v, cx), "A| C|\n---|---\nfoo|bar");
+}
+
+#[test]
+fn compact_table_clearing_keeps_columns() {
+    for (at, key, row, expected) in [
+        ("A", "delete", 0, ["", "B"]),
+        ("B", "end backspace", 0, ["A", ""]),
+        ("foo", "delete", 2, ["oo", "bar"]),
+        ("foo", "ctrl-delete", 2, ["", "bar"]),
+        ("bar", "ctrl-a backspace", 2, ["foo", ""]),
+        ("foo", "ctrl-a ctrl-x", 2, ["", "bar"]),
+    ] {
+        let src = "A | B\n--- | ---\nfoo | bar";
+        let dir = TempDir::new("compact-table");
+        let path = dir.join("table.md");
+        std::fs::write(&path, src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        v.update(cx, |v, cx| {
+            let t = v.tabs.active_mut().unwrap();
+            assert!(t.ensure_editor());
+            t.activate(src.find(at).unwrap(), true);
+            cx.notify();
+        });
+        cx.simulate_keystrokes(key);
+        let text = buffer_text(&v, cx);
+        let line = text.lines().nth(row).unwrap();
+        assert_eq!(
+            markdown::table_cells(line)
+                .into_iter()
+                .map(|r| &line[r])
+                .collect::<Vec<_>>(),
+            expected,
+            "{key}: {text}"
+        );
+        assert!(matches!(
+            markdown::parse_editor(&text).blocks.as_slice(),
+            [Block::Table { .. }]
+        ));
+        let col = usize::from(matches!(at, "B" | "bar"));
+        with_tab(&v, cx, |t| {
+            let live = t.live().unwrap();
+            assert_eq!(live.cell.unwrap().col, col);
+            assert_eq!(t.editor.as_ref().unwrap().buffer.head, live.range.start);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(buffer_text(&v, cx), src);
+    }
+}
+
+#[test]
 fn table_cell_word_shortcuts_inline_br_escaping_and_ime_stay_intact() {
     let dir = TempDir::new("table-cell-edge");
     let path = dir.join("cells.md");
@@ -6464,6 +6531,25 @@ fn preview_word_fence_boundaries() {
             assert_eq!(b.head, src.find(dest).unwrap(), "{keys}");
             assert!(b.selection().is_empty(), "{keys}");
         });
+    }
+}
+
+#[test]
+fn preview_fence_to_heading() {
+    for (keys, dest) in [
+        ("w", "Título"),
+        ("shift-w", "Título"),
+        ("e e", "o"),
+        ("shift-e shift-e", "o"),
+    ] {
+        let src = "```rust\nfoo\n```\n\n# Título";
+        let (v, cx, _dir) = vim_preview_doc(src);
+        cx.simulate_keystrokes(keys);
+        assert_eq!(
+            with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+            src.rfind(dest).unwrap(),
+            "{keys}"
+        );
     }
 }
 
@@ -7577,4 +7663,69 @@ fn pdf_success_only_clears_an_export_error() {
             Some("Save failed")
         );
     });
+}
+
+#[test]
+fn virtual_eof_only_up_after_tables_uses_the_previous_character() {
+    for (src, keys, table) in [
+        ("```\nlong code line\n```", "i down", false),
+        ("| A | B |\n| - | - |\n| 1 | 2 |", "i down down", true),
+    ] {
+        let (v, cx, _dir) = vim_preview_doc(src);
+        cx.simulate_keystrokes(keys);
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            let live = t.live().unwrap();
+            assert!(live.trailing);
+            assert_ne!(live.vertical(b, 0), Some(b.previous()));
+            assert_eq!(live.vertical(b, -1), table.then(|| b.previous()));
+        });
+        cx.simulate_keystrokes("ctrl-b");
+        cx.simulate_input("x");
+        assert_eq!(buffer_text(&v, cx), format!("{src}\n**x**"));
+    }
+}
+
+#[test]
+fn virtual_eof_vim_navigation() {
+    for (src, keys) in [
+        ("```\ncode\n```", "j"),
+        ("| A | B |\n| - | - |\n| 1 | 2 |", "j j"),
+    ] {
+        let (v, cx, _dir) = vim_preview_doc(src);
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("w i");
+        cx.simulate_input("x");
+        assert_eq!(buffer_text(&v, cx), format!("{src}\nx"));
+    }
+}
+
+#[test]
+fn virtual_eof_up_returns_to_final_table_row() {
+    let src = "| A | B |\n| - | - |\n| 1 | 2 |";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    cx.simulate_keystrokes("i down down up");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 1);
+    assert_eq!(buffer_text(&v, cx), src);
+}
+
+#[test]
+fn virtual_eof_formatting() {
+    for nl in ["\n", "\r\n"] {
+        for (key, expected) in [("ctrl-b", "**x**"), ("ctrl-i", "*x*"), ("ctrl-k", "[x]()")] {
+            let src = format!("```{nl}code{nl}```");
+            let dir = TempDir::new("virtual-format");
+            let path = dir.join("note.md");
+            std::fs::write(&path, &src).unwrap();
+            let (v, cx) = open(vec![load(path)]);
+            let row = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap());
+            cx.simulate_click(
+                point(row.center().x, row.bottom() + px(40.)),
+                Default::default(),
+            );
+            cx.simulate_keystrokes(key);
+            cx.simulate_input("x");
+            assert_eq!(buffer_text(&v, cx), format!("{src}{nl}{expected}"));
+        }
+    }
 }

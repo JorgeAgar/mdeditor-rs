@@ -144,7 +144,14 @@ impl State {
         active
     }
 
-    fn run(&mut self, b: &mut Buffer, key: &str, page: isize, reg: &mut Register) {
+    fn run(
+        &mut self,
+        b: &mut Buffer,
+        key: &str,
+        page: isize,
+        reg: &mut Register,
+        live: Option<&live::Live>,
+    ) {
         if key == "." {
             if !self.repeat.is_empty() {
                 let typed = self.typed.clone();
@@ -152,7 +159,7 @@ impl State {
                 if let Some(shape) = self.repeat_selection {
                     self.restore_shape(b, shape);
                 }
-                self.run(b, &self.repeat.clone(), page, reg);
+                self.run(b, &self.repeat.clone(), page, reg, live);
                 if self.insert.is_some() {
                     let range = overwrite(b, &typed, self.replace);
                     b.edit(range, &typed);
@@ -199,7 +206,7 @@ impl State {
             _ if self.visual.is_some()
                 && matches!(key, "x" | "d" | "y" | "c" | "u" | "U" | ">" | "<") =>
             {
-                self.apply_visual(b, key, reg);
+                self.apply_visual(b, key, reg, live);
                 return;
             }
             "g" | "d" | "c" | "y" | "r" => {
@@ -468,7 +475,12 @@ impl Viewer {
                         "w" => self.save(false, window, cx),
                         "q" => self.close_tab(self.tabs.active_index(), cx),
                         _ => {
-                            if !ed.vim.ex(&mut ed.buffer, &cmd, &mut self.vim_register) {
+                            if !ed.vim.ex(
+                                &mut ed.buffer,
+                                &cmd,
+                                &mut self.vim_register,
+                                ed.live.as_ref(),
+                            ) {
                                 self.tabs.active_mut().unwrap().warning =
                                     Some(format!("Unknown Vim command: {cmd}").into());
                             }
@@ -543,6 +555,7 @@ impl Viewer {
                 self.editor_key(arrow, Default::default(), window, cx);
                 if matches!(key.as_str(), "j" | "k")
                     && let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut())
+                    && ed.buffer.virtual_line.is_none()
                     && ed.live.as_ref().is_none_or(|l| l.cell.is_none())
                 {
                     let b = &mut ed.buffer;
@@ -563,25 +576,41 @@ impl Viewer {
                     let target = at.min(last(b, b.row(at)));
                     b.goto(target, false);
                     self.reveal_caret();
-                    // A neighboring fence can itself be the next source word.
-                    // Activation clamps it to the adjacent editable body.
+                    // Resolve the destination in the newly activated row. A
+                    // source word may be a hidden fence or a Markdown prefix.
                     if let Some(ed) = self.editor()
                         && let Some(live) = &ed.live
-                        && live.code.is_some()
-                        && !live.range.contains(&target)
+                        && (live.code.is_none() || !live.range.contains(&target))
                     {
                         let b = &mut ed.buffer;
-                        let body = &b.text[live.range.clone()];
-                        let offset = match key.as_str() {
-                            "b" | "B" => motion::word(body, body.len(), &key),
-                            "e" | "E" => motion::first_word_end(body, &key),
-                            _ => body.len() - body.trim_start().len(),
+                        let back = matches!(key.as_str(), "b" | "B");
+                        let display = live.word_display(b);
+                        let text = &display.text;
+                        let offset = if back {
+                            motion::word(text, text.len(), &key)
+                        } else {
+                            let prefix = if live.code.is_none() && live.cell.is_none() {
+                                live::rendered_prefix(&b.text[live.range.clone()])
+                            } else {
+                                0
+                            };
+                            let start = display.display(prefix);
+                            let body = &text[start..];
+                            start
+                                + if matches!(key.as_str(), "e" | "E") {
+                                    motion::first_word_end(body, &key)
+                                } else {
+                                    body.len() - body.trim_start().len()
+                                }
                         };
-                        b.goto(live.range.start + offset, false);
+                        b.goto(live.range.start + display.source(offset), false);
                     }
                     return true;
                 }
                 let b = &mut ed.buffer;
+                if b.virtual_line.is_some() && !matches!(key.as_str(), "b" | "B") {
+                    return true;
+                }
                 let range = live.range.clone();
                 let display = live.word_display(b);
                 let from = display.display(b.head - range.start);
@@ -677,8 +706,13 @@ impl Viewer {
         let ed = self.tabs.active_mut().unwrap().editor.as_mut().unwrap();
         let yank = matches!(key.as_str(), "yy" | "Y" | "yw" | "y$")
             || key == "y" && ed.vim.visual.is_some();
-        ed.vim
-            .run(&mut ed.buffer, &key, page, &mut self.vim_register);
+        ed.vim.run(
+            &mut ed.buffer,
+            &key,
+            page,
+            &mut self.vim_register,
+            ed.live.as_ref(),
+        );
         if yank {
             cx.write_to_clipboard(ClipboardItem::new_string(self.vim_register.text.clone()));
         }
@@ -798,9 +832,9 @@ mod tests {
                 let range = overwrite(&b, key, state.replace);
                 b.edit(range, key);
             } else if let Some(cmd) = key.strip_prefix(':') {
-                assert!(state.ex(&mut b, cmd, &mut reg));
+                assert!(state.ex(&mut b, cmd, &mut reg, None));
             } else {
-                state.run(&mut b, key, 4, &mut reg);
+                state.run(&mut b, key, 4, &mut reg, None);
             }
         }
         (b.text, b.head)
@@ -872,7 +906,7 @@ mod tests {
         let mut b = Buffer::new(String::new());
         let mut state = State::default();
         let mut reg = Register::default();
-        state.run(&mut b, "i", 4, &mut reg);
+        state.run(&mut b, "i", 4, &mut reg, None);
         for ch in ["h", "e", "l", "x"] {
             b.type_text(ch);
         }
@@ -882,18 +916,18 @@ mod tests {
         }
         state.escape(&mut b);
         assert_eq!(b.text, "hello");
-        state.run(&mut b, "u", 4, &mut reg);
+        state.run(&mut b, "u", 4, &mut reg, None);
         assert_eq!(b.text, "");
 
         let mut b = Buffer::new(String::new());
         let mut state = State::default();
-        state.run(&mut b, "i", 4, &mut reg);
+        state.run(&mut b, "i", 4, &mut reg, None);
         for ch in ["(", "h", "i"] {
             b.type_text(ch);
         }
         state.escape(&mut b);
         assert_eq!(b.text, "(hi)");
-        state.run(&mut b, "u", 4, &mut reg);
+        state.run(&mut b, "u", 4, &mut reg, None);
         assert_eq!(b.text, "");
     }
 
@@ -916,7 +950,7 @@ mod tests {
                 if *key == "esc" {
                     state.escape(&mut b);
                 } else {
-                    state.run(&mut b, key, 4, &mut reg);
+                    state.run(&mut b, key, 4, &mut reg, None);
                 }
             }
             assert_eq!(b.text, "abcdef", "{keys:?}");
@@ -944,8 +978,8 @@ mod tests {
             kind: Kind::Block,
             crlf: false,
         };
-        state.run(&mut b, "l", 4, &mut reg);
-        state.run(&mut b, "P", 4, &mut reg);
+        state.run(&mut b, "l", 4, &mut reg, None);
+        state.run(&mut b, "P", 4, &mut reg, None);
         assert_eq!(b.text, "é1bcde\n 2");
     }
 }

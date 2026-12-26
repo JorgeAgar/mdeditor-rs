@@ -54,6 +54,14 @@ enum Anim {
 }
 
 impl Motion {
+    #[cfg(test)]
+    pub(crate) fn glide_start(&self) -> Instant {
+        let Some(Anim::Glide { start, .. }) = self.anim else {
+            panic!("expected an active scroll glide");
+        };
+        start
+    }
+
     /// A wheel step of `dy` pixels: glides there, on top of what's left of
     /// the running glide either way, so fast spins add up and a step back
     /// returns exactly to where the first started (like GPUI's own handler,

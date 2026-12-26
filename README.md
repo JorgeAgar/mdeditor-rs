@@ -48,7 +48,9 @@ list markers as literal text.
 In Preview, click inside a fenced code block to edit it with syntax
 highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
 one, and Markdown characters stay literal. Arrow keys skip the fences.
-Press **Down** on the final line to continue writing below the block.
+Press **Down** (Vim **j**) at the end of a code block or table to continue
+writing below it. **Up** returns to the last row. Formatting shortcuts work
+on the new line before you type.
 Typing a closing fence immediately restores Markdown formatting below it.
 The closing line stays editable until you leave it. Press **Enter** there
 to start a line outside the block. Use **Source** to edit hidden fences
@@ -70,6 +72,10 @@ Hover over a row or the header to reveal the dotted handles. Click the
 handle on the left to select a row or the one above a column to select it.
 Drag a handle to move the row or column to the highlighted boundary.
 Column alignment moves with the column.
+Clearing an edge cell adds an outer pipe when needed to keep columns in place,
+including when you delete the cell text in Vim Visual mode.
+When you promote a row to the header, missing cells stay empty and extra
+values share the last heading, separated by literal pipes.
 
 Drag across cells or **Shift+click** another cell to select a rectangle.
 **Shift+Arrow** extends the rectangle from a cell boundary. Copy and cut

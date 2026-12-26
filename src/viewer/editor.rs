@@ -532,7 +532,7 @@ impl Viewer {
                             b.text[sel.clone()].into(),
                         ));
                         if key == "x" {
-                            b.edit(sel, "");
+                            delete_range(b, ed.live.as_ref(), sel);
                         }
                     }
                 }
@@ -764,6 +764,16 @@ fn delete_key(b: &mut Buffer, live: Option<&super::live::Live>, key: &str, word:
             b.goto(b.previous(), false);
         }
     } else if !protected {
+        delete_range(b, live, range);
+    }
+}
+
+fn delete_range(b: &mut Buffer, live: Option<&super::live::Live>, range: Range<usize>) {
+    if let Some(live) = live
+        && let Some(cell) = live.cell
+    {
+        cell.delete(b, live.range.clone(), range);
+    } else {
         b.edit(range, "");
     }
 }
