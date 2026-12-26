@@ -6782,6 +6782,41 @@ fn long_tab_path_wraps_inside_a_narrow_window() {
 }
 
 #[test]
+fn settings_menus_intercept_outside_clicks_and_scroll() {
+    let (v, cx) = open_docs(&["a.md"]);
+    for id in ["theme-select", "toast-select", "ui-font", "mono-font"] {
+        cx.dispatch_action(Settings);
+        settings_click(cx, id);
+        settings_click(cx, "cancel-settings");
+        assert!(cx.update(|_, cx| v.read(cx).panel.is_some()));
+        settings_click(cx, id);
+        let position = cx.debug_bounds("settings-version").unwrap().center();
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-180.))),
+            ..Default::default()
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
+    }
+}
+
+#[test]
+fn font_menu_stays_above_low_trigger_in_short_window() {
+    let (v, cx) = open_docs(&["a.md"]);
+    cx.simulate_resize(size(px(600.), px(400.)));
+    cx.dispatch_action(Settings);
+    settings_click(cx, "mono-font");
+    let trigger = cx.debug_bounds("mono-font").unwrap();
+    let menu = cx.debug_bounds("font-menu").unwrap();
+    assert_eq!(menu.bottom(), trigger.top());
+    assert!(menu.top() >= px(0.));
+    cx.simulate_resize(size(px(320.), px(240.)));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
+}
+
+#[test]
 fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     let (v, cx) = open_docs(&["a.md"]);
     cx.update(|_, cx| export::set_test_helper(cx, Some(PathBuf::from("mdeditor-pdf"))));

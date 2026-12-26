@@ -112,7 +112,8 @@ edits. Reloading unchanged Markdown keeps the current view and undo history.
 ### Fonts and PDF (experimental)
 
 - Open **Settings** (gear), choose **Reading & interface font** or **Source & code font**,
-  then type to filter installed families in the dropdown. Esc closes the list
+  then type to filter installed families in the dropdown. Each search starts
+  at the top of the list. Esc closes the list
   without leaving Settings. The selectors shorten long names to fit.
   Click a name and choose **Save**. **Automatic**
   restores the environment overrides and platform defaults.
@@ -185,7 +186,8 @@ mdeditor-pdf - --base-dir examples --font "Inter" --code-font "JetBrains Mono" -
 Click the gear in the tab bar or press **Ctrl+,** (**Cmd+,** on macOS).
 The Settings header shows the app version on release builds and `preview build`
 otherwise. Use the **Theme** and **PDF notification** dropdowns to preview a
-theme and choose a notification corner. Esc closes an open dropdown.
+theme and choose a notification corner. Esc, clicking outside or scrolling
+outside closes the menu without activating another setting.
 Choose **Save** to keep changes
 across launches. **Cancel** restores the previous theme. Click a keybind and
 press a new shortcut to reassign it. Esc cancels recording and **Reset all**

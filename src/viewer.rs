@@ -1649,6 +1649,9 @@ impl Render for Viewer {
 
         // The document's size: the window minus the tab bar.
         let win_size = window.viewport_size();
+        if let Some(panel) = &mut self.panel {
+            panel.check_menu_bounds(win_size);
+        }
         // Reveal on activation and geometry changes only. Ordinary redraws
         // must not undo a horizontal scroll to a different tab.
         let target = self
