@@ -6445,6 +6445,29 @@ fn vim_preview_visual_keeps_formatting_and_edits_columns() {
 }
 
 #[test]
+fn preview_word_fence_boundaries() {
+    let src = "```rust\nfoo\n```\n```python\nbar\n```";
+    for (keys, dest) in [
+        ("i ctrl-left", "foo"),
+        ("i ctrl-shift-left", "foo"),
+        ("w", "bar"),
+        ("shift-w", "bar"),
+        ("w b", "foo"),
+        ("shift-w shift-b", "foo"),
+        ("e e", "r\n```"),
+        ("shift-e shift-e", "r\n```"),
+    ] {
+        let (v, cx, _dir) = vim_preview_doc(src);
+        cx.simulate_keystrokes(keys);
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            assert_eq!(b.head, src.find(dest).unwrap(), "{keys}");
+            assert!(b.selection().is_empty(), "{keys}");
+        });
+    }
+}
+
+#[test]
 fn preview_fence_words() {
     let src = "Hello world\n\n```rust\nfoo\n```\n\nafter";
     for (keys, dest) in [

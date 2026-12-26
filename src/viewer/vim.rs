@@ -560,8 +560,25 @@ impl Viewer {
                             return true;
                         }
                     }
-                    b.goto(at.min(last(b, b.row(at))), false);
+                    let target = at.min(last(b, b.row(at)));
+                    b.goto(target, false);
                     self.reveal_caret();
+                    // A neighboring fence can itself be the next source word.
+                    // Activation clamps it to the adjacent editable body.
+                    if let Some(ed) = self.editor()
+                        && let Some(live) = &ed.live
+                        && live.code.is_some()
+                        && !live.range.contains(&target)
+                    {
+                        let b = &mut ed.buffer;
+                        let body = &b.text[live.range.clone()];
+                        let offset = match key.as_str() {
+                            "b" | "B" => motion::word(body, body.len(), &key),
+                            "e" | "E" => motion::first_word_end(body, &key),
+                            _ => body.len() - body.trim_start().len(),
+                        };
+                        b.goto(live.range.start + offset, false);
+                    }
                     return true;
                 }
                 let b = &mut ed.buffer;
