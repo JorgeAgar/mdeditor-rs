@@ -150,32 +150,39 @@ impl Tab {
         })
     }
 
-    fn toggle_task(&mut self, ix: usize, p: Point<Pixels>) -> bool {
+    fn toggle_task(&mut self, ix: usize, p: Point<Pixels>, zoom: f32) -> bool {
         if self.code_body(ix).is_some() {
             return false;
         }
+        let hit_x =
+            px(render::CHECKBOX_GAP)..=px(render::CHECKBOX_GAP + render::CHECKBOX_SIZE * zoom);
+        let line_h = px(render::BASE_SIZE * 1.6 * zoom);
         let active = self.live().filter(|l| l.ix == ix);
         if let Some(live) = active {
-            let left = live
-                .layout
-                .borrow()
-                .as_ref()
-                .map(|layout| layout.bounds().left());
-            // The 14px checkbox sits one 8px gap before the text.
-            if !left.is_some_and(|x| (px(8.)..=px(22.)).contains(&(x - p.x))) {
+            let bounds = live.layout.borrow().as_ref().map(|layout| layout.bounds());
+            if !bounds.is_some_and(|r| {
+                hit_x.contains(&(r.left() - p.x)) && r.top() <= p.y && p.y < r.top() + line_h
+            }) {
                 return false;
             }
-            let start = live.range.start;
+            let range = live.range.clone();
             let b = &mut self.editor.as_mut().unwrap().buffer;
-            let raw = &b.text[b.line(b.row(start))];
-            let quote = commands::quote_prefix(raw);
-            let Some(prefix) = commands::prefix(&raw[quote.len()..]) else {
+            let raw = &b.text[range.clone()];
+            // Must match `live_row()`'s checkbox visibility: no quotes, no multi-line
+            // rows, and the caret/selection must not sit inside the raw prefix.
+            if raw.contains('\n') {
+                return false;
+            }
+            let Some(prefix) = commands::prefix(raw) else {
                 return false;
             };
             let Some(done) = prefix.task else {
                 return false;
             };
-            let at = start + quote.len() + prefix.len - 3;
+            if b.selection().start.saturating_sub(range.start) < prefix.len {
+                return false;
+            }
+            let at = range.start + prefix.len - 3;
             b.edit(at..at + 1, if done { " " } else { "x" });
             self.preview();
             return true;
@@ -185,9 +192,7 @@ impl Tab {
             hits.iter()
                 .find(|hit| {
                     let r = hit.layout.bounds();
-                    r.top() <= p.y
-                        && p.y < r.bottom()
-                        && (px(8.)..=px(22.)).contains(&(r.left() - p.x))
+                    r.top() <= p.y && p.y < r.top() + line_h && hit_x.contains(&(r.left() - p.x))
                 })
                 .map(|hit| hit.key.clone())
         };
@@ -527,7 +532,8 @@ impl Tab {
                         || live.rule
                         || markdown::is_dash_rule(line);
                     if raw.contains('\n')
-                        && commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
+                        && (commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
+                            || inline::atx_heading(&b.text[b.line(b.row(b.head))]).is_some())
                     {
                         outside = true;
                     }
@@ -862,7 +868,7 @@ impl LiveRow {
                 body = body.line_through().text_color(theme.muted);
             }
             let bullet = match task {
-                Some(done) => render::checkbox(*done, &theme),
+                Some(done) => render::checkbox(*done, &theme, rcx.zoom),
                 None => div().text_color(theme.muted).child(
                     if matches!(marker.as_str(), "-" | "+" | "*") {
                         "•".to_owned()
@@ -878,7 +884,7 @@ impl LiveRow {
                 .gap_2()
                 .child(
                     div()
-                        .min_w(px(18.))
+                        .min_w(px(18. * rcx.zoom))
                         .flex_none()
                         .flex()
                         .justify_end()
@@ -1037,7 +1043,7 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if tab.toggle_task(ix, e.position) {
+        if tab.toggle_task(ix, e.position, zoom) {
             cx.notify();
             return;
         }

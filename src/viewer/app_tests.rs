@@ -8007,3 +8007,202 @@ fn virtual_eof_formatting() {
         }
     }
 }
+
+#[test]
+fn preview_nested_fenced_code_enter_and_tab_behave_like_code() {
+    // Blockquote-nested fenced code block (#97).
+    let src = "> ```yaml\n> - alpha\n>     indented\n> ```";
+    let dir = TempDir::new("nested-fence-quote");
+    let path = dir.join("q.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = with_tab(&v, cx, |t| t.hits.borrow()[0].layout.bounds().center());
+    cx.simulate_click(p, Default::default());
+    // Move to end of `> - alpha` (line 1) and press Enter: must NOT insert `- `.
+    cx.simulate_keystrokes("home");
+    v.update(cx, |v, _| {
+        let b = &mut v.tabs.active_mut().unwrap().editor.as_mut().unwrap().buffer;
+        b.goto(b.line(1).end, false);
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "> ```yaml\n> - alpha\n> \n>     indented\n> ```"
+    );
+    // Tab at end of `> - alpha` inserts 4 spaces instead of indenting the prefix.
+    cx.simulate_keystrokes("up end tab");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "> ```yaml\n> - alpha    \n> \n>     indented\n> ```"
+    );
+    // Enter at end of `>     indented` preserves 4-space indentation.
+    cx.simulate_keystrokes("down down end enter");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "> ```yaml\n> - alpha    \n> \n>     indented\n>     \n> ```"
+    );
+
+    // List-nested fenced code block (#97).
+    let src = "- item\n\n  ```yaml\n  - alpha\n      indented\n  ```";
+    let dir = TempDir::new("nested-fence-list");
+    let path = dir.join("l.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = with_tab(&v, cx, |t| {
+        t.hits
+            .borrow()
+            .iter()
+            .find(|h| h.text.contains("alpha"))
+            .unwrap()
+            .layout
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(p, Default::default());
+    v.update(cx, |v, _| {
+        let b = &mut v.tabs.active_mut().unwrap().editor.as_mut().unwrap().buffer;
+        b.goto(b.line(3).end, false);
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "- item\n\n  ```yaml\n  - alpha\n  \n      indented\n  ```"
+    );
+}
+
+#[test]
+fn preview_atx_heading_inside_multiline_paragraph_splits_immediately() {
+    let dir = TempDir::new("split-heading");
+    let path = dir.join("h.md");
+    std::fs::write(&path, "Hello\nWorld").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("down home");
+    cx.simulate_input("#");
+    cx.simulate_input(" ");
+    assert_eq!(buffer_text(&v, cx), "Hello\n# World");
+    assert_eq!(with_tab(&v, cx, |t| t.rows.len()), 2);
+    assert_eq!(
+        with_tab(&v, cx, |t| t.live_row().and_then(|r| r.heading)),
+        Some(1)
+    );
+}
+
+#[test]
+fn preview_task_checkbox_ignores_unrendered_and_scales_with_zoom() {
+    // #99: Quoted task item renders no checkbox while active; clicking left must not toggle.
+    let dir = TempDir::new("task-quoted");
+    let path = dir.join("q.md");
+    std::fs::write(&path, "> - [ ] todo").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    let b = with_tab(&v, cx, |t| t.live().unwrap().caret_bounds(0).unwrap());
+    cx.simulate_click(
+        point(b.left() - px(14.), b.top() + px(8.)),
+        Default::default(),
+    );
+    assert_eq!(buffer_text(&v, cx), "> - [ ] todo");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+
+    // #99: Multi-line / nested task item renders no checkbox while active.
+    let dir = TempDir::new("task-nested");
+    let path = dir.join("n.md");
+    std::fs::write(&path, "- [ ] parent\n  - [ ] child").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    let b = with_tab(&v, cx, |t| t.live().unwrap().caret_bounds(0).unwrap());
+    cx.simulate_click(
+        point(b.left() - px(14.), b.top() + px(8.)),
+        Default::default(),
+    );
+    assert_eq!(buffer_text(&v, cx), "- [ ] parent\n  - [ ] child");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+
+    // #99: Wrapped single-line task item toggles only on line 1, not visual line 2.
+    let long = format!("- [ ] {}", "word ".repeat(40));
+    let dir = TempDir::new("task-wrapped");
+    let path = dir.join("w.md");
+    std::fs::write(&path, &long).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    let (caret, row_h) = with_tab(&v, cx, |t| {
+        let head = t.editor.as_ref().unwrap().buffer.head;
+        let caret = t.live().unwrap().caret_bounds(head).unwrap();
+        let row_h = t.list.bounds_for_item(0).unwrap().size.height;
+        (caret, row_h)
+    });
+    let lh = caret.size.height;
+    assert!(row_h > lh * 1.5, "expected wrapped task item");
+    cx.simulate_click(
+        point(caret.left() - px(14.), caret.top() + lh + px(4.)),
+        Default::default(),
+    );
+    assert!(buffer_text(&v, cx).starts_with("- [ ] "));
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    // Clicking the actual checkbox on line 1 still toggles it.
+    cx.simulate_click(
+        point(caret.left() - px(14.), caret.top() + lh * 0.5),
+        Default::default(),
+    );
+    assert!(buffer_text(&v, cx).starts_with("- [x] "));
+
+    // #113: Checkbox hit target and height scale with zoom (200% and 50%).
+    let dir = TempDir::new("task-zoom");
+    let path = dir.join("z.md");
+    std::fs::write(&path, "- [ ] Task one\n- [x] Task two").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let h_100 = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap().size.height);
+    v.update(cx, |v, cx| v.zoom_by(-50, cx));
+    cx.run_until_parked();
+    let h_50 = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap().size.height);
+    assert!(
+        h_50 < h_100 - px(10.),
+        "50% zoom task item height must shrink with zoom (50%={h_50:?}, 100%={h_100:?})"
+    );
+    // At 50% zoom, box is 7px wide at [8..=15] left of text; 20px left must not toggle.
+    let text_left_50 = with_tab(&v, cx, |t| t.hits.borrow()[0].layout.bounds());
+    cx.simulate_click(
+        point(text_left_50.left() - px(20.), text_left_50.top() + px(4.)),
+        Default::default(),
+    );
+    assert!(
+        with_tab(&v, cx, |t| t
+            .editor
+            .as_ref()
+            .is_none_or(|e| e.buffer.text.starts_with("- [ ]"))),
+        "50% zoom click outside 7px box must not toggle"
+    );
+
+    // At 200% zoom, box is 28px wide at [8..=36] left of text; 30px left must toggle
+    // both when inactive and when active.
+    cx.simulate_keystrokes("escape");
+    v.update(cx, |v, cx| v.zoom_by(150, cx));
+    cx.run_until_parked();
+    let r = with_tab(&v, cx, |t| t.hits.borrow()[0].layout.bounds());
+    cx.simulate_click(
+        point(r.left() - px(30.), r.top() + px(16.)),
+        Default::default(),
+    );
+    assert!(
+        buffer_text(&v, cx).starts_with("- [x] Task one"),
+        "200% zoom inactive checkbox click at -30px must toggle"
+    );
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    let active_r = with_tab(&v, cx, |t| {
+        let head = t.editor.as_ref().unwrap().buffer.head;
+        t.live().unwrap().caret_bounds(head).unwrap()
+    });
+    cx.simulate_click(
+        point(active_r.left() - px(30.), active_r.top() + px(16.)),
+        Default::default(),
+    );
+    assert!(
+        buffer_text(&v, cx).starts_with("- [ ] Task one"),
+        "200% zoom active checkbox click at -30px must toggle"
+    );
+}

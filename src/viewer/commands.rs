@@ -239,7 +239,7 @@ impl Buffer {
             .take_while(|&b| b == b'*')
             .count();
         let can_skip = if single_star {
-            right_stars % 2 == 1 && left_stars == 0
+            right_stars % 2 == 1 && left_stars % 2 == 0
         } else {
             self.text[start..].starts_with(close) && !self.text[..start].ends_with(open)
         };
@@ -447,6 +447,25 @@ mod tests {
         b.wrap("*", "*");
         assert_eq!(b.text, "**hello****");
         assert_eq!(b.head, 8);
+
+        // #95: Exiting bold+italic with Ctrl+B then Ctrl+I skips `**` then `*`.
+        let mut b = Buffer::new(String::new());
+        b.wrap("**", "**");
+        b.wrap("*", "*");
+        b.edit(b.head..b.head, "hello");
+        assert_eq!(b.text, "***hello***");
+        b.wrap("**", "**");
+        b.wrap("*", "*");
+        assert_eq!(b.text, "***hello***");
+        assert_eq!(b.head, b.text.len());
+
+        // Bold nested inside italic (`*foo **bar|***`): Ctrl+B then Ctrl+I exits cleanly.
+        let mut b = Buffer::new("*foo **bar***".into());
+        b.goto(10, false);
+        b.wrap("**", "**");
+        b.wrap("*", "*");
+        assert_eq!(b.text, "*foo **bar***");
+        assert_eq!(b.head, b.text.len());
 
         // Exiting a list item followed by typing prose produces a separate paragraph.
         let mut b = Buffer::new("- first\n- ".into());

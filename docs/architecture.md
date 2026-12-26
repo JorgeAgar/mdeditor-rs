@@ -672,8 +672,13 @@ escaped pipes so the promoted header retains their text.
 
 `commands::quote_prefix` finds consecutive quote markers and preserves
 their original spacing. The input handler uses this prefix before applying
-list continuation rules. An empty quote steps back one level and inserts
-a separator in the same undo step. The inline renderer uses the same
+list continuation rules, and checks `markdown::fence_depth` in both Source and
+Preview so `Enter` and `Tab` inside nested fenced code blocks preserve code
+indentation instead of continuing lists. An empty quote steps back one level
+and inserts a separator in the same undo step. Task checkboxes and their hit
+targets scale with the document zoom factor, and active-row checkbox clicks
+match `live_row()`'s visibility (first visual line of an unquoted single-line
+task item with the caret past the marker). The inline renderer uses the same
 prefix to map preview clicks and selections back to the source.
 
 Word motions that cross a hidden delimiter restart before the opening line

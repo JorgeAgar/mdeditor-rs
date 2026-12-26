@@ -671,7 +671,7 @@ fn list_item_row(
 ) -> gpui::Div {
     let t = &rcx.theme;
     let marker = match (item.checked, start) {
-        (Some(done), _) => checkbox(done, t),
+        (Some(done), _) => checkbox(done, t, rcx.zoom),
         (None, Some(n)) => div()
             .text_color(t.muted)
             .child(format!("{}.", n + i as u64)),
@@ -686,7 +686,7 @@ fn list_item_row(
         .child(
             div()
                 .flex_none()
-                .min_w(px(18.))
+                .min_w(px(18. * rcx.zoom))
                 .flex()
                 .justify_end()
                 .child(marker),
@@ -1257,26 +1257,34 @@ impl Element for Selectable {
     }
 }
 
-pub(crate) fn checkbox(done: bool, t: &Theme) -> gpui::Div {
+pub(crate) const CHECKBOX_SIZE: f32 = 14.;
+pub(crate) const CHECKBOX_GAP: f32 = 8.;
+
+pub(crate) fn checkbox(done: bool, t: &Theme, zoom: f32) -> gpui::Div {
+    let box_size = CHECKBOX_SIZE * zoom;
     // Line box of the surrounding text so the box sits on the first line.
-    div().h(px(BASE_SIZE * 1.6)).flex().items_center().child(
-        div()
-            .size(px(14.))
-            .rounded_sm()
-            .border_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .when(done, |d| {
-                d.bg(t.accent)
-                    .border_color(t.accent)
-                    .text_color(t.bg)
-                    .child("✓")
-            })
-            .when(!done, |d| d.border_color(t.muted)),
-    )
+    div()
+        .h(px(BASE_SIZE * 1.6 * zoom))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .size(px(box_size))
+                .rounded_sm()
+                .border_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11. * zoom))
+                .line_height(px(box_size))
+                .when(done, |d| {
+                    d.bg(t.accent)
+                        .border_color(t.accent)
+                        .text_color(t.bg)
+                        .child("✓")
+                })
+                .when(!done, |d| d.border_color(t.muted)),
+        )
 }
 
 fn image(i: &Image, rcx: &RenderCx, ids: &mut IdGen) -> AnyElement {
