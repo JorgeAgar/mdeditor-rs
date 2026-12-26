@@ -6795,6 +6795,12 @@ fn cancel_pdf_and_font_picker_keep_preview_lazy() {
         assert_eq!(font.size, theme.size);
         assert_eq!(font.left(), theme.left());
         settings_click(cx, id);
+        let menu = cx.debug_bounds("font-menu").unwrap();
+        assert_eq!(menu.top(), font.bottom());
+        assert_eq!(menu.right(), font.right());
+        assert_eq!(cx.debug_bounds("theme-select"), Some(theme));
+        settings_click(cx, id);
+        settings_click(cx, id);
         cx.simulate_keystrokes("a space b backspace escape");
         assert!(cx.debug_bounds("settings-panel").is_some());
     }

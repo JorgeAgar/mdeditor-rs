@@ -112,7 +112,8 @@ edits. Reloading unchanged Markdown keeps the current view and undo history.
 ### Fonts and PDF (experimental)
 
 - Open **Settings** (gear), choose **Reading & interface font** or **Source & code font**,
-  then type to filter installed families. The selectors shorten long names to fit.
+  then type to filter installed families in the dropdown. Esc closes the list
+  without leaving Settings. The selectors shorten long names to fit.
   Click a name and choose **Save**. **Automatic**
   restores the environment overrides and platform defaults.
 - Click the **Export to PDF** icon (document with a down arrow) and choose a destination ending in `.pdf`. Widen the

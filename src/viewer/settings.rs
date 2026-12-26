@@ -692,6 +692,9 @@ impl Viewer {
     }
 }
 
+const SELECT_WIDTH: f32 = 155.;
+const FONT_MENU_WIDTH: f32 = 280.;
+
 fn select_trigger(
     id: &'static str,
     label: SharedString,
@@ -699,7 +702,7 @@ fn select_trigger(
     t: Theme,
 ) -> gpui::Stateful<gpui::Div> {
     div()
-        .w(px(155.))
+        .w(px(SELECT_WIDTH))
         .id(id)
         .debug_selector(move || id.into())
         .flex()
@@ -733,6 +736,7 @@ impl Panel {
                 cx.stop_propagation();
                 let panel = this.panel.as_mut().unwrap();
                 panel.recording = None;
+                panel.picker = None;
                 panel.dropdown = (!open).then_some(id);
                 cx.notify();
             },
@@ -744,7 +748,7 @@ impl Panel {
             let mut menu = div()
                 .id("select-menu")
                 .occlude()
-                .w(px(155.))
+                .w(px(SELECT_WIDTH))
                 .p_1()
                 .bg(t.bg)
                 .border_1()
@@ -866,28 +870,112 @@ impl Viewer {
             .child(div().w(px(54.)).text_center().child(limit.to_string()))
             .child(limit_button("tab-longer", "+", limit.saturating_add(1)))
             .child(limit_button("tab-reset", "Reset", TabLimit::default().0));
-        let font_row = |id: &'static str, label, mono: bool, name: &Option<String>| {
-            row().py_1().child(label).child(
-                select_trigger(
-                    id,
-                    name.clone().unwrap_or_else(|| "Automatic".into()).into(),
-                    false,
-                    t,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let font_row = |id: &'static str, label, mono: bool, current: &Option<String>| {
+            let picker = p.picker.as_ref().filter(|picker| picker.mono == mono);
+            let open = picker.is_some();
+            let trigger = select_trigger(
+                id,
+                current.clone().unwrap_or_else(|| "Automatic".into()).into(),
+                open,
+                t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let panel = this.panel.as_mut().unwrap();
+                panel.recording = None;
+                panel.dropdown = None;
+                panel.picker = (!open).then(|| {
                     let mut names = cx.text_system().all_font_names();
                     names.sort_by_cached_key(|name| name.to_lowercase());
                     names.dedup();
-                    let panel = this.panel.as_mut().unwrap();
-                    panel.recording = None;
-                    panel.picker = Some(FontPicker {
+                    FontPicker {
                         mono,
                         names,
                         query: String::new(),
-                    });
-                    cx.notify();
-                })),
-            )
+                    }
+                });
+                cx.notify();
+            }));
+            let control = div().child(trigger).when_some(picker, |d, picker| {
+                let query = picker.query.to_lowercase();
+                let mut list = div()
+                    .id("font-list")
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .p_1();
+                for (ix, name) in std::iter::once(None)
+                    .chain(
+                        picker
+                            .names
+                            .iter()
+                            .filter(|n| n.to_lowercase().contains(&query))
+                            .map(Some),
+                    )
+                    .enumerate()
+                {
+                    let selected = name == current.as_ref();
+                    let name = name.cloned();
+                    list = list.child(
+                        div()
+                            .id(("font-choice", ix))
+                            .debug_selector(move || format!("font-option-{ix}"))
+                            .when(selected, |d| {
+                                d.debug_selector(|| "selected-font".into())
+                                    .bg(t.selection)
+                                    .text_color(t.link)
+                            })
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.hover))
+                            .child(name.clone().unwrap_or_else(|| "Automatic".into()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let p = this.panel.as_mut().unwrap();
+                                if p.picker.take().unwrap().mono {
+                                    p.draft.mono_font = name.clone();
+                                } else {
+                                    p.draft.ui_font = name.clone();
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+
+                let menu = div()
+                    .id("font-menu")
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .debug_selector(|| "font-menu".into())
+                    .occlude()
+                    .w(px(FONT_MENU_WIDTH))
+                    .bg(t.bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .rounded_md()
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .truncate()
+                            .border_b_1()
+                            .border_color(t.border)
+                            .when(query.is_empty(), |d| d.text_color(t.muted))
+                            .child(if query.is_empty() {
+                                "Type to filter fonts".into()
+                            } else {
+                                format!("Filter: {}", picker.query)
+                            }),
+                    )
+                    .child(list);
+                d.child(deferred(
+                    anchored()
+                        .offset(point(px(SELECT_WIDTH - FONT_MENU_WIDTH), px(0.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(menu),
+                ))
+            });
+            row().py_1().child(label).child(control)
         };
         let vim = p.draft.vim;
         let mut body =
@@ -1021,7 +1109,7 @@ impl Viewer {
             .id("settings-overlay")
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(panel) = &mut this.panel
-                    && panel.dropdown.take().is_some()
+                    && (panel.dropdown.take().is_some() || panel.picker.take().is_some())
                 {
                     cx.notify();
                 }
@@ -1067,67 +1155,7 @@ impl Viewer {
                                     .child(current_build_label()),
                             ),
                     )
-                    .map(|panel| {
-                        let Some(picker) = &p.picker else {
-                            return panel.child(body);
-                        };
-                        let query = picker.query.to_lowercase();
-                        let mut list = div()
-                            .id("font-list")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px_5();
-                        for (ix, name) in std::iter::once(None)
-                            .chain(
-                                picker
-                                    .names
-                                    .iter()
-                                    .filter(|n| n.to_lowercase().contains(&query))
-                                    .map(Some),
-                            )
-                            .enumerate()
-                        {
-                            let name = name.cloned();
-                            list = list.child(
-                                div()
-                                    .id(("font-choice", ix))
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(t.hover))
-                                    .child(name.clone().unwrap_or_else(|| "Automatic".into()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let p = this.panel.as_mut().unwrap();
-                                        if p.picker.take().unwrap().mono {
-                                            p.draft.mono_font = name.clone();
-                                        } else {
-                                            p.draft.ui_font = name.clone();
-                                        }
-                                        cx.notify();
-                                    })),
-                            );
-                        }
-                        panel
-                            .child(
-                                row()
-                                    .px_5()
-                                    .py_2()
-                                    .child(if query.is_empty() {
-                                        "Type to filter fonts".into()
-                                    } else {
-                                        format!("Filter: {}", picker.query)
-                                    })
-                                    .child(button("font-back", "Back", false).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.panel.as_mut().unwrap().picker = None;
-                                            cx.notify();
-                                        }),
-                                    )),
-                            )
-                            .child(list)
-                    })
+                    .child(body)
                     .when_some(p.error.clone(), |d, msg| {
                         d.child(div().px_5().text_color(t.caution).child(msg))
                     })
@@ -1345,6 +1373,30 @@ fn font_search_edits_only_the_filter_and_save_reloads_changed_families() {
             query: String::new(),
         });
     });
+    for mono in [false, true] {
+        v.update(cx, |v, cx| {
+            let panel = v.panel.as_mut().unwrap();
+            panel.picker.as_mut().unwrap().mono = mono;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let choice = cx.debug_bounds("font-option-1").unwrap();
+        assert!(cx.debug_bounds("selected-font").unwrap().top() < choice.top());
+        cx.simulate_click(choice.center(), Default::default());
+        v.update(cx, |v, cx| {
+            let panel = v.panel.as_mut().unwrap();
+            assert!(panel.picker.is_none());
+            assert_eq!(panel.draft.mono_font.is_some(), mono);
+            assert_eq!(panel.draft.ui_font.is_some(), !mono);
+            panel.draft = v.prefs.clone();
+            panel.picker = Some(FontPicker {
+                mono,
+                names: vec!["Noto Sans".into()],
+                query: String::new(),
+            });
+            cx.notify();
+        });
+    }
     cx.simulate_keystrokes("n o space x backspace left");
     v.update(cx, |v, cx| {
         assert_eq!(
