@@ -106,7 +106,17 @@ impl Live {
         if y < bounds.top() || y >= bounds.bottom() {
             return None;
         }
-        self.hit(point(caret.left(), y))
+        let at = self.hit(point(caret.left(), y))?;
+        if self.caret_bounds(at).is_some_and(|next| {
+            if direction < 0 {
+                next.top() >= caret.top()
+            } else {
+                next.top() <= caret.top()
+            }
+        }) {
+            return None;
+        }
+        Some(at)
     }
 
     pub fn caret_bounds(&self, at: usize) -> Option<Bounds<Pixels>> {
