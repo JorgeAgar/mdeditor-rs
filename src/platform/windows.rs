@@ -251,11 +251,22 @@ fn read_message(reader: &mut impl Read) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+fn shell_path(path: &std::path::Path) -> Option<HSTRING> {
+    let os = path.as_os_str();
+    if os.is_empty() || os.encode_wide().any(|u| u == 0) {
+        return None;
+    }
+    Some(HSTRING::from(os))
+}
+
 /// ShellExecute accepts native UTF-16 paths, including unpaired surrogates.
 /// Passing paths directly also avoids interpreting # and % as URL syntax.
 pub fn open_file(path: &std::path::Path) {
+    let Some(path) = shell_path(path) else {
+        eprintln!("mdeditor: refusing to open local file with invalid path");
+        return;
+    };
     use windows::Win32::{UI::Shell::ShellExecuteW, UI::WindowsAndMessaging::SW_SHOWNORMAL};
-    let path = HSTRING::from(path.as_os_str());
     unsafe {
         let result = ShellExecuteW(
             None,
@@ -346,5 +357,21 @@ mod tests {
         };
         assert_ne!(err.raw_os_error(), Some(231));
         assert_eq!(thread.join().unwrap(), vec![first, second]);
+    }
+    #[test]
+    fn shell_path_rejects_embedded_nul_and_empty_paths() {
+        assert!(shell_path(std::path::Path::new("")).is_none());
+        assert!(shell_path(std::path::Path::new("evil.bat\0.png")).is_none());
+        assert!(shell_path(std::path::Path::new(r"C:\docs\evil.bat\0.png")).is_some());
+        assert!(shell_path(std::path::Path::new("C:\\docs\\evil.bat\0.png")).is_none());
+        assert_eq!(
+            shell_path(std::path::Path::new(r"C:\a b\#1%20日本語.png")),
+            Some(HSTRING::from(r"C:\a b\#1%20日本語.png"))
+        );
+        let surrogate = PathBuf::from(OsString::from_wide(&[0xD800, 46, 112, 110, 103]));
+        assert_eq!(
+            shell_path(&surrogate),
+            Some(HSTRING::from(surrogate.as_os_str()))
+        );
     }
 }
