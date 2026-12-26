@@ -317,7 +317,19 @@ impl State {
 }
 
 fn valid(b: &Buffer, at: usize) -> usize {
-    b.text.floor_char_boundary(at.min(b.text.len()))
+    let at = b.text.floor_char_boundary(at.min(b.text.len()));
+    let row = b.row(at);
+    let line = b.line(row);
+    let clamped = at.min(last(b, row));
+    let mut g = line.start;
+    for (rel, _) in b.text[line.clone()].grapheme_indices(true) {
+        if line.start + rel <= clamped {
+            g = line.start + rel;
+        } else {
+            break;
+        }
+    }
+    g
 }
 
 pub(super) fn overwrite(b: &Buffer, text: &str, replace: bool) -> Range<usize> {
@@ -860,5 +872,17 @@ mod tests {
         assert_eq!(b.text, "(hi)");
         state.run(&mut b, "u", 4, &mut reg);
         assert_eq!(b.text, "");
+    }
+
+    #[test]
+    fn gv_clamps_crlf_and_grapheme_offsets() {
+        // After deleting characters on a CRLF line, `gv` must not leave head on `\n`.
+        assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v D").0, "\r\ndef");
+        assert_eq!(edit("abc\r\ndef", "$ v v 0 x x gv v x").0, "\r\ndef");
+        // Saved byte offset inside a multi-codepoint grapheme snaps to grapheme start.
+        let mut b = Buffer::new("a\u{1f469}\u{200d}\u{1f4bb}z".into());
+        assert_eq!(valid(&b, 5), 1);
+        b.goto(valid(&b, 5), false);
+        assert_eq!(b.head, 1);
     }
 }

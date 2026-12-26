@@ -691,16 +691,16 @@ impl Viewer {
             start..start + encoded.len()
         } else if direct && ed.vim.replacing() {
             b.edit(vim::overwrite(b, text, true), text);
-            start..b.head
+            b.head - text.len()..b.head
         } else if direct
             && b.virtual_line.is_none()
             && !ed.live.as_ref().is_some_and(|l| l.code.is_some())
         {
             b.type_text(text);
-            start..b.head
+            b.head - text.len()..b.head
         } else {
             b.edit(range, text);
-            start..b.head
+            b.head - text.len()..b.head
         };
         self.reveal_caret();
         cx.notify();

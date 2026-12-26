@@ -41,6 +41,7 @@ pub enum Instance {
 }
 pub struct Server(File);
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+const MAX_PATHS: usize = 65_536;
 
 /// The token SID both scopes the endpoint and restricts its ACL to this user.
 fn identity() -> windows::core::Result<String> {
@@ -135,7 +136,10 @@ pub fn start(standalone: bool, paths: &[PathBuf]) -> Instance {
         }
     };
     let name = HSTRING::from(format!(r"\\.\pipe\mdeditor-{sid}"));
-    let message = encode(paths);
+    let Some(message) = encode(paths) else {
+        eprintln!("mdeditor: can't hand these paths off; opening a separate window");
+        return Instance::Primary(None);
+    };
     if handoff(&name, &message).is_ok() {
         return Instance::Forwarded;
     }
@@ -166,7 +170,7 @@ impl Server {
             let keep_running = match read_message(&mut self.0) {
                 Ok(paths) => {
                     let keep_running = send(paths);
-                    if self.0.write_all(&[1]).is_ok() {
+                    if keep_running && self.0.write_all(&[1]).is_ok() {
                         unsafe {
                             let _ = FlushFileBuffers(handle);
                         }
@@ -185,16 +189,27 @@ impl Server {
     }
 }
 
-fn encode(paths: &[PathBuf]) -> Vec<u8> {
+fn encode(paths: &[PathBuf]) -> Option<Vec<u8>> {
+    if paths.len() > MAX_PATHS {
+        return None;
+    }
     let mut message = Vec::new();
     for path in paths {
         let units: Vec<u16> = path.as_os_str().encode_wide().collect();
-        message.extend_from_slice(&(units.len() as u32).to_le_bytes());
+        if units.is_empty() || units.contains(&0) {
+            return None;
+        }
+        let unit_count = u32::try_from(units.len()).ok()?;
+        let frame_bytes = units.len().checked_mul(2)?.checked_add(4)?;
+        if message.len().checked_add(frame_bytes)? > MAX_MESSAGE {
+            return None;
+        }
+        message.extend_from_slice(&unit_count.to_le_bytes());
         for unit in units {
             message.extend_from_slice(&unit.to_le_bytes());
         }
     }
-    message
+    Some(message)
 }
 
 fn read_message(reader: &mut impl Read) -> io::Result<Vec<PathBuf>> {
@@ -204,17 +219,20 @@ fn read_message(reader: &mut impl Read) -> io::Result<Vec<PathBuf>> {
     if len > MAX_MESSAGE {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut message = vec![0; len];
-    reader.read_exact(&mut message)?;
+    let mut message = Vec::new();
+    reader.take(len as u64).read_to_end(&mut message)?;
+    if message.len() != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     let mut paths = Vec::new();
     let mut rest = message.as_slice();
     while !rest.is_empty() {
-        if rest.len() < 4 {
+        if rest.len() < 4 || paths.len() == MAX_PATHS {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let units = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
         rest = &rest[4..];
-        if units > rest.len() / 2 {
+        if units == 0 || units > rest.len() / 2 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let (path, tail) = rest.split_at(units * 2);
@@ -224,6 +242,9 @@ fn read_message(reader: &mut impl Read) -> io::Result<Vec<PathBuf>> {
             .iter()
             .map(|u| u16::from_le_bytes([u[0], u[1]]))
             .collect();
+        if units.contains(&0) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         paths.push(PathBuf::from(OsString::from_wide(&units)));
         rest = tail;
     }
@@ -266,21 +287,30 @@ mod tests {
             PathBuf::from("line\nbreak.md"),
             PathBuf::from(OsString::from_wide(&[0xD800, 46, 109, 100])),
         ];
-        let msg = encode(&paths);
+        let msg = encode(&paths).unwrap();
         let mut wire = (msg.len() as u32).to_le_bytes().to_vec();
         wire.extend(msg);
         assert_eq!(read_message(&mut wire.as_slice()).unwrap(), paths);
         assert!(read_message(&mut [0u8; 4].as_slice()).unwrap().is_empty());
+        assert!(encode(&[]).unwrap().is_empty());
     }
     #[test]
     fn malformed_protocol_is_rejected() {
+        assert!(encode(&[PathBuf::from("")]).is_none());
+        assert!(encode(&[PathBuf::from("a\0b")]).is_none());
         for wire in [
             vec![],
             vec![1, 0, 0, 0, 0],
             vec![4, 0, 0, 0, 1, 0, 0, 0],
+            // Empty path frame (units == 0).
+            vec![4, 0, 0, 0, 0, 0, 0, 0],
+            // Path containing interior NUL code unit.
+            vec![6, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+            // Unfulfilled header length (must fail without large allocation).
+            (MAX_MESSAGE as u32).to_le_bytes().to_vec(),
             ((MAX_MESSAGE + 1) as u32).to_le_bytes().to_vec(),
         ] {
-            assert!(read_message(&mut wire.as_slice()).is_err());
+            assert!(read_message(&mut wire.as_slice()).is_err(), "{wire:?}");
         }
     }
     #[test]
@@ -289,16 +319,32 @@ mod tests {
         let name = HSTRING::from(format!(r"\\.\pipe\mdeditor-test-{}", std::process::id()));
         let server = create(&name, &sid).unwrap();
         assert!(create(&name, &sid).is_err());
-        let paths = vec![PathBuf::from(r"C:\test.md")];
+        let first = vec![PathBuf::from(r"C:\test.md")];
+        let second = vec![PathBuf::from(r"C:\dropped.md")];
         let thread = std::thread::spawn(move || {
-            let mut got = None;
+            let mut got = Vec::new();
             server.serve(|p| {
-                got = Some(p);
-                false
+                got.push(p);
+                got.len() == 1
             });
-            got.unwrap()
+            got
         });
-        handoff(&name, &encode(&paths)).unwrap();
-        assert_eq!(thread.join().unwrap(), paths);
+        handoff(&name, &encode(&first).unwrap()).unwrap();
+        // Wait for the server to cycle DisconnectNamedPipe -> ConnectNamedPipe
+        // before sending the second message, and verify it does NOT ack `[1]`
+        // when `send` returns `false` (receiver dropped during shutdown).
+        let second_msg = encode(&second).unwrap();
+        let err = loop {
+            unsafe {
+                let _ = WaitNamedPipeW(PCWSTR(name.as_ptr()), 2000);
+            }
+            match handoff(&name, &second_msg) {
+                Ok(()) => panic!("expected handoff to fail when send returns false"),
+                Err(e) if e.raw_os_error() == Some(231) => continue,
+                Err(e) => break e,
+            }
+        };
+        assert_ne!(err.raw_os_error(), Some(231));
+        assert_eq!(thread.join().unwrap(), vec![first, second]);
     }
 }

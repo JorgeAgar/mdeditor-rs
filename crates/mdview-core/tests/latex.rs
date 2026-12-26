@@ -495,3 +495,13 @@ fn symbol_list_matches_the_source() {
     );
     assert_eq!(set(FUNCTIONS), funcs);
 }
+
+#[test]
+fn multiplication_star_after_commands_is_preserved() {
+    let text = |s| to_unicode_and_check(s).text;
+    assert_eq!(text(r"\pi*r^2"), "π ∗ r²");
+    assert_eq!(text(r"\alpha*x"), "α ∗ x");
+    assert_eq!(text(r"\Delta*t"), "Δ ∗ t");
+    assert_eq!(text(r"\operatorname*{argmax}_x"), "argmaxₓ");
+    assert_eq!(text(r"x \tag*{A}"), "x\u{2003}(A)");
+}

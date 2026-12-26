@@ -1,0 +1,5 @@
+/* Outer /* nested */ block comment */
+SELECT u.email, COUNT(o.id) AS orders
+FROM users u
+WHERE u.created_at > '2026-01-01'
+LIMIT 10;

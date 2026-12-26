@@ -12,3 +12,6 @@ dotted.key = true
 [[bin]]
 path = "src/main.rs" # comment
 date = 2026-11-04T12:00:00Z
+
+[pkg."a]b"]
+enabled = true

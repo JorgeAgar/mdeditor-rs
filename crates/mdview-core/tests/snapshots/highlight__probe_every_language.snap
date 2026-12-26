@@ -130,6 +130,38 @@ expression: out
 |if else for while return import let const var
 |int char void bool string number String u8 i32 float str
 |
+== toml
+|/* block */ x
+|(* ml *) x
+|{- hs -} x
+|--[[ lua ]] x
+|<!-- html --> x
+|// line
+|⟦com|# hash⟧
+|-- dash
+|⟦com|; semi⟧
+|⟦str|"dq"⟧ x
+|⟦str|'sq'⟧ x
+|`bt` x
+|⟦str|"""tdq⟧
+|⟦str|""" x⟧
+|⟦str|'''tsq'''⟧ x
+|@attr @a.b-c x
+|$var ${braced} $(paren) $
+|⟦com|#include <x>⟧
+|  ⟦com|#define X⟧
+|⟦com|#[attr] #![inner] r"raw" r#"h"# br"b" 'a 'c' '\n' name!() a != b Vec::<u8>⟧
+|⟦const|true⟧ ⟦const|false⟧ ⟦const|null⟧ nil None NULL nullptr undefined NaN Infinity this self Self super cls it iota
+|⟦const|True⟧ ⟦const|False⟧ Nothing Just TRUE FALSE Some Ok Err
+|fn f def g func h function i fun j defp k class C
+|Foo FOO_BAR X1 fooBar(1) x
+|⟦num|0x1F⟧ ⟦num|1.5e-3⟧ .5 ⟦num|1_000⟧ ⟦num|10n⟧ ⟦num|1e+5⟧ ⟦num|0..10⟧ x.5
+|SELECT Select select from Where int VARCHAR
+|a { color: red; -webkit-x: 1; } ⟦com|#fff .b:hover x⟧
+|⟦prop|{"key"⟧: ⟦str|"value"⟧, ⟦str|"n"⟧: ⟦num|1⟧}
+|if else for while return import let const var
+|int char void bool string number String u8 i32 float str
+|
 == rust
 |⟦com|/* block */⟧ x
 |(* ml *) x
@@ -643,6 +675,38 @@ expression: out
 |int char void bool string number String u8 i32 float str
 |
 == sql
+|⟦com|/* block */⟧ x
+|(* ml *) x
+|{- hs -} x
+|⟦com|--[[ lua ]] x⟧
+|<!⟦com|-- html --> x⟧
+|// line
+|# hash
+|⟦com|-- dash⟧
+|; semi
+|⟦str|"dq"⟧ x
+|⟦str|'sq'⟧ x
+|`bt` x
+|⟦str|"""tdq⟧
+|⟦str|""" x⟧
+|⟦str|'''tsq'''⟧ x
+|@attr @a.b-c x
+|$var ${braced} $(paren) $
+|#include <x>
+|  #define X
+|#[attr] #![⟦kw|inner⟧] r⟦str|"raw"⟧ r#⟦str|"h"⟧# br⟦str|"b"⟧ ⟦str|'a '⟧c⟦str|' '⟧\n⟦str|' name!() a != b Vec::<u8>⟧
+|⟦const|true⟧ ⟦const|false⟧ ⟦const|null⟧ nil None ⟦const|NULL⟧ nullptr undefined NaN Infinity this self Self super cls it iota
+|⟦const|True⟧ ⟦const|False⟧ Nothing Just ⟦const|TRUE⟧ ⟦const|FALSE⟧ Some Ok Err
+|fn f def g func h ⟦kw|function⟧ i fun j defp k class C
+|Foo ⟦const|FOO_BAR⟧ ⟦const|X1⟧ ⟦fn|fooBar⟧(⟦num|1⟧) x
+|⟦num|0x1F⟧ ⟦num|1.5e-3⟧ ⟦num|.5⟧ ⟦num|1_000⟧ ⟦num|10n⟧ ⟦num|1e+5⟧ ⟦num|0⟧..⟦num|10⟧ x.⟦num|5⟧
+|⟦kw|SELECT⟧ ⟦kw|Select⟧ ⟦kw|select⟧ ⟦kw|from⟧ ⟦kw|Where⟧ ⟦ty|int⟧ ⟦ty|VARCHAR⟧
+|a { color: red; -webkit-x: ⟦num|1⟧; } #fff .b:hover x
+|{⟦str|"key"⟧: ⟦str|"value"⟧, ⟦str|"n"⟧: ⟦num|1⟧}
+|⟦kw|if⟧ ⟦kw|else⟧ for while ⟦kw|return⟧ import let const var
+|⟦ty|int⟧ ⟦ty|char⟧ void ⟦ty|bool⟧ string number String u8 i32 ⟦ty|float⟧ str
+|
+== psql
 |⟦com|/* block */⟧ x
 |(* ml *) x
 |{- hs -} x

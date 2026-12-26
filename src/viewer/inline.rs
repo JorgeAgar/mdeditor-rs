@@ -135,6 +135,9 @@ impl DisplayText {
                 span.outer.start..span.inner.start,
                 span.inner.end..span.outer.end,
             ] {
+                if marker.is_empty() {
+                    continue;
+                }
                 if show {
                     changes.push((marker.start, MARKER, true));
                     changes.push((marker.end, MARKER, false));
@@ -142,8 +145,10 @@ impl DisplayText {
                     out.hidden.push(marker);
                 }
             }
-            changes.push((span.inner.start, span.style, true));
-            changes.push((span.inner.end, span.style, false));
+            if !span.inner.is_empty() {
+                changes.push((span.inner.start, span.style, true));
+                changes.push((span.inner.end, span.style, false));
+            }
         }
         out.hidden.sort_unstable_by_key(|r| r.start);
         // Normalize adjacent delimiters and any overlapping syntax before
@@ -369,5 +374,19 @@ mod tests {
             cell.highlights(Theme::light(), 0..0).is_empty(),
             "table cells must not style ATX heading markers"
         );
+    }
+
+    #[test]
+    fn empty_link_label_does_not_leak_link_style() {
+        let raw = "[](https://example.org) and **bold**";
+        let spans = markdown::edit_spans(raw);
+        for focus in [None, Some(1..1)] {
+            let shown = DisplayText::new(raw, &spans, focus, 0);
+            let runs = shown.highlights(Theme::light(), 0..0);
+            assert!(
+                runs.iter().all(|(_, s)| s.underline.is_none()),
+                "empty link leaked underline style: {runs:?}"
+            );
+        }
     }
 }

@@ -566,7 +566,11 @@ struct MermaidFonts {
 static MERMAID_FONTS: Mutex<Option<Arc<MermaidFonts>>> = Mutex::new(None);
 
 fn mermaid_fonts(ui_font: &str) -> Arc<MermaidFonts> {
-    if let Some(fonts) = MERMAID_FONTS
+    mermaid_fonts_in(&MERMAID_FONTS, ui_font)
+}
+
+fn mermaid_fonts_in(slot: &Mutex<Option<Arc<MermaidFonts>>>, ui_font: &str) -> Arc<MermaidFonts> {
+    if let Some(fonts) = slot
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
@@ -575,7 +579,7 @@ fn mermaid_fonts(ui_font: &str) -> Arc<MermaidFonts> {
         return Arc::clone(fonts);
     }
     let built = Arc::new(build_mermaid_fonts(ui_font));
-    let mut guard = MERMAID_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = guard.as_ref().filter(|f| f.ui_font == ui_font) {
         return Arc::clone(existing);
     }
@@ -584,10 +588,11 @@ fn mermaid_fonts(ui_font: &str) -> Arc<MermaidFonts> {
 }
 
 fn take_mermaid_fonts() -> Option<Arc<MermaidFonts>> {
-    MERMAID_FONTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
+    take_mermaid_fonts_in(&MERMAID_FONTS)
+}
+
+fn take_mermaid_fonts_in(slot: &Mutex<Option<Arc<MermaidFonts>>>) -> Option<Arc<MermaidFonts>> {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 fn build_mermaid_fonts(ui_font: &str) -> MermaidFonts {

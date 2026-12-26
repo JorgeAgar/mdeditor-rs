@@ -94,7 +94,15 @@ impl Cell {
         let missing = self.cols - ranges.len();
         let trimmed = raw.trim_end();
         let mut suffix = String::new();
-        if !trimmed.ends_with('|') {
+        let escaped_pipe = trimmed.ends_with('|')
+            && trimmed[..trimmed.len() - 1]
+                .bytes()
+                .rev()
+                .take_while(|&b| b == b'\\')
+                .count()
+                % 2
+                == 1;
+        if !trimmed.ends_with('|') || escaped_pipe {
             suffix.push_str(" |");
         }
         for _ in 0..missing {
@@ -538,5 +546,26 @@ mod tests {
             encode("one|two\r\n三\\|4\rfive\n"),
             "one\\|two<br>三\\|4<br>five<br>"
         );
+    }
+
+    #[test]
+    fn ensure_col_handles_trailing_escaped_and_unescaped_pipes() {
+        let cell = Cell {
+            first: 0,
+            last: 1,
+            cols: 2,
+            row: 1,
+            col: 0,
+        };
+        let mut b = Buffer::new("| A | B |\n| --- | --- |\n| a \\|".into());
+        let range = cell.ensure_col(&mut b, 1).expect("column 1 created");
+        assert_eq!(b.text, "| A | B |\n| --- | --- |\n| a \\| |  |");
+        assert_eq!(cell.ranges(&b).len(), 2);
+        assert!(range.start <= range.end);
+
+        let mut b2 = Buffer::new("| A | B |\n| --- | --- |\n| a \\\\|".into());
+        cell.ensure_col(&mut b2, 1).expect("column 1 created");
+        assert_eq!(b2.text, "| A | B |\n| --- | --- |\n| a \\\\|  |");
+        assert_eq!(cell.ranges(&b2).len(), 2);
     }
 }

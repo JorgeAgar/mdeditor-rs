@@ -223,11 +223,11 @@ impl Tab {
     // Require unambiguous endpoints before replacing a rendered selection.
     fn selected_source(&self, selection: &Selection) -> Option<Range<usize>> {
         let (start, end) = selection.ordered();
+        if selection::select_all(&self.doc).as_ref() == Some(selection) {
+            return Some(0..self.editor.as_ref()?.buffer.text.len());
+        }
         if start.key != end.key {
             let b = &self.editor.as_ref()?.buffer;
-            if selection::select_all(&self.doc).as_ref() == Some(selection) {
-                return Some(0..b.text.len());
-            }
             let hits = self.hits.borrow();
             let endpoint = |pos: &Pos| {
                 let h = hits.iter().find(|h| {

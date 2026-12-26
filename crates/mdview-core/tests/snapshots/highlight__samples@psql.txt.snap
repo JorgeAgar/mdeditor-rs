@@ -1,0 +1,11 @@
+---
+source: crates/mdview-core/tests/highlight.rs
+expression: out
+input_file: crates/mdview-core/tests/code/psql.txt
+---
+|⟦com|/* Outer /* nested */ block comment */⟧
+|⟦kw|SELECT⟧ u.email, ⟦fn|COUNT⟧(o.id) ⟦kw|AS⟧ orders
+|⟦kw|FROM⟧ users u
+|⟦kw|WHERE⟧ u.created_at > ⟦str|'2026-01-01'⟧
+|⟦kw|LIMIT⟧ ⟦num|10⟧;
+|

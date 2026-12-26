@@ -7304,3 +7304,42 @@ fn open_failure_with_no_active_tab() {
     cx.run_until_parked();
     assert!(cx.debug_bounds("open-error").is_some());
 }
+
+#[test]
+fn ime_after_fence_excludes_materialized_newline_from_marked_range() {
+    let (v, cx, _dir) = image_source_doc("```text\ncode\n```");
+    cx.update(|window, cx| {
+        v.update(cx, |v, cx| {
+            let b = &mut v.tabs.active_mut().unwrap().editor.as_mut().unwrap().buffer;
+            let end = b.text.len();
+            b.goto(end, false);
+            b.virtual_line = Some(super::buffer::VirtualLine::AfterFence(end));
+            gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                v,
+                None,
+                "a",
+                Some(1..1),
+                window,
+                cx,
+            );
+            let b = &v.tabs.active().unwrap().editor.as_ref().unwrap().buffer;
+            assert_eq!(b.text, "```text\ncode\n```\na");
+            assert_eq!(b.marked, Some(end + 1..end + 2));
+            gpui::EntityInputHandler::replace_text_in_range(v, None, "b", window, cx);
+        });
+    });
+    assert_eq!(buffer_text(&v, cx), "```text\ncode\n```\nb");
+}
+
+#[test]
+fn select_all_replaces_entire_single_block_documents() {
+    for md in ["# Title", "*a* *b*"] {
+        let dir = TempDir::new("select-all-single");
+        let path = dir.join("doc.md");
+        std::fs::write(&path, md).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        cx.dispatch_action(SelectAll);
+        cx.simulate_input("done");
+        assert_eq!(buffer_text(&v, cx), "done", "source: {md:?}");
+    }
+}

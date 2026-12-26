@@ -1453,7 +1453,9 @@ pub(crate) fn open_link(viewer: &WeakEntity<Viewer>, base: &Path, url: &str, cx:
             #[cfg(windows)]
             crate::platform::ipc::open_file(&path);
             #[cfg(unix)]
-            cx.open_url(&file_url(&path));
+            if let Some(url) = file_url(&path) {
+                cx.open_url(&url);
+            }
         }
     }
 }
