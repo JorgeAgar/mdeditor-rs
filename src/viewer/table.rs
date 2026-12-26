@@ -194,6 +194,27 @@ impl Cell {
         b.edit(head.start..sep.end, &text);
     }
 
+    // An exposed separator becomes an outer pipe when the edge cell empties.
+    // Replace the line once so undo and live row activation see one change.
+    pub fn delete(self, b: &mut Buffer, cell: Range<usize>, range: Range<usize>) {
+        if range == cell && !cell.is_empty() {
+            let line = b.line(self.line());
+            let left = &b.text[line.start..cell.start];
+            let right = &b.text[cell.end..line.end];
+            let first = left.trim_start_matches('\u{feff}').trim().is_empty();
+            let last = right.trim().is_empty();
+            if first || last {
+                let prefix = if first { "| " } else { "" };
+                let suffix = if last { " |" } else { "" };
+                let row = format!("{left}{prefix}{suffix}{right}");
+                b.edit(line, &row);
+                b.goto(cell.start + prefix.len(), false);
+                return;
+            }
+        }
+        b.edit(range, "");
+    }
+
     pub fn key(
         mut self,
         b: &mut Buffer,
@@ -226,7 +247,7 @@ impl Cell {
                 } else {
                     b.head..Self::word_target(b, &range, false, true)
                 };
-                b.edit(edit_range, "");
+                self.delete(b, range, edit_range);
             }
             (false, "home") => go(range.start),
             (false, "end") => go(range.end),
@@ -237,7 +258,7 @@ impl Cell {
                     return true;
                 }
                 if let Some(token) = Self::token(b, &range, back) {
-                    b.edit(token, "");
+                    self.delete(b, range, token);
                 } else {
                     return false;
                 }
@@ -370,6 +391,16 @@ pub(super) fn encode_at(text: &str, odd_backslashes_before: bool) -> String {
     value
 }
 
+// GFM requires the same width as the separator. Keep excess source text
+// in the final heading, escaping the separators that now belong to it.
+fn fit_header(cells: &mut Vec<String>, cols: usize) {
+    if cells.len() > cols {
+        let tail = cells.split_off(cols - 1);
+        cells.push(tail.join(r" \| "));
+    }
+    cells.resize(cols, String::new());
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Above,
@@ -419,6 +450,13 @@ impl Cell {
             }
             DeleteRow => {
                 lines.remove(self.row);
+                if self.row == 0 {
+                    let mut cells = grid::values(&lines[0]);
+                    if cells.len() != self.cols {
+                        fit_header(&mut cells, self.cols);
+                        lines[0] = format!("| {} |", cells.join(" | "));
+                    }
+                }
                 self.row = self.row.min(lines.len() - 1);
             }
             _ => {}

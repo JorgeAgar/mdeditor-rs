@@ -67,6 +67,9 @@ Hover over a row or the header to reveal the dotted handles. Click the
 handle on the left to select a row or the one above a column to select it.
 Drag a handle to move the row or column to the highlighted boundary.
 Column alignment moves with the column.
+Clearing an edge cell adds an outer pipe when needed to keep columns in place.
+When you promote a row to the header, missing cells stay empty and extra
+values share the last heading, separated by literal pipes.
 
 Drag across cells or **Shift+click** another cell to select a rectangle.
 **Shift+Arrow** extends the rectangle from a cell boundary. Copy and cut

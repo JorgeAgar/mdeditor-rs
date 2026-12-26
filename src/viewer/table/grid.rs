@@ -90,7 +90,7 @@ impl Grid {
 
 type Matrix = Vec<Vec<String>>;
 
-fn values(line: &str) -> Vec<String> {
+pub(super) fn values(line: &str) -> Vec<String> {
     markdown::table_cells(line)
         .into_iter()
         .map(|r| line[r].to_owned())
@@ -195,6 +195,7 @@ impl Cell {
             .collect();
         let mut sep = data.remove(1);
         edit(&mut data, &mut sep);
+        fit_header(&mut data[0], sep.len());
         data.insert(1, sep);
         let out = data
             .iter()
@@ -635,5 +636,35 @@ mod tests {
             clipboard_grid("\"5\" degrees\t20").unwrap(),
             [["\"5\" degrees", "20"]]
         );
+    }
+
+    #[test]
+    fn uneven_header_promotion() {
+        let cell = Cell {
+            first: 0,
+            last: 1,
+            cols: 2,
+            row: 0,
+            col: 0,
+        };
+        for (body, header) in [("| 1 |", "| 1 |  |"), ("| 1 | 2 | 3 |", r"| 1 | 2 \| 3 |")] {
+            for drag in [true, false] {
+                let src = format!("| A | B |\r\n| :--- | ---: |\r\n{body}");
+                let mut b = Buffer::new(src.clone());
+                if drag {
+                    cell.rewrite(&mut b, |rows, _| rows.swap(0, 1));
+                } else {
+                    cell.change(&mut b, Action::DeleteRow);
+                }
+                assert_eq!(b.text.lines().next(), Some(header));
+                assert_eq!(b.text.lines().nth(1), Some("| :--- | ---: |"));
+                assert!(matches!(
+                    markdown::parse_editor(&b.text).blocks.as_slice(),
+                    [Block::Table { .. }]
+                ));
+                b.history(false);
+                assert_eq!(b.text, src);
+            }
+        }
     }
 }
