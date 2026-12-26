@@ -2290,8 +2290,9 @@ fn a_step_back_from_an_edge_is_not_absorbed() {
     // One line (32 px) up aims 8 px past the top; one frame later the glide
     // is still on its way...
     wheel_now(&v, cx, 1.);
+    // Measure from the event, excluding time spent scheduling the test.
     let going = with_tab(&v, cx, |tab| {
-        tab.advance_motion(Instant::now() + Duration::from_millis(16))
+        tab.advance_motion(tab.motion.glide_start() + Duration::from_millis(16))
     });
     assert!(going);
     let mid = scrolled_px(&v, cx);
