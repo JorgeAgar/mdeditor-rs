@@ -101,6 +101,14 @@ pub enum LinkDest {
     Anchor(String),
 }
 
+// A colon cannot occur in a heading slug. Match the parser's Unicode folding.
+fn footnote_key(label: &str) -> String {
+    format!(
+        "footnote:{}",
+        unicase::UniCase::unicode(label).to_folded_case()
+    )
+}
+
 fn target(url: &str, headings: &Headings<'_>) -> Option<LinkDest> {
     if let Some(anchor) = url.strip_prefix('#').filter(|s| !s.is_empty()) {
         let id = percent_encoding::percent_decode_str(anchor)
@@ -494,6 +502,7 @@ struct Layouter<'a> {
     cur_y: f32,
     at_top: bool,
     quote_bars: Vec<QuoteBar>,
+    pending_markers: Vec<(WrappedLine, f32)>,
     destinations: HashMap<String, XyzDestination>,
     outline: Vec<(u8, String, XyzDestination)>,
     next_link_id: usize,
@@ -532,6 +541,7 @@ impl<'a> Layouter<'a> {
             cur_y: content_top,
             at_top: true,
             quote_bars: Vec::new(),
+            pending_markers: Vec::new(),
             destinations: HashMap::new(),
             outline: Vec::new(),
             next_link_id: 1,
@@ -625,10 +635,10 @@ impl<'a> Layouter<'a> {
                 if let Some(existing) = link_ids.get(&idx) {
                     return Some(existing.clone());
                 }
-                let Link::Url(url) = text.links.get(idx as usize)? else {
-                    return None;
+                let dest = match text.links.get(idx as usize)? {
+                    Link::Url(url) => target(url, &self.headings)?,
+                    Link::Footnote(label) => LinkDest::Anchor(footnote_key(label)),
                 };
-                let dest = target(url, &self.headings)?;
                 let id = self.alloc_link_id();
                 #[cfg(test)]
                 self.emitted_links.push(dest.clone());
@@ -880,6 +890,14 @@ impl<'a> Layouter<'a> {
         }
     }
 
+    // Pagination can move the first block of a list item. Place markers
+    // only once the page for that block is known, including nested lists.
+    fn draw_markers(&mut self) {
+        for (line, x) in std::mem::take(&mut self.pending_markers) {
+            self.draw_wrapped_line(&line, x, line.width, Align::Left);
+        }
+    }
+
     fn draw_wrapped_line(
         &mut self,
         line: &WrappedLine,
@@ -938,6 +956,7 @@ impl<'a> Layouter<'a> {
     ) {
         for line in lines {
             self.ensure_space(line.height);
+            self.draw_markers();
             self.draw_wrapped_line(line, left_x, avail_width, align);
             self.cur_y += line.height;
             self.at_top = false;
@@ -970,6 +989,7 @@ impl<'a> Layouter<'a> {
         }
 
         self.ensure_space(height);
+        self.draw_markers();
         let x = left_x + ((avail_width - width) * 0.5).max(0.0);
         let y = self.cur_y;
         self.page_mut().items.push(DrawItem::Picture {
@@ -1060,6 +1080,25 @@ impl<'a> Layouter<'a> {
                 });
             }
 
+            // Keep highlight byte ranges in the original source. Tab stops
+            // span adjacent tokens, so expand only after slicing the line.
+            if raw_line.contains('\t') {
+                let mut column = 0;
+                for seg in &mut segs {
+                    let mut expanded = String::new();
+                    for g in seg.text.graphemes(true) {
+                        if g == "\t" {
+                            let spaces = 4 - column % 4;
+                            expanded.push_str(&" ".repeat(spaces));
+                            column += spaces;
+                        } else {
+                            expanded.push_str(g);
+                            column += 1;
+                        }
+                    }
+                    seg.text = expanded;
+                }
+            }
             let wrapped = if segs.is_empty() {
                 vec![WrappedLine {
                     runs: Vec::new(),
@@ -1170,8 +1209,8 @@ impl<'a> Layouter<'a> {
                 (cells, max_h + TABLE_INSET * 2.0)
             };
 
-        let (header_cells, header_h) = wrap_row(self, &header_segs);
-        let body_rows: Vec<(Vec<Vec<WrappedLine>>, f32)> =
+        let (mut header_cells, header_h) = wrap_row(self, &header_segs);
+        let mut body_rows: Vec<(Vec<Vec<WrappedLine>>, f32)> =
             body_segs.iter().map(|r| wrap_row(self, r)).collect();
 
         let draw_row_slice = |this: &mut Self,
@@ -1179,6 +1218,7 @@ impl<'a> Layouter<'a> {
                               ranges: &[(usize, usize)],
                               row_h: f32,
                               draw_top_border: bool| {
+            this.draw_markers();
             let row_y = this.cur_y;
             if draw_top_border {
                 this.page_mut().items.push(DrawItem::Line {
@@ -1255,7 +1295,13 @@ impl<'a> Layouter<'a> {
         if !self.at_top && self.cur_y + first_needed > self.content_bottom {
             self.new_page();
         }
-        draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+        // A header taller than the printable page needs the same slicing
+        // as a long body row. Such a header is never repeated.
+        if header_h > page_content_h {
+            body_rows.insert(0, (std::mem::take(&mut header_cells), header_h));
+        } else {
+            draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+        }
 
         for (cells, row_h) in &body_rows {
             // Fast path: the entire row fits on the current page.
@@ -1403,6 +1449,7 @@ impl<'a> Layouter<'a> {
                         self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
                     }
                     self.ensure_space(8.0);
+                    self.draw_markers();
                     let y = self.cur_y + 4.0;
                     self.page_mut().items.push(DrawItem::Line {
                         x0: left_x,
@@ -1469,6 +1516,10 @@ impl<'a> Layouter<'a> {
                     }
                 }
                 Block::Footnote { label, blocks } => {
+                    self.ensure_space(BODY_LINE_HEIGHT);
+                    let dest =
+                        XyzDestination::new(self.page_idx(), Point::from_xy(left_x, self.cur_y));
+                    self.destinations.entry(footnote_key(label)).or_insert(dest);
                     let mut prefix = first_prefix.take().unwrap_or_default();
                     prefix.push(InlineSegment {
                         text: label.clone(),
@@ -1557,7 +1608,7 @@ impl<'a> Layouter<'a> {
                             link: None,
                         }];
                         let marker_line = self.build_visual_line(&marker_seg, BODY_LINE_HEIGHT);
-                        self.draw_wrapped_line(&marker_line, left_x, marker_width, Align::Left);
+                        self.pending_markers.push((marker_line, left_x));
 
                         let task_prefix = item.checked.map(|done| {
                             vec![InlineSegment {
@@ -1580,6 +1631,7 @@ impl<'a> Layouter<'a> {
                                     self.wrap_segments(&p, item_w, BODY_LINE_HEIGHT, false);
                                 self.emit_wrapped_lines(&wrapped, item_x, item_w, Align::Left);
                             } else {
+                                self.draw_markers();
                                 self.cur_y += BODY_LINE_HEIGHT;
                                 self.at_top = false;
                             }
@@ -1592,6 +1644,7 @@ impl<'a> Layouter<'a> {
                                 task_prefix,
                                 Some(LIST_ITEM_GAP),
                             );
+                            self.draw_markers();
                         }
                     }
                 }
@@ -1890,6 +1943,106 @@ mod tests {
                 paper: "a4",
             },
         )
+    }
+
+    #[test]
+    fn code_tabs_use_visual_stops() {
+        let doc = sample(Path::new("."), "~~~\n\tgo\na\tb\nabcde\tx\ty\n~~~~");
+        assert_eq!(doc.emitted_texts, ["    go", "a   b", "abcde   x   y"]);
+    }
+
+    #[test]
+    fn footnotes_link_to_distinct_definitions() {
+        let doc = sample(
+            Path::new("."),
+            "See[^NOTE] and [heading](#note)\n\n# Note\n\n[^note]: Details.",
+        );
+        assert_eq!(doc.destinations.len(), 2);
+        assert_eq!(doc.pages[0].links.len(), 2);
+        assert_ne!(doc.pages[0].links[0].dest, doc.pages[0].links[1].dest);
+        for link in &doc.pages[0].links {
+            let LinkDest::Anchor(key) = &link.dest else {
+                panic!()
+            };
+            assert!(doc.destinations.contains_key(key));
+        }
+        doc.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn list_marker_follows_heading_to_next_page() {
+        let doc = sample(
+            Path::new("."),
+            &format!(
+                "{}\n1. # Item title\n\n   Item body.",
+                "Padding text.\n".repeat(45)
+            ),
+        );
+        let page_of = |word| {
+            doc.pages
+                .iter()
+                .position(|page| {
+                    page.items
+                        .iter()
+                        .any(|i| matches!(i, DrawItem::Glyphs {text, ..} if text == word))
+                })
+                .unwrap()
+        };
+        assert_eq!(page_of("1."), page_of("Item title"));
+    }
+
+    #[test]
+    fn tall_header_stays_inside_printable_area() {
+        let doc = sample(
+            Path::new("."),
+            &format!(
+                "| {}FINALHEADER | B |\n|---|---|\n| ENDROW | C |",
+                "label ".repeat(950)
+            ),
+        );
+        let mut text = String::new();
+        for page in &doc.pages {
+            for item in &page.items {
+                if let DrawItem::Glyphs {
+                    baseline_y,
+                    text: run,
+                    ..
+                } = item
+                {
+                    assert!(*baseline_y <= doc.page_h - doc.margin_pt);
+                    text.push_str(run);
+                }
+            }
+        }
+        assert_eq!(text.matches("label").count(), 950);
+        assert!(text.contains("FINALHEADER") && text.contains("ENDROW"));
+    }
+
+    #[test]
+    fn avif_still_is_embedded() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("red.avif"),
+            include_bytes!("../assets/red.avif"),
+        )
+        .unwrap();
+        let mut compatible = *include_bytes!("../assets/red.avif");
+        compatible[8..12].copy_from_slice(b"mif1");
+        compatible[16..20].copy_from_slice(b"avif");
+        std::fs::write(dir.path().join("compatible.avif"), compatible).unwrap();
+        let doc = sample(
+            dir.path(),
+            "![red](red.avif)\n\n![also red](compatible.avif)",
+        );
+        assert_eq!(doc.emitted_pictures.len(), 2);
+        let picture = &doc.emitted_pictures[0].1;
+        let pixels = image::load_from_memory(picture.raw_bytes())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(pixels.dimensions(), (16, 16));
+        let [red, green, blue, alpha] = pixels.get_pixel(0, 0).0;
+        assert!(red > 240 && green < 10 && blue < 10 && alpha == 255);
+        doc.into_pdf().unwrap();
     }
 
     #[test]
