@@ -519,11 +519,27 @@ mod tests {
     }
 
     #[test]
+    fn local_svg_reuses_the_system_catalog_loaded_for_diagrams() {
+        let mut page = Page {
+            has_local_svg: true,
+            ..Default::default()
+        };
+        page.diagram_font("Noto Sans");
+        let cached = page.fonts.get().unwrap();
+        assert!(cached.includes_system);
+        // The compiler should take ownership of these slots. Repeating
+        // discovery would yield the same families in a new allocation.
+        let slots = cached.fonts.fonts.as_ptr();
+        let resolved = crate::world::resolve_fonts(&mut page);
+        assert_eq!(resolved.fonts.as_ptr(), slots);
+    }
+
+    #[test]
     fn local_svg_fonts_are_considered_even_with_ascii_markup() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("chart.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><text x="10" y="25" font-family="Noto Sans">Hello SVG</text></svg>"#).unwrap();
-        let embedded_only = typst_kit::fonts::Fonts::searcher()
-            .include_system_fonts(false)
+        let system_inclusive = typst_kit::fonts::Fonts::searcher()
+            .include_system_fonts(true)
             .search()
             .fonts
             .len();
@@ -534,7 +550,7 @@ mod tests {
         page.diagram_font(&page.font);
         assert!(!page.fonts.get().unwrap().includes_system);
         let fonts = crate::world::resolve_fonts(&mut page);
-        assert!(fonts.fonts.len() >= embedded_only);
+        assert_eq!(fonts.fonts.len(), system_inclusive);
         assert!(page.fonts.get().is_none());
     }
 

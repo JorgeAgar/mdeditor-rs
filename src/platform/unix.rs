@@ -1074,16 +1074,32 @@ mod tests {
     fn stalled_clients_time_out_without_blocking_the_listener() {
         let dir = TempDir::new("ipc-stall");
         let path = dir.join("server.sock");
-        let timeout = Duration::from_millis(25);
+        let timeout = Duration::from_millis(60);
         let rx = serve_n(server_with_timeout(&path, timeout), 1);
         // Connects and sends only a partial header, then stalls.
         let mut partial = UnixStream::connect(&path).unwrap();
         partial.write_all(&[8, 0]).unwrap();
+        // Trickles one byte at a time, each well within the timeout: the
+        // deadline covers the whole message, not each read.
+        let (connected_tx, connected_rx) = mpsc::channel();
+        let path2 = path.clone();
+        let trickle = thread::spawn(move || {
+            let mut s = UnixStream::connect(&path2).unwrap();
+            let _ = connected_tx.send(());
+            for b in message(&["/slow.md"]) {
+                if s.write_all(&[b]).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        });
+        connected_rx.recv_timeout(WAIT).unwrap();
         let mut good = UnixStream::connect(&path).unwrap();
         good.write_all(&message(&["/ok.md"])).unwrap();
         drop(good);
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), [PathBuf::from("/ok.md")]);
         drop(partial);
+        trickle.join().unwrap();
     }
 
     #[test]
