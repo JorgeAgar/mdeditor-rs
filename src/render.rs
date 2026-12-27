@@ -457,26 +457,20 @@ pub(crate) struct CodeCopy {
     icon: Option<Arc<gpui::RenderImage>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct CodeIconKey {
-    copied: bool,
-    dark: bool,
-    scale: u32,
-}
-
 fn code_copy_icon(
     copied: bool,
     theme: Theme,
     scale_factor: f32,
     cx: &mut App,
 ) -> Option<Arc<gpui::RenderImage>> {
-    let key = CodeIconKey {
-        copied,
-        dark: theme.dark,
-        scale: (scale_factor * 100.).round() as u32,
-    };
     let color = if copied { theme.tip } else { theme.muted };
-    graphics::cached_icon(key, || rasterize_code_icon(copied, color, scale_factor), cx)
+    graphics::cached_icon(
+        graphics::Icon::CodeCopy { copied },
+        theme.dark,
+        scale_factor,
+        || rasterize_code_icon(copied, color, scale_factor),
+        cx,
+    )
 }
 
 fn rasterize_code_icon(

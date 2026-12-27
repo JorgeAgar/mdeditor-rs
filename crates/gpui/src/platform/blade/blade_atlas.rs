@@ -149,12 +149,17 @@ impl BladeAtlasState {
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
     ) -> &mut BladeAtlasTexture {
-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(1024),
-            height: DevicePixels(1024),
+        // mdview: color tiles cost four bytes per pixel. Give icons and emoji
+        // the same initial byte budget as glyphs. Larger images still fit in
+        // one tile, and monochrome text keeps its original batching capacity.
+        let side = match kind {
+            AtlasTextureKind::Monochrome => DevicePixels(1024),
+            AtlasTextureKind::Polychrome => DevicePixels(512),
         };
-
-        let size = min_size.max(&DEFAULT_ATLAS_SIZE);
+        let size = min_size.max(&Size {
+            width: side,
+            height: side,
+        });
         let format;
         let usage;
         match kind {

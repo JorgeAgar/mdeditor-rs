@@ -1,4 +1,5 @@
 use super::*;
+use crate::graphics::{Icon, ToolbarIcon};
 use gpui::AppContext;
 
 impl Tab {
@@ -566,33 +567,16 @@ impl Render for ToolbarHint {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ToolbarIcon {
-    Preview,
-    Source,
-    ExportPdf,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ToolbarIconKey {
-    kind: ToolbarIcon,
-    dark: bool,
-    scale: u32,
-}
-
 fn toolbar_icon_image(
     kind: ToolbarIcon,
     theme: Theme,
     scale_factor: f32,
     cx: &mut App,
 ) -> Option<Arc<gpui::RenderImage>> {
-    let key = ToolbarIconKey {
-        kind,
-        dark: theme.dark,
-        scale: (scale_factor * 100.).round() as u32,
-    };
     crate::graphics::cached_icon(
-        key,
+        Icon::Toolbar(kind),
+        theme.dark,
+        scale_factor,
         || rasterize_toolbar_icon(kind, theme.fg, scale_factor),
         cx,
     )

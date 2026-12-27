@@ -26,6 +26,7 @@
 │       └── latex.rs       Inline math: LaTeX → Unicode text
 ├── crates/mdeditor-graphics/  RaTeX and merman SVG generation shared by both binaries
 ├── crates/mdeditor-pdf/       Standalone CLI, print layout and in-memory Typst world
+├── crates/gpu-alloc/  Vulkan allocator with smaller pools for the editor
 ├── crates/gpui/       Vendored GPUI 0.2.2 with startup fixes (see gpui-fork.md)
 ├── patches/           Those fixes as a diff against upstream GPUI
 ├── examples/          Sample Markdown files for manual testing
@@ -99,6 +100,8 @@ flowchart TD
     buffer -->|Save| disk["Temporary file and atomic replacement"]
     viewer -->|SelectTab by position| tabs
     main --> gpui
+    gpui -->|Linux Vulkan| blade["Blade"]
+    blade --> allocator["gpu-alloc: staging buffers and textures"]
     viewer --> markdown
     viewer --> rows
     editor --> scroll
@@ -330,7 +333,9 @@ classDiagram
 
 ### PDF export
 
-The **Export to PDF** button shares the mode switch’s cached toolbar icons. Hover over the document with a down arrow to see its label.
+The **Export to PDF** button, mode switch and code copy buttons share
+a cache of up to 16 icons keyed by kind, theme and display scale. Hover
+over the document with a down arrow to see its label.
 
 The editor checks for the helper when export is clicked, before opening the
 save dialog, first beside the running executable and then in absolute PATH

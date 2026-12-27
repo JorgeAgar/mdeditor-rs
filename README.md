@@ -299,7 +299,9 @@ The title background follows the subgraph’s fill color.
 
 Mermaid diagrams and display formulas follow the document zoom. Hold
 **Ctrl** and scroll to resize them along with the text. Use **Shift** and
-scroll to move horizontally across a wide graphic.
+scroll to move horizontally across a wide graphic. Preview sizes the bitmap
+for the widest document column at the current zoom and display scale, so a
+large diagram can fit the page without a full-size texture.
 
 Standalone images load from local files or HTTP(S) URLs in the background,
 with alt text shown if loading fails. AVIF stills render in Preview.
@@ -345,6 +347,9 @@ are unavailable, preserving bold and italic formatting.
   into view, then cached. Syntax
   highlighting is a small built-in lexer that runs while parsing, so it loads
   nothing at startup.
+- **Graphics memory.** Toolbar and code icons share a bounded cache.
+  Linux reserves smaller Vulkan buffers for text and image uploads.
+  The [GPUI fork notes](docs/gpui-fork.md) describe how to measure the editor and driver separately.
 - **Small dependency footprint.** The editor reuses GPUI's existing
   `unicode-segmentation` and `tempfile` dependencies for cursor movement and
   saving. The preview uses RaTeX for math and merman for diagrams.

@@ -31,7 +31,7 @@ use resvg::{tiny_skia, usvg};
 
 use crate::{
     markdown::{Block, Document},
-    render::{BASE_SIZE, RenderCx},
+    render::{BASE_SIZE, CONTENT_MAX_WIDTH, RenderCx},
     theme::Theme,
 };
 
@@ -570,21 +570,16 @@ fn mermaid_fonts(ui_font: &str) -> Arc<MermaidFonts> {
 }
 
 fn mermaid_fonts_in(slot: &Mutex<Option<Arc<MermaidFonts>>>, ui_font: &str) -> Arc<MermaidFonts> {
-    if let Some(fonts) = slot
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .filter(|f| f.ui_font == ui_font)
-    {
+    // Only workers build fonts. Keep the slot locked through the first scan
+    // so concurrent diagrams never construct duplicate databases. The UI takes
+    // the slot only after the last pending Mermaid job has completed.
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(fonts) = guard.as_ref().filter(|f| f.ui_font == ui_font) {
         return Arc::clone(fonts);
     }
-    let built = Arc::new(build_mermaid_fonts(ui_font));
-    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(existing) = guard.as_ref().filter(|f| f.ui_font == ui_font) {
-        return Arc::clone(existing);
-    }
-    *guard = Some(Arc::clone(&built));
-    built
+    let fonts = Arc::new(build_mermaid_fonts(ui_font));
+    *guard = Some(Arc::clone(&fonts));
+    fonts
 }
 
 fn take_mermaid_fonts() -> Option<Arc<MermaidFonts>> {
@@ -782,15 +777,23 @@ fn rasterize(
     let tree = usvg::Tree::from_str(svg, &opts).map_err(|e| e.to_string())?;
     let logical = tree.size();
     let (w, h) = (logical.width(), logical.height());
-    // Large diagrams are rasterized at a lower scale instead of failing.
-    let scale = scale.max(1.).min(MAX_SIDE / w.max(h).max(1.));
-    // At least one pixel per side, also for the logical size below: a side
-    // that rounds to 0 (an extreme aspect ratio) would give a 0px size and
-    // an infinite aspect ratio (issue #54).
-    let (pw, ph) = (
-        ((w * scale).ceil() as u32).max(1),
-        ((h * scale).ceil() as u32).max(1),
+    // Keep layout (including subpixel rounding) independent of bitmap resolution.
+    // Even an extreme aspect ratio must have a finite, positive size (issue #54).
+    let device_scale = scale.max(1.);
+    let layout_scale = device_scale.min(MAX_SIDE / w.max(h).max(1.));
+    let pixels = |side: f32, scale: f32| (side * scale).ceil().clamp(1., MAX_SIDE);
+    let size = size(
+        px(pixels(w, layout_scale) / layout_scale),
+        px(pixels(h, layout_scale) / layout_scale),
     );
+
+    // The frame fits the column before zoom. Its maximum width is independent
+    // of window size, so resizing never triggers another render. device_scale
+    // already includes both HiDPI and zoom above 100%.
+    let column = (CONTENT_MAX_WIDTH * device_scale).ceil();
+    let scale = layout_scale.min(column / w);
+    let pw = pixels(w, scale).min(column) as u32;
+    let ph = pixels(h, scale) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(pw, ph).ok_or("empty image")?;
     resvg::render(
         &tree,
@@ -800,21 +803,33 @@ fn rasterize(
 
     // tiny-skia gives premultiplied RGBA; GPUI wants straight BGRA.
     let image = pixmap_to_render_image(pixmap).ok_or("bad image")?;
-    Ok(Graphic {
-        image,
-        size: size(px(pw as f32 / scale), px(ph as f32 / scale)),
-    })
+    Ok(Graphic { image, size })
 }
 
-struct IconCache<K>(Vec<(K, Arc<RenderImage>)>);
-
-impl<K> Default for IconCache<K> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolbarIcon {
+    Preview,
+    Source,
+    ExportPdf,
 }
 
-impl<K: 'static> Global for IconCache<K> {}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Icon {
+    Toolbar(ToolbarIcon),
+    CodeCopy { copied: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IconKey {
+    icon: Icon,
+    dark: bool,
+    scale: u32,
+}
+
+#[derive(Default)]
+struct IconCache(Vec<(IconKey, Arc<RenderImage>)>);
+
+impl Global for IconCache {}
 
 pub(crate) fn pixmap_to_render_image(pixmap: resvg::tiny_skia::Pixmap) -> Option<Arc<RenderImage>> {
     let (w, h) = (pixmap.width(), pixmap.height());
@@ -866,30 +881,27 @@ pub(crate) fn rasterize_icon(
 // Rasterize small vector icons at native resolution into a tiny cached
 // RenderImage rather than calling `window.paint_path`, which would trigger
 // full-window 4x MSAA path intermediate GPU textures (~80 MiB on HiDPI).
-pub(crate) fn cached_icon<K: Copy + Eq + 'static>(
-    key: K,
+pub(crate) fn cached_icon(
+    icon: Icon,
+    dark: bool,
+    scale_factor: f32,
     render: impl FnOnce() -> Option<Arc<RenderImage>>,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    if let Some((_, image)) = cx
-        .default_global::<IconCache<K>>()
-        .0
-        .iter()
-        .find(|(k, _)| *k == key)
-    {
+    let key = IconKey {
+        icon,
+        dark,
+        scale: (scale_factor * 100.).round() as u32,
+    };
+    let cache = &mut cx.default_global::<IconCache>().0;
+    if let Some((_, image)) = cache.iter().find(|(k, _)| *k == key) {
         return Some(Arc::clone(image));
     }
     let image = render()?;
-    let evicted = {
-        let cache = cx.default_global::<IconCache<K>>();
-        cache.0.push((key, Arc::clone(&image)));
-        const MAX_CACHED_ICONS: usize = 8;
-        if cache.0.len() > MAX_CACHED_ICONS {
-            Some(cache.0.remove(0).1)
-        } else {
-            None
-        }
-    };
+    // Share the two former eight-entry budgets across toolbar and code icons.
+    const MAX_CACHED_ICONS: usize = 16;
+    let evicted = (cache.len() == MAX_CACHED_ICONS).then(|| cache.remove(0).1);
+    cache.push((key, Arc::clone(&image)));
     if let Some(old) = evicted {
         cx.drop_image(old, None);
     }

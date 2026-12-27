@@ -57,7 +57,7 @@ jobs:
           cp "target/release/mdeditor" "target/release/mdeditor-pdf" README.md "$RUNNER_TEMP/dist/$archive/"
           cp docs/releases.md "$RUNNER_TEMP/dist/$archive/RELEASES.md"
           cp assets/icon.svg "$RUNNER_TEMP/dist/$archive/"
-          tar -C "$RUNNER_TEMP/dist" -czf "$RUNNER_TEMP/dist/$archive.tar.gz" "$archive"
+          tar -C "$RUNNER_TEMP/dist" -I 'gzip -9n' -cf "$RUNNER_TEMP/dist/$archive.tar.gz" "$archive"
           mkdir -p "$RUNNER_TEMP/verify"
           tar -C "$RUNNER_TEMP/verify" -xzf "$RUNNER_TEMP/dist/$archive.tar.gz"
           "$RUNNER_TEMP/verify/$archive/mdeditor" --help
