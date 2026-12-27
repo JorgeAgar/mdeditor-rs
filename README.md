@@ -45,6 +45,8 @@ empty quote line exits one level and leaves a blank separator.
 
 In Source, **Enter** inside fenced code preserves indentation and treats
 list markers as literal text.
+In both modes, **Enter** and **Tab** respect code indentation inside nested
+fences. Task checkboxes and their click targets scale with Preview zoom.
 In Preview, click inside a fenced code block to edit it with syntax
 highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
 one, and Markdown characters stay literal. Arrow keys skip the fences.
@@ -64,7 +66,8 @@ Click a cell in a top-level table to edit it in Preview. **Tab** and
 below. Going past the last cell with Tab or past the bottom with Enter
 adds a row. Shift+Tab from the first cell adds a new header. **Shift+Enter**
 inserts a line break (`<br>`), and **Up** / **Down** move between visual
-lines inside a multiline cell before stepping to adjacent rows. **Shift+Click**
+lines inside a multiline cell before stepping to adjacent rows. Vim counts
+(such as **2j**) include explicit cell breaks. **Shift+Click**
 inside the active cell extends its text selection instead of starting a
 single-cell grid selection. Hover over a row and click **+** at the
 right to add a column or below the last row to add a row. Right-click a
@@ -270,7 +273,8 @@ the scrollbar or click its track to move a page.
 Text can be selected with the mouse, across paragraphs, lists, tables and code
 blocks: drag over it, double-click a word, triple-click a line, or
 Shift+click to extend. `Ctrl+C` copies it as plain text (table cells are
-separated by tabs). Outside tables, right-click for Copy and Select All.
+separated by tabs). Right-click selected text for Copy, including inside a table cell.
+Outside tables the menu also offers Select All.
 On Linux the selection is also the primary selection, so a middle click
 pastes it elsewhere. Double-click a word to copy it with **Ctrl+C**, even
 in the active Preview row. Dragging across a link selects it instead of following

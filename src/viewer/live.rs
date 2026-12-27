@@ -100,13 +100,45 @@ impl Live {
         if self.after_table && direction < 0 {
             return Some(b.previous());
         }
+        // Counted Vim motions can enter a new cell before GPUI lays it out.
+        // Use the displayed text so only actual cell breaks count as lines.
+        if self.cell.is_some() && self.layout.borrow().is_none() {
+            let display = self.word_display(b);
+            let at = display.display(b.head.checked_sub(self.range.start)?);
+            let before = &display.text[..at];
+            let start = before.rfind('\n').map_or(0, |i| i + 1);
+            let column = before[start..].chars().count();
+            let target = if direction > 0 {
+                at + display.text[at..].find('\n')? + 1
+            } else {
+                before[..start.checked_sub(1)?]
+                    .rfind('\n')
+                    .map_or(0, |i| i + 1)
+            };
+            let line = display.text[target..].split('\n').next()?;
+            let offset = line
+                .char_indices()
+                .nth(column)
+                .map_or(line.len(), |(i, _)| i);
+            return Some(self.range.start + display.source(target + offset));
+        }
         let caret = self.caret_bounds(b.head)?;
         let y = caret.top() + caret.size.height * (direction as f32 + 0.5);
         let bounds = self.layout.borrow().as_ref()?.bounds();
         if y < bounds.top() || y >= bounds.bottom() {
             return None;
         }
-        self.hit(point(caret.left(), y))
+        let at = self.hit(point(caret.left(), y))?;
+        if self.caret_bounds(at).is_some_and(|next| {
+            if direction < 0 {
+                next.top() >= caret.top()
+            } else {
+                next.top() <= caret.top()
+            }
+        }) {
+            return None;
+        }
+        Some(at)
     }
 
     pub fn caret_bounds(&self, at: usize) -> Option<Bounds<Pixels>> {
@@ -150,32 +182,42 @@ impl Tab {
         })
     }
 
-    fn toggle_task(&mut self, ix: usize, p: Point<Pixels>) -> bool {
+    fn toggle_task(&mut self, ix: usize, p: Point<Pixels>, zoom: f32) -> bool {
         if self.code_body(ix).is_some() {
             return false;
         }
+        let hit_x =
+            px(render::CHECKBOX_GAP)..=px(render::CHECKBOX_GAP + render::CHECKBOX_SIZE * zoom);
+        let line_h = px(render::BASE_SIZE * 1.6 * zoom);
+        let size = px(render::CHECKBOX_SIZE * zoom);
+        let inside = |r: Bounds<Pixels>| {
+            let top = r.top() + (line_h - size) * 0.5;
+            hit_x.contains(&(r.left() - p.x)) && (top..top + size).contains(&p.y)
+        };
         let active = self.live().filter(|l| l.ix == ix);
         if let Some(live) = active {
-            let left = live
-                .layout
-                .borrow()
-                .as_ref()
-                .map(|layout| layout.bounds().left());
-            // The 14px checkbox sits one 8px gap before the text.
-            if !left.is_some_and(|x| (px(8.)..=px(22.)).contains(&(x - p.x))) {
+            let bounds = live.layout.borrow().as_ref().map(|layout| layout.bounds());
+            if !bounds.is_some_and(inside) {
                 return false;
             }
-            let start = live.range.start;
+            let range = live.range.clone();
             let b = &mut self.editor.as_mut().unwrap().buffer;
-            let raw = &b.text[b.line(b.row(start))];
-            let quote = commands::quote_prefix(raw);
-            let Some(prefix) = commands::prefix(&raw[quote.len()..]) else {
+            let raw = &b.text[range.clone()];
+            // Must match `live_row()`'s checkbox visibility: no quotes, no multi-line
+            // rows, and the caret/selection must not sit inside the raw prefix.
+            if raw.contains('\n') {
+                return false;
+            }
+            let Some(prefix) = commands::prefix(raw) else {
                 return false;
             };
             let Some(done) = prefix.task else {
                 return false;
             };
-            let at = start + quote.len() + prefix.len - 3;
+            if b.selection().start.saturating_sub(range.start) < prefix.len {
+                return false;
+            }
+            let at = range.start + prefix.len - 3;
             b.edit(at..at + 1, if done { " " } else { "x" });
             self.preview();
             return true;
@@ -183,12 +225,7 @@ impl Tab {
         let hit_key = {
             let hits = self.hits.borrow();
             hits.iter()
-                .find(|hit| {
-                    let r = hit.layout.bounds();
-                    r.top() <= p.y
-                        && p.y < r.bottom()
-                        && (px(8.)..=px(22.)).contains(&(r.left() - p.x))
-                })
+                .find(|hit| inside(hit.layout.bounds()))
                 .map(|hit| hit.key.clone())
         };
         let Some(hit_key) = hit_key else {
@@ -527,7 +564,8 @@ impl Tab {
                         || live.rule
                         || markdown::is_dash_rule(line);
                     if raw.contains('\n')
-                        && commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
+                        && (commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
+                            || inline::atx_heading(&b.text[b.line(b.row(b.head))]).is_some())
                     {
                         outside = true;
                     }
@@ -862,7 +900,7 @@ impl LiveRow {
                 body = body.line_through().text_color(theme.muted);
             }
             let bullet = match task {
-                Some(done) => render::checkbox(*done, &theme),
+                Some(done) => render::checkbox(*done, &theme, rcx.zoom),
                 None => div().text_color(theme.muted).child(
                     if matches!(marker.as_str(), "-" | "+" | "*") {
                         "•".to_owned()
@@ -878,7 +916,7 @@ impl LiveRow {
                 .gap_2()
                 .child(
                     div()
-                        .min_w(px(18.))
+                        .min_w(px(18. * rcx.zoom))
                         .flex_none()
                         .flex()
                         .justify_end()
@@ -1020,7 +1058,10 @@ impl Viewer {
                 .filter(|l| l.grid.is_none() && l.ix == ix && l.cell.is_some_and(|c| c.col == col))
             {
                 if let Some(at) = l.hit(e.position) {
-                    tab.editor.as_mut().unwrap().select_at(at, e);
+                    let ed = tab.editor.as_mut().unwrap();
+                    if e.button != MouseButton::Right || !ed.buffer.selection().contains(&at) {
+                        ed.select_at(at, e);
+                    }
                 }
             } else if let Some(range) =
                 cell.ensure_col(&mut tab.editor.as_mut().unwrap().buffer, col)
@@ -1038,7 +1079,7 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if tab.toggle_task(ix, e.position) {
+        if tab.toggle_task(ix, e.position, zoom) {
             cx.notify();
             return;
         }

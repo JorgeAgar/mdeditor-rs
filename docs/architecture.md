@@ -412,7 +412,11 @@ range per selected row for blocks. Command mode handles a small set of Ex
 commands. Source paints numbers only for visible lines, outside the scrolling
 text mask. Preview projects Visual ranges through DisplayText for the active
 row and rendered text on screen. Table word motions cross cells without
-stopping at the pipes. Nested list items share a virtual row. Their document
+stopping at the pipes and exit past the table's outer lines (skipping the
+hidden separator row on header-only tables). Vim `j`/`k`, counted `j`/`k`,
+`a`/`A`/`I`, cell-safe `.` repeats, and Insert `Escape` inside Preview tables
+stay clamped within the active cell bounds. Before layout, counted motions
+use DisplayText to navigate explicit cell breaks. Nested list items share a virtual row. Their document
 paths identify individual source lines for clicks and gutter labels, whose
 vertical positions come from the text layouts.
 Vim tracks the replacement start when Preview clicks or cell navigation
@@ -551,6 +555,9 @@ for benchmarks and debugging.
 
 ## Links
 
+A right-click inside selected cell text keeps the selection and offers Copy
+alongside the table actions. A click in another cell targets that cell.
+
 A clickable span of a `RichText` points into its `links`, a list of
 `markdown::Link`s. Clicking a `Link::Footnote(label)` (a footnote
 reference, `[^label]`) scrolls the current tab to that footnote's
@@ -681,8 +688,13 @@ before switching rows on `Up`/`Down`, and `Shift+Click` / boundary
 
 `commands::quote_prefix` finds consecutive quote markers and preserves
 their original spacing. The input handler uses this prefix before applying
-list continuation rules. An empty quote steps back one level and inserts
-a separator in the same undo step. The inline renderer uses the same
+list continuation rules, and checks `markdown::fence_depth` in both Source and
+Preview so `Enter` and `Tab` inside nested fenced code blocks preserve code
+indentation instead of continuing lists. An empty quote steps back one level
+and inserts a separator in the same undo step. Task checkboxes and their hit
+targets scale with the document zoom factor, and active-row checkbox clicks
+match `live_row()`'s visibility (first visual line of an unquoted single-line
+task item with the caret past the marker). The inline renderer uses the same
 prefix to map preview clicks and selections back to the source.
 
 Word motions that cross a hidden delimiter restart before the opening line

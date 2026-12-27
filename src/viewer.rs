@@ -1516,7 +1516,7 @@ impl Viewer {
                                     )
                                 },
                             ))
-                            .when(cell.is_none(), |d| {
+                            .when(cell.is_none() || copy, |d| {
                                 d.child(item("menu-copy", "Copy", shortcut("C"), copy).when(
                                     copy,
                                     |d| {
@@ -1531,7 +1531,9 @@ impl Viewer {
                                         )
                                     },
                                 ))
-                                .child(
+                            })
+                            .when(cell.is_none(), |d| {
+                                d.child(
                                     item("menu-select-all", "Select All", shortcut("A"), true)
                                         .on_mouse_down(
                                             MouseButton::Left,

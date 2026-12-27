@@ -3575,6 +3575,45 @@ fn preview_drag_out_of_link_paragraph_keeps_next_link_clickable() {
 }
 
 #[test]
+fn preview_table_word_survives_context_menu_click() {
+    // #103: Click 1 enters live edit on a real file; click 2/3 still allow right-click
+    // Copy and populate Linux primary selection.
+    let dir = TempDir::new("preview-cell-copy");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "| Hello world here | B |\n| --- | --- |\n| 1 | 2 |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let word = text_point(&v, cx, &[0, 0, 0], 7);
+    cx.simulate_click(word, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("world")
+    );
+    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
+    let copy = cx
+        .debug_bounds("menu-copy")
+        .expect("right-click on live Preview selection must open Copy menu");
+    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
+    assert_eq!(clipboard(cx).as_deref(), Some("world"));
+}
+
+#[test]
 fn preview_double_and_triple_click_support_context_menu_copy_and_primary() {
     // #103: Click 1 enters live edit on a real file; click 2/3 still allow right-click
     // Copy and populate Linux primary selection.
@@ -5450,6 +5489,219 @@ fn settings_hidden_vim_shortcuts_yield_to_global_bindings() {
     assert_eq!(saved.stroke("ctrl-e"), "ctrl-j");
     assert_eq!(saved.stroke("ctrl-j"), "");
     v.update(cx, |v, _| assert_eq!(v.prefs, saved));
+}
+
+#[test]
+fn preview_nested_fenced_code_enter_and_tab_behave_like_code() {
+    // Blockquote-nested fenced code block (#97).
+    let src = "> ```yaml\n> - alpha\n>     indented\n> ```";
+    let dir = TempDir::new("nested-fence-quote");
+    let path = dir.join("q.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = with_tab(&v, cx, |t| t.hits.borrow()[0].layout.bounds().center());
+    cx.simulate_click(p, Default::default());
+    // Move to end of `> - alpha` (line 1) and press Enter: must NOT insert `- `.
+    cx.simulate_keystrokes("home");
+    v.update(cx, |v, _| {
+        let b = &mut v.tabs.active_mut().unwrap().editor.as_mut().unwrap().buffer;
+        b.goto(b.line(1).end, false);
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "> ```yaml\n> - alpha\n> \n>     indented\n> ```"
+    );
+    // Tab at end of `> - alpha` inserts 4 spaces instead of indenting the prefix.
+    cx.simulate_keystrokes("up end tab");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "> ```yaml\n> - alpha    \n> \n>     indented\n> ```"
+    );
+    // Enter at end of `>     indented` preserves 4-space indentation.
+    cx.simulate_keystrokes("down down end enter");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "> ```yaml\n> - alpha    \n> \n>     indented\n>     \n> ```"
+    );
+
+    // List-nested fenced code block (#97).
+    let src = "- item\n\n  ```yaml\n  - alpha\n      indented\n  ```";
+    let dir = TempDir::new("nested-fence-list");
+    let path = dir.join("l.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = with_tab(&v, cx, |t| {
+        t.hits
+            .borrow()
+            .iter()
+            .find(|h| h.text.contains("alpha"))
+            .unwrap()
+            .layout
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(p, Default::default());
+    v.update(cx, |v, _| {
+        let b = &mut v.tabs.active_mut().unwrap().editor.as_mut().unwrap().buffer;
+        b.goto(b.line(3).end, false);
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "- item\n\n  ```yaml\n  - alpha\n  \n      indented\n  ```"
+    );
+}
+
+#[test]
+fn preview_atx_heading_inside_multiline_paragraph_splits_immediately() {
+    let dir = TempDir::new("split-heading");
+    let path = dir.join("h.md");
+    std::fs::write(&path, "Hello\nWorld").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("down home");
+    cx.simulate_input("#");
+    cx.simulate_input(" ");
+    assert_eq!(buffer_text(&v, cx), "Hello\n# World");
+    assert_eq!(with_tab(&v, cx, |t| t.rows.len()), 2);
+    assert_eq!(
+        with_tab(&v, cx, |t| t.live_row().and_then(|r| r.heading)),
+        Some(1)
+    );
+}
+
+#[test]
+fn preview_task_checkbox_ignores_unrendered_and_scales_with_zoom() {
+    // #99: Quoted task item renders no checkbox while active; clicking left must not toggle.
+    let dir = TempDir::new("task-quoted");
+    let path = dir.join("q.md");
+    std::fs::write(&path, "> - [ ] todo").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    let b = with_tab(&v, cx, |t| t.live().unwrap().caret_bounds(0).unwrap());
+    cx.simulate_click(
+        point(b.left() - px(14.), b.top() + px(8.)),
+        Default::default(),
+    );
+    assert_eq!(buffer_text(&v, cx), "> - [ ] todo");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+
+    // #99: Multi-line / nested task item renders no checkbox while active.
+    let dir = TempDir::new("task-nested");
+    let path = dir.join("n.md");
+    std::fs::write(&path, "- [ ] parent\n  - [ ] child").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    let b = with_tab(&v, cx, |t| t.live().unwrap().caret_bounds(0).unwrap());
+    cx.simulate_click(
+        point(b.left() - px(14.), b.top() + px(8.)),
+        Default::default(),
+    );
+    assert_eq!(buffer_text(&v, cx), "- [ ] parent\n  - [ ] child");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+
+    // #99: Wrapped single-line task item toggles only on line 1, not visual line 2.
+    let long = format!("- [ ] {}", "word ".repeat(40));
+    let dir = TempDir::new("task-wrapped");
+    let path = dir.join("w.md");
+    std::fs::write(&path, &long).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    let (caret, row_h) = with_tab(&v, cx, |t| {
+        let head = t.editor.as_ref().unwrap().buffer.head;
+        let caret = t.live().unwrap().caret_bounds(head).unwrap();
+        let row_h = t.list.bounds_for_item(0).unwrap().size.height;
+        (caret, row_h)
+    });
+    let lh = caret.size.height;
+    assert!(row_h > lh * 1.5, "expected wrapped task item");
+    cx.simulate_click(
+        point(caret.left() - px(14.), caret.top() + lh + px(4.)),
+        Default::default(),
+    );
+    assert!(buffer_text(&v, cx).starts_with("- [ ] "));
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    // Clicking the actual checkbox on line 1 still toggles it.
+    cx.simulate_click(
+        point(caret.left() - px(14.), caret.top() + lh * 0.5),
+        Default::default(),
+    );
+    assert!(buffer_text(&v, cx).starts_with("- [x] "));
+
+    // #113: Checkbox hit target and height scale with zoom (200% and 50%).
+    let dir = TempDir::new("task-zoom");
+    let path = dir.join("z.md");
+    std::fs::write(&path, "- [ ] Task one\n- [x] Task two").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let h_100 = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap().size.height);
+    v.update(cx, |v, cx| v.zoom_by(-50, cx));
+    cx.run_until_parked();
+    let h_50 = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap().size.height);
+    assert!(
+        h_50 < h_100 - px(10.),
+        "50% zoom task item height must shrink with zoom (50%={h_50:?}, 100%={h_100:?})"
+    );
+    // At 50% zoom, box is 7px wide at [8..=15] left of text; 20px left must not toggle.
+    let text_left_50 = with_tab(&v, cx, |t| t.hits.borrow()[0].layout.bounds());
+    cx.simulate_click(
+        point(text_left_50.left() - px(20.), text_left_50.top() + px(4.)),
+        Default::default(),
+    );
+    assert!(
+        with_tab(&v, cx, |t| t
+            .editor
+            .as_ref()
+            .is_none_or(|e| e.buffer.text.starts_with("- [ ]"))),
+        "50% zoom click outside 7px box must not toggle"
+    );
+
+    // At 200% zoom, box is 28px wide at [8..=36] left of text; 30px left must toggle
+    // both when inactive and when active.
+    cx.simulate_keystrokes("escape");
+    v.update(cx, |v, cx| v.zoom_by(150, cx));
+    cx.run_until_parked();
+    let r = with_tab(&v, cx, |t| t.hits.borrow()[0].layout.bounds());
+    cx.simulate_click(
+        point(r.left() - px(20.), r.top() + px(2.)),
+        Default::default(),
+    );
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .is_none_or(|e| e.buffer.text.starts_with("- [ ]"))));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_click(
+        point(r.left() - px(30.), r.top() + px(16.)),
+        Default::default(),
+    );
+    assert!(
+        buffer_text(&v, cx).starts_with("- [x] Task one"),
+        "200% zoom inactive checkbox click at -30px must toggle"
+    );
+    let p = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    let active_r = with_tab(&v, cx, |t| {
+        let head = t.editor.as_ref().unwrap().buffer.head;
+        t.live().unwrap().caret_bounds(head).unwrap()
+    });
+    cx.simulate_click(
+        point(active_r.left() - px(20.), active_r.top() + px(2.)),
+        Default::default(),
+    );
+    assert!(buffer_text(&v, cx).starts_with("- [x] Task one"));
+    cx.simulate_click(
+        point(active_r.left() - px(30.), active_r.top() + px(16.)),
+        Default::default(),
+    );
+    assert!(
+        buffer_text(&v, cx).starts_with("- [ ] Task one"),
+        "200% zoom active checkbox click at -30px must toggle"
+    );
 }
 
 #[test]
@@ -8570,4 +8822,213 @@ fn table_cell_up_down_navigate_multiline_cell_lines_before_rows() {
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 0);
     cx.simulate_keystrokes("down end down");
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 2);
+}
+
+#[test]
+fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
+    // 1. Vertical `j` into a shorter cell in a compact table clamps to cell_last (not `|`).
+    let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|1|2|");
+    cx.simulate_keystrokes("l l l l l j x");
+    assert_eq!(buffer_text(&v, cx), "|Header|B|\n|---|---|\n||2|");
+
+    let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|1|2|");
+    cx.simulate_keystrokes("l l l l l j a");
+    cx.simulate_input("Z");
+    assert_eq!(buffer_text(&v, cx), "|Header|B|\n|---|---|\n|1Z|2|");
+
+    // 2. Escape from Insert at the start of a later cell stays in that cell.
+    let (v, cx, _dir) = vim_preview_doc("| Alpha | Beta |\n| --- | --- |\n| 1 | 2 |");
+    let beta = text_point(&v, cx, &[0, 0, 1], 0);
+    cx.simulate_click(beta, Default::default());
+    cx.simulate_keystrokes("i escape");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().col), 1);
+
+    // 3. Counted `1j`, `2j`, `1k` skip the hidden separator line `| --- | --- |`.
+    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
+    cx.simulate_keystrokes("1 j");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (1, 0)
+    );
+    cx.simulate_keystrokes("1 k");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (0, 0)
+    );
+    cx.simulate_keystrokes("2 j");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (2, 0)
+    );
+
+    // 4. `a` at the end of a compact cell and in an empty spaced cell stays inside the cell.
+    let (v, cx, _dir) = vim_preview_doc("|Alpha|Beta|\n|---|---|\n|1|2|");
+    let end_alpha = text_point(&v, cx, &[0, 0, 0], 5);
+    cx.simulate_click(end_alpha, Default::default());
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("!");
+    assert_eq!(buffer_text(&v, cx), "|Alpha!|Beta|\n|---|---|\n|1|2|");
+
+    let (v, cx, _dir) = vim_preview_doc("|  | Beta |\n| --- | --- |\n| 1 | 2 |");
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("escape");
+    let cell_1 = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_1, Default::default());
+    cx.simulate_keystrokes(".");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| hi | Beta |\n| --- | --- |\n| 1hi | 2 |"
+    );
+
+    // 5. `w`/`W` on a header-only table skips `| --- | --- |` and reaches following text.
+    for key in ["w", "W"] {
+        let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n\nAfter");
+        let b_cell = text_point(&v, cx, &[0, 0, 1], 0);
+        cx.simulate_click(b_cell, Default::default());
+        cx.simulate_keystrokes(key);
+        cx.simulate_keystrokes("i");
+        cx.simulate_input("!");
+        assert_eq!(
+            buffer_text(&v, cx),
+            "| A | B |\n| --- | --- |\n\n!After",
+            "{key}"
+        );
+    }
+
+    // Header-only table at EOF must not land on the separator line.
+    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |");
+    let b_cell = text_point(&v, cx, &[0, 0, 1], 0);
+    cx.simulate_click(b_cell, Default::default());
+    cx.simulate_keystrokes("w");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (0, 1)
+    );
+
+    // 6. `I` and `A` stay in Preview and clamp to the active cell bounds.
+    let (v, cx, _dir) = vim_preview_doc("| Alpha | Beta |\n| --- | --- |\n| 1 | 2 |");
+    let beta = text_point(&v, cx, &[0, 0, 1], 2);
+    cx.simulate_click(beta, Default::default());
+    cx.simulate_keystrokes("shift-i");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_input("[");
+    cx.simulate_keystrokes("escape shift-a");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_input("]");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| Alpha | [Beta] |\n| --- | --- |\n| 1 | 2 |"
+    );
+
+    // 7. `.` repeat stays in Preview and clamps in empty spaced and compact cells.
+    let (v, cx, _dir) = vim_preview_doc("|  | Beta |\n| --- | --- |\n|  | 2 |");
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("escape j .");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| hi | Beta |\n| --- | --- |\n| hi | 2 |"
+    );
+    let (v, cx, _dir) = vim_preview_doc("|Alpha|Beta|\n|---|---|\n||2|");
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("escape j .");
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    assert_eq!(buffer_text(&v, cx), "|Ahilpha|Beta|\n|---|---|\n|hi|2|");
+
+    // 8. Counted `1j`/`2j`/`1k` in Visual mode skip `| --- | --- |`.
+    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
+    cx.simulate_keystrokes("v 1 j");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (1, 0)
+    );
+    cx.simulate_keystrokes("1 k");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (0, 0)
+    );
+    cx.simulate_keystrokes("2 j");
+    assert_eq!(
+        with_tab(&v, cx, |t| (
+            t.live().unwrap().cell.unwrap().row,
+            t.live().unwrap().cell.unwrap().col
+        )),
+        (2, 0)
+    );
+
+    // 9. `cell_last` keeps multi-codepoint grapheme clusters intact when clamping.
+    let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|e\u{0301}|2|");
+    cx.simulate_keystrokes("l l l l l j");
+    assert!(
+        with_tab(&v, cx, |t| {
+            let live = t.live().unwrap();
+            t.editor.as_ref().unwrap().buffer.head == live.range.start
+        }),
+        "clamping onto combining grapheme cluster must land on its start"
+    );
+
+    // 10. `e`/`E`/`b`/`B` exit tables cleanly including CRLF and empty header rows.
+    let (v, cx, _dir) = vim_preview_doc("Before\r\n\r\n| A | B |\r\n| --- | --- |\r\n\r\nAfter");
+    let a_cell = text_point(&v, cx, &[1, 0, 0], 0);
+    cx.simulate_click(a_cell, Default::default());
+    cx.simulate_keystrokes("b");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+    let b_cell = text_point(&v, cx, &[1, 0, 1], 0);
+    cx.simulate_click(b_cell, Default::default());
+    cx.simulate_keystrokes("e");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 2);
+}
+
+#[test]
+fn vim_counted_table_motion_enters_multiline_cell() {
+    let (v, cx, _dir) =
+        vim_preview_doc("| A | B |\n| --- | --- |\n| Line 1<br>Line 2 | x |\n| Next | y |");
+    cx.simulate_keystrokes("2 j i");
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("Line 1<br>!Line 2"));
+}
+
+#[test]
+fn vim_count_can_exceed_markdown_line_count() {
+    let (v, cx, _dir) =
+        vim_preview_doc("| A | B |\n| --- | --- |\n| Uno<br>Dos<br>Tres<br>Cuatro | x |");
+    cx.simulate_keystrokes("4 j i");
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("Tres<br>!Cuatro"));
+}
+
+#[test]
+fn vim_counted_cell_breaks_keep_unicode_columns_in_both_directions() {
+    let doc = "| ABC | B |\n| --- | --- |\n| Uno<br>猫犬<br>Tres | x |\n| 0123456789012345 | y |";
+    let (v, cx, _dir) = vim_preview_doc(doc);
+    cx.simulate_keystrokes("l 3 j i");
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("猫犬<br>T!res"));
+    let (v, cx, _dir) = vim_preview_doc(doc);
+    let bottom = text_point(&v, cx, &[0, 2, 0], 14);
+    cx.simulate_click(bottom, Default::default());
+    cx.simulate_keystrokes("3 k i");
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("U!no<br>猫犬"));
 }
