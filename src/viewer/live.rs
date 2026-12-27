@@ -13,7 +13,7 @@ pub(super) struct Live {
     pub code: Option<code::Code>,
     pub trailing: bool,
     after_table: bool,
-    rule: bool,
+    has_rule: bool,
     // Document offsets still refer to the last parse until we leave this row.
     original_end: usize,
     suffix: usize,
@@ -484,26 +484,26 @@ impl Tab {
         self.row_bytes(ix)
     }
 
-    fn row_is_rule(&self, ix: usize) -> bool {
+    fn row_has_rule(&self, ix: usize) -> bool {
         use crate::rows::Row;
+        // Nested quotes can share one virtual row with several paragraphs.
+        fn contains_rule(block: &Block) -> bool {
+            match block {
+                Block::Rule => true,
+                Block::Quote { blocks, .. } => blocks.iter().any(contains_rule),
+                _ => false,
+            }
+        }
         let Some((block, _)) = self.rows.block_and_offset(ix) else {
             return false;
         };
-        let mut current = &self.doc.blocks[block];
-        match (&self.rows[ix], current) {
+        match (&self.rows[ix], &self.doc.blocks[block]) {
             (Row::QuoteBlock { child, .. }, Block::Quote { blocks, .. }) => {
-                current = &blocks[*child]
+                contains_rule(&blocks[*child])
             }
-            (Row::Block(_), _) => {}
-            _ => return false,
+            (Row::Block(_), block) => contains_rule(block),
+            _ => false,
         }
-        while let Block::Quote { blocks, .. } = current {
-            let [only] = blocks.as_slice() else {
-                return false;
-            };
-            current = only;
-        }
-        matches!(current, Block::Rule)
     }
 
     pub(super) fn activate(&mut self, at: usize, reveal: bool) {
@@ -561,7 +561,7 @@ impl Tab {
             let row = self.row_bytes(low);
             row.start.min(b.lines[line])..row.end.max(b.line(line).end)
         };
-        let rule = !trailing && self.row_is_rule(low);
+        let has_rule = !trailing && self.row_has_rule(low);
         let ed = self.editor.as_mut().unwrap();
         ed.buffer.virtual_line = if after_fence {
             Some(VirtualLine::AfterFence(at))
@@ -579,7 +579,7 @@ impl Tab {
             grid: None,
             cell,
             after_table: after_fence && table.is_some(),
-            rule,
+            has_rule,
             original_end: range.end,
             suffix: ed.buffer.text.len() - range.end,
             spans: if code.is_some() {
@@ -654,7 +654,7 @@ impl Tab {
                     outside = live.trailing
                         || (lines_changed && !soft_break)
                         || raw.is_empty()
-                        || live.rule
+                        || live.has_rule
                         || markdown::is_dash_rule(rule_line);
                     if raw.contains('\n')
                         && (commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
@@ -804,7 +804,11 @@ impl Tab {
             original_range: live.range.start..live.original_end,
             cell: live.cell,
             heading,
-            rule: live.rule,
+            // The overlay extends from the end of the displayed row.
+            rule: live.has_rule
+                && raw.rsplit_once('\n').is_none_or(|(_, last)| {
+                    markdown::is_dash_rule(&last[commands::quote_prefix(last).len()..])
+                }),
             code: live.code.clone(),
             trailing: live.trailing,
             marker: marker.map(|p| (p.marker.to_owned(), p.task, p.indent.len())),
