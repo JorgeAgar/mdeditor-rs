@@ -8414,6 +8414,112 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
 }
 
 #[test]
+fn nested_rule_reparses_after_backspace_and_undo() {
+    for src in [
+        "\u{feff}---",
+        "> ***",
+        "> ___",
+        "> * * *",
+        "> - - -",
+        "> _ _ _",
+        "> - ***",
+        "> -\t***",
+        "-\t***",
+        "1.\t---",
+        "> > Text\n> >\n> > ---",
+        "> - Text\n>\n>   ---",
+        "- Text\n\n  ---",
+        "- Text\n  - Sub\n\n    > ---",
+        "- Text\n\n\t> ---",
+        "[^a]: ---",
+        "[^a]: ***",
+        "[^a]: Text\n\n    ---",
+        "[^a]: Text\n\n    > ---",
+    ] {
+        let dir = TempDir::new("nested-quote-rule");
+        let path = dir.join("nested.md");
+        std::fs::write(&path, src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        v.update(cx, |v, cx| {
+            let tab = v.tabs.active_mut().unwrap();
+            assert!(tab.ensure_editor());
+            tab.activate(src.len(), false);
+            cx.notify();
+        });
+        for (key, expected) in [("backspace", &src[..src.len() - 1]), ("ctrl-z", src)] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(buffer_text(&v, cx), expected);
+            assert_eq!(
+                with_tab(&v, cx, |t| t.doc.blocks.clone()),
+                markdown::parse_editor(expected).blocks
+            );
+        }
+    }
+}
+
+#[test]
+fn preview_editing_quoted_dividers_refreshes_single_rows_and_callouts() {
+    for src in ["> ---", "> > ---", "> [!NOTE]\n> First\n> ---"] {
+        let dir = TempDir::new("quoted-divider");
+        let path = dir.join("rule.md");
+        std::fs::write(&path, src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        v.update(cx, |v, cx| {
+            let tab = v.tabs.active_mut().unwrap();
+            assert!(tab.ensure_editor());
+            tab.activate(src.len(), false);
+            cx.notify();
+        });
+        cx.simulate_input("x");
+        let expected = format!("{src}x");
+        assert_eq!(buffer_text(&v, cx), expected);
+        assert_eq!(
+            with_tab(&v, cx, |t| t.doc.blocks.clone()),
+            markdown::parse_editor(&expected).blocks
+        );
+    }
+}
+
+#[test]
+fn live_row_rule_overlay_tracks_divider_lines() {
+    for (src, expected) in [
+        ("Hello", false),
+        ("---", true),
+        ("\u{feff}---", true),
+        ("> ---", true),
+        ("> [!NOTE]\n> ---", true),
+        ("> [!NOTE]\n> First\n> ---", true),
+        ("> > Text\n> >\n> > ---", true),
+        ("> > ---\n> >\n> > Text", false),
+        ("> > ---\n> >", false),
+        ("[^a]: ---", true),
+        ("[^a]: Text\n\n    > ---", true),
+        ("[^a]: ---\n\n        ---", false),
+        ("- Text\n  -\t***", true),
+        ("- ---\n\n      ---", false),
+        ("> > ---\n> >\n> > ```\n> > ---", false),
+        ("- ---\n  - [x] ---", false),
+        ("> > ---\n> >\n> > - [ ] ***", false),
+    ] {
+        let dir = TempDir::new("live-row-rule");
+        let path = dir.join("rule.md");
+        std::fs::write(&path, src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        v.update(cx, |v, cx| {
+            let tab = v.tabs.active_mut().unwrap();
+            assert!(tab.ensure_editor());
+            tab.activate(src.len(), false);
+            cx.notify();
+        });
+        assert_eq!(
+            with_tab(&v, cx, |t| t.live_row().unwrap().rule),
+            expected,
+            "unexpected rule overlay flag for {src:?}"
+        );
+    }
+}
+
+#[test]
 fn preview_quoted_dash_rule_and_inline_math_live_editing() {
     // #110: Typing `---` directly below prose inside a blockquote splits into a Rule.
     let dir = TempDir::new("quote-rule-live");
@@ -8432,6 +8538,27 @@ fn preview_quoted_dash_rule_and_inline_math_live_editing() {
                 if matches!(blocks.as_slice(), [markdown::Block::Paragraph(_), markdown::Block::Rule])
         )),
         "live-typed `> ---` must split into Paragraph + Rule inside blockquote"
+    );
+
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(buffer_text(&v, cx), "> First line\n> --");
+    assert!(
+        with_tab(&v, cx, |t| matches!(
+            t.doc.blocks.as_slice(),
+            [markdown::Block::Quote { blocks, .. }] if !blocks.iter().any(|b| matches!(b, markdown::Block::Rule))
+        )),
+        "editing the divider must reparse the quote immediately"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(buffer_text(&v, cx), "> First line\n> ---");
+    cx.simulate_keystrokes("ctrl-z");
+    // simulate_input sends one keystroke per dash, so undo removes the last one.
+    let undone = "> First line\n> --";
+    assert_eq!(buffer_text(&v, cx), undone);
+    assert_eq!(
+        with_tab(&v, cx, |t| t.doc.blocks.clone()),
+        markdown::parse_editor(undone).blocks,
+        "undo must reparse the quote immediately"
     );
 
     // #111: Live-editing a paragraph with inline math keeps `*` and `~` visible.
