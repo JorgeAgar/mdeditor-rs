@@ -238,26 +238,10 @@ impl Buffer {
 
     pub fn wrap(&mut self, open: &str, close: &str) {
         let sel = self.selection();
-        if !sel.is_empty() && matches!(open, "*" | "**") {
-            let selected = &self.text[sel.clone()];
-            if selected.contains('\n') {
-                let mut result = String::new();
-                for line in selected.split_inclusive('\n') {
-                    let content = line.trim();
-                    if content.is_empty() {
-                        result.push_str(line);
-                        continue;
-                    }
-                    let start = line.len() - line.trim_start().len();
-                    result.push_str(&line[..start]);
-                    result.push_str(&super::table::grid::toggle_cell_marker(content, open));
-                    result.push_str(&line[start + content.len()..]);
-                }
-                self.edit(sel.clone(), &result);
-                self.goto(sel.start, false);
-                self.goto(sel.start + result.len(), true);
-                return;
-            }
+        let selected = &self.text[sel.clone()];
+        let emphasis = !sel.is_empty() && matches!(open, "*" | "**");
+        let multiline = emphasis && selected.contains('\n');
+        if emphasis && !multiline {
             if selected.trim().is_empty() {
                 return;
             }
@@ -297,6 +281,25 @@ impl Buffer {
             let inner = self.text[sel.clone()].to_owned();
             self.edit(start - open.len()..sel.end + close.len(), &inner);
             self.goto(start - open.len(), false);
+        } else if multiline {
+            // Existing delimiters around the whole selection take precedence.
+            let selected = &self.text[sel.clone()];
+            let mut result = String::new();
+            for line in selected.split_inclusive('\n') {
+                let content = line.trim();
+                if content.is_empty() {
+                    result.push_str(line);
+                    continue;
+                }
+                let start = line.len() - line.trim_start().len();
+                result.push_str(&line[..start]);
+                result.push_str(&super::table::grid::toggle_cell_marker(content, open));
+                result.push_str(&line[start + content.len()..]);
+            }
+            self.edit(sel.clone(), &result);
+            self.goto(sel.start, false);
+            self.goto(sel.start + result.len(), true);
+            return;
         } else {
             let insert = format!("{open}{}{close}", &self.text[sel.clone()]);
             self.edit(sel, &insert);
@@ -367,6 +370,21 @@ fn should_double(before: &str, after: &str, ch: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unwrap_existing_multiline_emphasis() {
+        for marker in ["*", "**"] {
+            let text = "first\r\nsecond";
+            let mut b = Buffer::new(format!("{marker}{text}{marker}"));
+            b.goto(marker.len(), false);
+            b.goto(marker.len() + text.len(), true);
+            b.wrap(marker, marker);
+            assert_eq!(b.text, text);
+            assert_eq!(b.selection(), 0..text.len());
+            b.history(false);
+            assert_eq!(b.text, format!("{marker}{text}{marker}"));
+        }
+    }
+
     #[test]
     fn selection_emphasis_preserves_whitespace_and_paragraphs() {
         let mut b = Buffer::new("前 one\n\ntwo end".into());

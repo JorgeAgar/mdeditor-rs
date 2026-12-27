@@ -25,7 +25,8 @@ behavior.
 
 Use **Ctrl+B**, **Ctrl+I** and **Ctrl+K** for bold, italic and links.
 Bold and italic keep surrounding whitespace outside the markers and format
-multiline selections one nonblank line at a time.
+multiline selections one nonblank line at a time. Selecting the text inside
+an existing multiline span and toggling its style removes the outer markers.
 Typing an opening bracket or Markdown delimiter can insert its closing
 partner. Backspace between an empty pair removes both characters.
 

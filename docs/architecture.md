@@ -718,7 +718,8 @@ prefix to map preview clicks and selections back to the source.
 
 Outdent uses the nearest less-indented list marker in the same quote.
 Emphasis excludes surrounding whitespace and toggles each selected line
-in one buffer edit. Vim sorting excludes the caret position after a final newline.
+in one buffer edit. An enclosing emphasis pair is removed as a unit before
+considering individual lines. Vim sorting excludes the caret position after a final newline.
 
 Word motions that cross a hidden delimiter restart before the opening line
 or after the closing line. The search uses the boundary of the active chunk
