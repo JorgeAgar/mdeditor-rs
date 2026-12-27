@@ -725,6 +725,7 @@ pub struct Viewer {
     zoom_pixels: f32,
     /// `Tab::id` of the tab whose text is being selected with the mouse.
     selecting: Option<u64>,
+    live_drag_tab: Option<u64>,
     /// Where the context menu is open, in window coordinates.
     menu: Option<Point<Pixels>>,
     completion: Option<Box<completion::Completion>>,
@@ -786,6 +787,7 @@ impl Viewer {
             thumb_drag: None,
             zoom_pixels: 0.,
             selecting: None,
+            live_drag_tab: None,
             menu: None,
             completion: Default::default(),
             open_error: false,
@@ -1411,9 +1413,7 @@ impl Viewer {
             sel.head = at.pos;
             sel.all = false;
             if tab.live().is_some() {
-                let saved = tab.selection.clone();
-                tab.preview();
-                tab.selection = saved;
+                tab.finish_link_drag_edit();
             }
             cx.notify();
         }

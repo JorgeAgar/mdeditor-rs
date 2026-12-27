@@ -172,6 +172,51 @@ impl Tab {
             }
     }
 
+    // A pending edit can split a block or list before the link. Rebuild
+    // each visible endpoint's row path using its source line after parsing.
+    pub(super) fn finish_link_drag_edit(&mut self) {
+        let b = &self.editor.as_ref().unwrap().buffer;
+        if !b.stale || self.rows.is_empty() {
+            self.preview();
+            return;
+        }
+        let endpoint = |pos: &Pos| {
+            let hits = self.hits.borrow();
+            let hit = hits.iter().find(|h| {
+                h.key == pos.key && (h.base..=h.base + h.text.len()).contains(&pos.offset)
+            })?;
+            let ix = self.row_at(hit.layout.bounds().top());
+            let path = render::row_path(&self.rows[ix]);
+            let suffix = pos.key.0.strip_prefix(path.as_slice())?.to_vec();
+            Some((self.source_line(b, ix), suffix, pos.offset))
+        };
+        let saved = self
+            .selection
+            .as_ref()
+            .and_then(|s| Some((endpoint(&s.anchor)?, endpoint(&s.head)?)));
+        self.preview();
+        self.selection = saved.and_then(|(anchor, head)| {
+            if self.rows.is_empty() {
+                return None;
+            }
+            let b = &self.editor.as_ref()?.buffer;
+            let restore = |(line, suffix, offset): (usize, Vec<u32>, usize)| {
+                let ix = self.row_for_line(b, line);
+                let mut path = render::row_path(&self.rows[ix]);
+                path.extend(suffix);
+                Some(Pos {
+                    key: selection::Key(path),
+                    offset,
+                })
+            };
+            Some(Selection {
+                anchor: restore(anchor)?,
+                head: restore(head)?,
+                all: false,
+            })
+        });
+    }
+
     pub(super) fn is_link_at(&self, p: Point<Pixels>) -> bool {
         self.hits.borrow().iter().any(|h| {
             !h.links.is_empty()
@@ -558,11 +603,12 @@ impl Tab {
                     // Split off a newly completed divider without waiting
                     // for focus to move. Rejoin the text if it is undone.
                     let line = &b.text[b.line(b.row(old.start))];
+                    let rule_line = &line[commands::quote_prefix(line).len()..];
                     outside = live.trailing
                         || (lines_changed && !soft_break)
                         || raw.is_empty()
                         || live.rule
-                        || markdown::is_dash_rule(line);
+                        || markdown::is_dash_rule(rule_line);
                     if raw.contains('\n')
                         && (commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
                             || inline::atx_heading(&b.text[b.line(b.row(b.head))]).is_some())
@@ -1135,6 +1181,7 @@ impl Viewer {
                 .map(|h| tab.hit_source_offset(ix, &h))
         };
         if let Some(at) = at {
+            self.live_drag_tab = Some(tab.id);
             tab.editor.as_mut().unwrap().buffer.goto(at, true);
             tab.update_live();
             cx.notify();

@@ -261,7 +261,7 @@ pub fn edit_spans(src: &str) -> Vec<EditSpan> {
     let mut open_links: Vec<Option<(usize, usize)>> = Vec::new();
     for (event, outer) in Parser::new_ext(
         src,
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH,
     )
     .into_offset_iter()
     {
@@ -386,6 +386,17 @@ pub fn is_dash_rule(line: &str) -> bool {
     line.len() >= 3 && line.bytes().all(|c| c == b'-')
 }
 
+fn strip_quote_prefix(mut line: &str) -> &str {
+    loop {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            line = rest;
+        } else {
+            return trimmed;
+        }
+    }
+}
+
 /// Number of containing block quotes for a fenced line in the current buffer.
 /// A literal `>` inside the fence does not introduce another container.
 pub fn fence_depth(text: &str, byte: usize) -> Option<usize> {
@@ -503,7 +514,7 @@ fn parser(src: &str, preserve_lines: bool, syntax_highlight: bool) -> P<'_> {
                     // headings, code, tables and front matter alone.
                     let heading = src[range.clone()].trim_end_matches(['\r', '\n']);
                     if let Some((_, line)) = heading.rsplit_once('\n')
-                        && is_dash_rule(line)
+                        && is_dash_rule(strip_quote_prefix(line))
                     {
                         rule = Some(prefix + range.start + heading.len() - line.trim_start().len());
                         event = Event::Start(Tag::Paragraph);
@@ -1186,6 +1197,71 @@ mod tests {
             assert!(!is_dash_rule(line));
         }
         assert!(is_dash_rule("  ---\t"));
+    }
+
+    #[test]
+    fn dash_rule_inside_blockquote_and_callout_stays_rule() {
+        // #110: `---` directly below prose inside blockquotes and callouts must
+        // become a Paragraph + Block::Rule rather than a setext H2 heading.
+        let doc = parse_editor("> First line\n> ---\n> Second line");
+        assert!(
+            matches!(
+                doc.blocks.as_slice(),
+                [Block::Quote { callout: None, blocks }]
+                    if matches!(
+                        blocks.as_slice(),
+                        [Block::Paragraph(_), Block::Rule, Block::Paragraph(_)]
+                    )
+            ),
+            "expected quoted Paragraph + Rule + Paragraph, got: {:?}",
+            doc.blocks
+        );
+
+        let nested = parse_editor("> > Deep\n> > ---");
+        assert!(
+            matches!(
+                nested.blocks.as_slice(),
+                [Block::Quote { callout: None, blocks: outer }]
+                    if matches!(
+                        outer.as_slice(),
+                        [Block::Quote { callout: None, blocks: inner }]
+                            if matches!(inner.as_slice(), [Block::Paragraph(_), Block::Rule])
+                    )
+            ),
+            "expected nested quoted Paragraph + Rule, got: {:?}",
+            nested.blocks
+        );
+
+        let callout = parse_editor("> [!NOTE]\n> First line\n> ---");
+        assert!(
+            matches!(
+                callout.blocks.as_slice(),
+                [Block::Quote { callout: Some(Callout::Note), blocks }]
+                    if matches!(blocks.as_slice(), [Block::Paragraph(_), Block::Rule])
+            ),
+            "expected callout Paragraph + Rule, got: {:?}",
+            callout.blocks
+        );
+    }
+
+    #[test]
+    fn edit_spans_ignore_markdown_delimiters_inside_math() {
+        // #111: Inline and display math must not emit emphasis, strike, or link spans.
+        let math_only =
+            r"Compute $2*x + 3*y$ and $\text{Fig.}~1~$ and $[a](b)$ and $$**x**$$ here.";
+        assert!(
+            edit_spans(math_only).is_empty(),
+            "expected no edit spans inside math: {:?}",
+            edit_spans(math_only)
+        );
+
+        let mixed = "Compute $2*x + 3*y$ and **bold** and [ok](https://example.org).";
+        let spans = edit_spans(mixed);
+        assert_eq!(spans.len(), 2, "{spans:?}");
+        assert_eq!(spans[0].style, BOLD);
+        assert_eq!(&mixed[spans[0].inner.clone()], "bold");
+        assert_eq!(spans[1].style, LINK);
+        assert_eq!(&mixed[spans[1].inner.clone()], "ok");
     }
 
     #[test]

@@ -11,7 +11,7 @@ input_file: crates/mdview-core/tests/code/sh.txt
 |    ⟦fn|echo⟧ ⟦str|"file: $f"⟧ | ⟦fn|grep⟧ ⟦attr|-v⟧ ⟦str|'skip'⟧ >> ⟦str|"$LOG"⟧   ⟦com|# inline comment⟧
 |⟦kw|done⟧
 |⟦kw|if⟧ ⟦fn|[⟧ ⟦attr|-n⟧ ⟦str|"$1"⟧ ] && ⟦fn|test⟧ ⟦var|$#⟧ ⟦attr|-gt⟧ ⟦num|2⟧; ⟦kw|then⟧ ⟦kw|export⟧ PATH=⟦var|$HOME⟧/bin:⟦var|$PATH⟧; ⟦kw|fi⟧
-|⟦fn|echo⟧ ⟦var|$(date)⟧ `⟦fn|uname⟧ ⟦attr|-r⟧` ⟦var|$?⟧ ⟦var|$@⟧ ⟦var|${#arr[@]}⟧ \"⟦fn|escaped\⟧⟦str|" \é⟧
+|⟦fn|echo⟧ ⟦var|$(date)⟧ `⟦fn|uname⟧ ⟦attr|-r⟧` ⟦var|$?⟧ ⟦var|$@⟧ ⟦var|${#arr[@]}⟧ \"⟦fn|escaped\"⟧ \é
 |⟦kw|case⟧ ⟦str|"$x"⟧ ⟦kw|in⟧ a) ⟦kw|exit⟧ ⟦fn|1⟧;; ⟦kw|esac⟧
 |⟦kw|local⟧ name=value; ⟦kw|readonly⟧ X=1
 |⟦com|$⟧ ⟦fn|cargo⟧ test ⟦attr|-p⟧ mdview-core

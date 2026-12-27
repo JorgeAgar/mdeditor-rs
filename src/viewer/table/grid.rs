@@ -580,9 +580,11 @@ impl Viewer {
             ended = true;
             cx.notify();
         }
+        let dragged = self.live_drag_tab.take();
         if ended
             || self.tabs.active().is_some_and(|tab| {
-                tab.live().is_some() && tab.list.viewport_bounds().contains(&e.position)
+                tab.live().is_some()
+                    && (dragged == Some(tab.id) || tab.list.viewport_bounds().contains(&e.position))
             })
         {
             self.share_primary(cx);

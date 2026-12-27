@@ -230,6 +230,11 @@ lists, large code blocks and multi-block quotes are split into multiple rows
 so virtualization keeps scrolling smooth. Blocks nested inside a list item or
 quote child are drawn as part of their parent's row.
 
+The editor parser recognizes dash rules inside quotes and callouts. Inline
+edit spans use the same math parsing as Preview so math delimiters protect
+emphasis characters. Highlighting tracks multiline Rust strings, Go raw
+strings, C++ digit separators and escaped quotes in shell words.
+
 ## Runtime state
 
 The tab strip scrolls horizontally within the space left by the fixed
@@ -557,6 +562,9 @@ for benchmarks and debugging.
 
 A right-click inside selected cell text keeps the selection and offers Copy
 alongside the table actions. A click in another cell targets that cell.
+Dragging from a link tracks source block starts across a pending reparse.
+A live text drag publishes the primary selection on release, including
+when the pointer has moved outside the document.
 
 A clickable span of a `RichText` points into its `links`, a list of
 `markdown::Link`s. Clicking a `Link::Footnote(label)` (a footnote

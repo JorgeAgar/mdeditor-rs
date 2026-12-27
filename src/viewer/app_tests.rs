@@ -8319,6 +8319,55 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
 }
 
 #[test]
+fn preview_quoted_dash_rule_and_inline_math_live_editing() {
+    // #110: Typing `---` directly below prose inside a blockquote splits into a Rule.
+    let dir = TempDir::new("quote-rule-live");
+    let path = dir.join("q.md");
+    std::fs::write(&path, "> First line").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("end enter");
+    cx.simulate_input("---");
+    assert_eq!(buffer_text(&v, cx), "> First line\n> ---");
+    assert!(
+        with_tab(&v, cx, |t| matches!(
+            t.doc.blocks.as_slice(),
+            [markdown::Block::Quote { blocks, .. }]
+                if matches!(blocks.as_slice(), [markdown::Block::Paragraph(_), markdown::Block::Rule])
+        )),
+        "live-typed `> ---` must split into Paragraph + Rule inside blockquote"
+    );
+
+    // #111: Live-editing a paragraph with inline math keeps `*` and `~` visible.
+    let dir = TempDir::new("inline-math-live");
+    let path = dir.join("m.md");
+    let src = r"Compute $2*x + 3*y$ and $\text{Fig.}~1~$ here.";
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            t.live()
+                .unwrap()
+                .word_display(&t.editor.as_ref().unwrap().buffer)
+                .text
+        }),
+        src,
+        "inline math must keep `*` and `~` visible in live edit"
+    );
+    assert!(
+        with_tab(&v, cx, |t| t
+            .live_row()
+            .unwrap()
+            .highlights(Theme::dark())
+            .is_empty()),
+        "inline math must not emit emphasis/strikethrough highlights in live edit"
+    );
+}
+
+#[test]
 fn pdf_success_only_clears_an_export_error() {
     let (v, cx) = open_docs(&["one", "two"]);
     v.update(cx, |v, cx| {
@@ -9031,4 +9080,65 @@ fn vim_counted_cell_breaks_keep_unicode_columns_in_both_directions() {
     cx.simulate_keystrokes("3 k i");
     cx.simulate_input("!");
     assert!(buffer_text(&v, cx).contains("U!no<br>猫犬"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn preview_drag_release_on_toolbar_updates_primary() {
+    let dir = TempDir::new("primary-release");
+    let path = dir.join("file.md");
+    std::fs::write(&path, "Hello world here").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let start = text_point(&v, cx, &[0], 6);
+    let end = text_point(&v, cx, &[0], 11);
+    cx.simulate_click(start, Default::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    let above = with_tab(&v, cx, |t| t.list.viewport_bounds().top() - px(4.));
+    cx.simulate_mouse_up(point(start.x, above), MouseButton::Left, Default::default());
+    assert_eq!(selected(&v, cx).as_deref(), Some("world"));
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("world")
+    );
+}
+
+#[test]
+fn preview_drag_pending_block_split_keeps_link_target() {
+    for separator in ["- Second\n\n", "- "] {
+        let dir = TempDir::new("link-split");
+        let path = dir.join("file.md");
+        std::fs::write(
+            &path,
+            format!("- First\n{separator}See [Example](https://example.com) for more details."),
+        )
+        .unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        let p = text_point(&v, cx, &[0, 0, 0], 0);
+        cx.simulate_click(p, Default::default());
+        cx.simulate_keystrokes("home");
+        cx.simulate_input("X");
+        assert!(with_tab(&v, cx, |t| t
+            .editor
+            .as_ref()
+            .unwrap()
+            .buffer
+            .stale));
+        let key = with_tab(&v, cx, |t| {
+            t.hits
+                .borrow()
+                .iter()
+                .find(|h| !h.links.is_empty())
+                .unwrap()
+                .key
+                .clone()
+        });
+        let start = text_point(&v, cx, &key.0, 4);
+        let end = text_point(&v, cx, &key.0, 20);
+        drag(cx, start, end);
+        assert_eq!(selected(&v, cx).as_deref(), Some("Example for more"));
+        assert!(buffer_text(&v, cx).starts_with("X- First"));
+    }
 }

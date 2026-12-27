@@ -95,6 +95,10 @@ struct Lang {
     /// Backslashes don't escape anything in triple-quoted strings (Kotlin,
     /// Scala).
     raw_triple_quotes: bool,
+    /// Backslashes don't escape anything in backtick strings (Go raw literals).
+    raw_backticks: bool,
+    /// Single-quote numeric digit separators (C++14+, C23).
+    digit_sep_quote: bool,
     /// Identifiers starting with an uppercase letter are types.
     caps_are_types: bool,
     /// Keywords match case-insensitively (SQL).
@@ -125,6 +129,8 @@ const BASE: Lang = Lang {
     quotes: b"\"'",
     triple_quotes: false,
     raw_triple_quotes: false,
+    raw_backticks: false,
+    digit_sep_quote: false,
     caps_are_types: false,
     ignore_case: false,
     at_attrs: false,
@@ -180,6 +186,7 @@ fn lang_def(lang: &str) -> Option<&'static Lang> {
         line_comments: &["//"],
         block_comment: Some(("/*", "*/")),
         preprocessor: true,
+        digit_sep_quote: true,
         ..BASE
     };
     static CPP: Lang = Lang {
@@ -190,6 +197,7 @@ fn lang_def(lang: &str) -> Option<&'static Lang> {
         block_comment: Some(("/*", "*/")),
         preprocessor: true,
         caps_are_types: true,
+        digit_sep_quote: true,
         ..BASE
     };
     static CSHARP: Lang = Lang {
@@ -217,6 +225,7 @@ fn lang_def(lang: &str) -> Option<&'static Lang> {
         line_comments: &["//"],
         block_comment: Some(("/*", "*/")),
         quotes: b"\"'`",
+        raw_backticks: true,
         fn_keywords: "func",
         ..BASE
     };
@@ -515,11 +524,14 @@ fn is_ident(b: u8) -> bool {
 /// End of a number starting at `i`: digits, letters (hex, suffixes,
 /// exponents), `_`, and a `.` only when a digit follows (so `0..10` stays
 /// a range).
-fn number_end(b: &[u8], mut i: usize) -> usize {
+fn number_end(b: &[u8], mut i: usize, digit_sep_quote: bool) -> usize {
     while i < b.len() {
         let c = b[i];
         let more = c.is_ascii_alphanumeric()
             || c == b'_'
+            || (digit_sep_quote
+                && c == b'\''
+                && b.get(i + 1).is_some_and(|d| d.is_ascii_hexdigit()))
             || (c == b'.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit()))
             || ((c == b'+' || c == b'-') && matches!(b[i - 1], b'e' | b'E') && !is_hex(b, i));
         if !more {
@@ -532,7 +544,7 @@ fn number_end(b: &[u8], mut i: usize) -> usize {
 
 fn is_hex(b: &[u8], end: usize) -> bool {
     let mut s = end;
-    while s > 0 && b[s - 1].is_ascii_alphanumeric() {
+    while s > 0 && (b[s - 1].is_ascii_alphanumeric() || matches!(b[s - 1], b'_' | b'\'')) {
         s -= 1;
     }
     b[s..end].starts_with(b"0x") || b[s..end].starts_with(b"0X")
@@ -723,8 +735,10 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             let triple = [c, c, c];
             let end = if l.triple_quotes && b[i..].starts_with(&triple) {
                 triple_end(b, i, c, !l.raw_triple_quotes)
+            } else if l.rust && c == b'"' {
+                rust_string_end(b, i)
             } else {
-                string_end(b, i, c, true)
+                string_end(b, i, c, !(l.raw_backticks && c == b'`'))
             };
             let tok = if l.json_keys && next_non_space(b, end) == Some(b':') {
                 Tok::Property
@@ -741,7 +755,7 @@ fn generic(code: &str, l: &Lang, out: &mut Out) {
             || (c == b'.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit()) && prev_space)
             || (l.css && c == b'#' && depth > 0)
         {
-            let end = number_end(b, i + 1);
+            let end = number_end(b, i + 1, l.digit_sep_quote);
             out.push(i..end, Tok::Number);
             i = end;
             continue;
@@ -1069,7 +1083,11 @@ fn shell(code: &str, out: &mut Out) {
                 b'|' | b';' | b'&' | b'(' | b')' | b'"' | b'\'' | b'`' | b'$'
             )
         {
-            j += 1;
+            if b[j] == b'\\' {
+                j = (j + 1 + b.get(j + 1).map_or(0, |&n| utf8_len(n))).min(b.len());
+            } else {
+                j += 1;
+            }
         }
         if j == i {
             i += 1;
@@ -1361,5 +1379,42 @@ mod tests {
                 ("~".into(), Tok::Constant),
             ]
         );
+    }
+
+    #[test]
+    fn go_raw_rust_multiline_cpp_digit_sep_and_shell_escapes() {
+        // #112.1: Go raw backtick string ending with `\` must terminate at closing backtick.
+        let go = "s = strings.ReplaceAll(s, `\\`, `/`)\nfunc next() int { return 42 }\n";
+        let t = toks("go", go);
+        assert!(t.contains(&("`\\`".into(), Tok::String)), "{t:?}");
+        assert!(t.contains(&("`/`".into(), Tok::String)), "{t:?}");
+        assert!(t.contains(&("func".into(), Tok::Keyword)), "{t:?}");
+        assert!(t.contains(&("next".into(), Tok::Function)), "{t:?}");
+        assert!(t.contains(&("42".into(), Tok::Number)), "{t:?}");
+
+        // #112.2: Rust multi-line double-quoted string stays one Tok::String.
+        let rust = "let sql = \"SELECT *\nFROM users\nWHERE id = 1\";\nlet next = 2;\n";
+        let t = toks("rust", rust);
+        assert!(
+            t.contains(&("\"SELECT *\nFROM users\nWHERE id = 1\"".into(), Tok::String)),
+            "{t:?}"
+        );
+        assert!(t.contains(&("2".into(), Tok::Number)), "{t:?}");
+        assert!(!t.contains(&("FROM".into(), Tok::Constant)), "{t:?}");
+
+        // #112.3: C++14+ numeric digit separators stay part of Tok::Number.
+        let cpp = "int timeout = 1'000; // ms\nint mask = 0xFF'00;\n";
+        let t = toks("cpp", cpp);
+        assert!(t.contains(&("1'000".into(), Tok::Number)), "{t:?}");
+        assert!(t.contains(&("// ms".into(), Tok::Comment)), "{t:?}");
+        assert!(t.contains(&("0xFF'00".into(), Tok::Number)), "{t:?}");
+        assert!(!t.iter().any(|(_, tok)| *tok == Tok::String), "{t:?}");
+
+        // #112.4: Shell mid-word backslash escapes do not start strings.
+        let sh = "echo it\\'s working\nsed s/\\\"//g file.txt\n";
+        let t = toks("bash", sh);
+        assert!(!t.iter().any(|(_, tok)| *tok == Tok::String), "{t:?}");
+        assert!(t.contains(&("echo".into(), Tok::Function)), "{t:?}");
+        assert!(t.contains(&("sed".into(), Tok::Function)), "{t:?}");
     }
 }
