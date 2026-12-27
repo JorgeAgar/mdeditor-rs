@@ -30,7 +30,7 @@ pub(super) fn prefix(line: &str) -> Option<Prefix<'_>> {
     let bom = line.len() - after_bom.len();
     let body = after_bom.trim_start_matches([' ', '\t']);
     let indent = &after_bom[..after_bom.len() - body.len()];
-    let (marker, rest) = body.split_once(' ')?;
+    let (marker, rest) = body.split_once([' ', '\t'])?;
     if !matches!(marker, "-" | "*" | "+") {
         let digits = marker.strip_suffix(['.', ')'])?;
         if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -38,8 +38,8 @@ pub(super) fn prefix(line: &str) -> Option<Prefix<'_>> {
         }
     }
     let task = match rest.get(..4) {
-        Some("[ ] ") => Some(false),
-        Some("[x] " | "[X] ") => Some(true),
+        Some("[ ] " | "[ ]\t") => Some(false),
+        Some("[x] " | "[X] " | "[x]\t" | "[X]\t") => Some(true),
         _ => None,
     };
     Some(Prefix {
@@ -148,7 +148,19 @@ impl Buffer {
             let n = if p.indent.starts_with('\t') {
                 1
             } else {
-                p.indent.len().min(4)
+                let quote = quote_prefix(raw).trim_start_matches('\u{feff}');
+                let parent = self.text[..line.start]
+                    .lines()
+                    .rev()
+                    .take_while(|line| !line.trim().is_empty())
+                    .filter_map(|previous| {
+                        let previous = previous
+                            .trim_start_matches('\u{feff}')
+                            .strip_prefix(quote)?;
+                        Some(prefix(previous)?.indent.len())
+                    })
+                    .find(|&width| width < p.indent.len());
+                parent.map_or(p.indent.len().min(4), |width| p.indent.len() - width)
             };
             self.edit(at..at + n, "");
             self.goto(
@@ -225,6 +237,35 @@ impl Buffer {
     }
 
     pub fn wrap(&mut self, open: &str, close: &str) {
+        let sel = self.selection();
+        if !sel.is_empty() && matches!(open, "*" | "**") {
+            let selected = &self.text[sel.clone()];
+            if selected.contains('\n') {
+                let mut result = String::new();
+                for line in selected.split_inclusive('\n') {
+                    let content = line.trim();
+                    if content.is_empty() {
+                        result.push_str(line);
+                        continue;
+                    }
+                    let start = line.len() - line.trim_start().len();
+                    result.push_str(&line[..start]);
+                    result.push_str(&super::table::grid::toggle_cell_marker(content, open));
+                    result.push_str(&line[start + content.len()..]);
+                }
+                self.edit(sel.clone(), &result);
+                self.goto(sel.start, false);
+                self.goto(sel.start + result.len(), true);
+                return;
+            }
+            if selected.trim().is_empty() {
+                return;
+            }
+            let start = sel.end - selected.trim_start().len();
+            let end = sel.start + selected.trim_end().len();
+            self.goto(start, false);
+            self.goto(end, true);
+        }
         let sel = self.selection();
         let start = sel.start;
         let len = sel.len();
@@ -327,8 +368,50 @@ fn should_double(before: &str, after: &str, ch: u8) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn selection_emphasis_preserves_whitespace_and_paragraphs() {
+        for marker in ["*", "**"] {
+            for (input, expected) in [
+                ("word next", "MwordM next"),
+                ("  café \r\n\r\n text ", "  McaféM \r\n\r\n MtextM "),
+                (" \t ", " \t "),
+            ] {
+                let mut b = Buffer::new(input.into());
+                b.goto(if input == "word next" { 5 } else { input.len() }, true);
+                b.wrap(marker, marker);
+                assert_eq!(b.text, expected.replace('M', marker));
+                b.wrap(marker, marker);
+                assert_eq!(b.text, input);
+            }
+        }
+    }
+
+    #[test]
+    fn outdent_one_list_level() {
+        for (before, after) in [
+            (
+                "- Top\n  - Child\n    - Grandchild",
+                "- Top\n  - Child\n  - Grandchild",
+            ),
+            (
+                "> - Top\n>   - Child\n>     - G",
+                "> - Top\n>   - Child\n>   - G",
+            ),
+            ("- Top\n    - Child", "- Top\n- Child"),
+        ] {
+            let mut b = Buffer::new(before.into());
+            b.goto(before.len(), false);
+            assert!(b.indent_item(true));
+            assert_eq!(b.text, after);
+            assert_eq!(b.head, after.len());
+        }
+    }
+
+    #[test]
     fn markdown_indentation_and_continuation() {
         for (before, after) in [
+            ("-\tFirst", "\n- "),
+            ("- [ ]\tFirst", "\n- [ ] "),
+            ("1.\t[X]\tFirst", "\n2. [ ] "),
             ("3) abc", "\n4) "),
             ("> hi", "\n> "),
             ("  + [X] task", "\n  + [ ] "),

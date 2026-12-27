@@ -598,7 +598,7 @@ impl Viewer {
     }
 }
 
-fn toggle_cell_marker(field: &str, marker: &str) -> String {
+pub(in crate::viewer) fn toggle_cell_marker(field: &str, marker: &str) -> String {
     let want = match marker {
         "**" => markdown::BOLD,
         "*" => markdown::ITALIC,
