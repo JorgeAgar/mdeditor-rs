@@ -349,7 +349,9 @@ impl Tab {
         if !cmd && shift && matches!(key, "left" | "right" | "up" | "down") {
             if grid.is_none()
                 && ((key == "left" && b.head > live.range.start)
-                    || (key == "right" && b.head < live.range.end))
+                    || (key == "right" && b.head < live.range.end)
+                    || (matches!(key, "up" | "down")
+                        && live.vertical(b, if key == "up" { -1 } else { 1 }).is_some()))
             {
                 return false;
             }
@@ -360,6 +362,9 @@ impl Tab {
                 "right" => end.col = (end.col + 1).min(cell.cols - 1),
                 "up" => end.row = end.row.saturating_sub(1),
                 _ => end.row = (end.row + 1).min(cell.last),
+            }
+            if grid.is_none() && selection.head == cell {
+                return false;
             }
             let ix = live.ix - cell.row + selection.head.row;
             self.focus_grid(selection);
@@ -414,6 +419,9 @@ impl Tab {
         let Some(cell) = live.cell.filter(|c| c.first == to.first) else {
             return false;
         };
+        if live.grid.is_none() && to == cell {
+            return false;
+        }
         let anchor = live.grid.map_or(cell, |s| s.anchor);
         self.focus_grid(Grid::new(anchor, to));
         true

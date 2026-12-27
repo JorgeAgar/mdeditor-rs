@@ -63,7 +63,10 @@ Click a cell in a top-level table to edit it in Preview. **Tab** and
 **Shift+Tab** select the next or previous cell. **Enter** selects the cell
 below. Going past the last cell with Tab or past the bottom with Enter
 adds a row. Shift+Tab from the first cell adds a new header. **Shift+Enter**
-inserts a line break (`<br>`). Hover over a row and click **+** at the
+inserts a line break (`<br>`), and **Up** / **Down** move between visual
+lines inside a multiline cell before stepping to adjacent rows. **Shift+Click**
+inside the active cell extends its text selection instead of starting a
+single-cell grid selection. Hover over a row and click **+** at the
 right to add a column or below the last row to add a row. Right-click a
 cell to insert or delete rows and columns or change column alignment.
 Use Source to edit the pipes directly.
@@ -276,6 +279,8 @@ Code blocks are syntax highlighted (hover a block to copy its contents from the
 top-right corner), and ```` ```mermaid ```` blocks are drawn as diagrams. Math
 is supported: inline `$…$` becomes Unicode text (`x²`, `α ≤ β`), while `$$…$$`
 and ```` ```math ```` blocks are typeset like KaTeX.
+When editing, underscores inside inline math stay literal. A line of three
+or more dashes below quoted prose separates paragraphs, including in callouts.
 
 In Mermaid flowcharts, subgraph titles sit at the top left of the group
 with space above the first node so incoming arrows stay clear of the text.

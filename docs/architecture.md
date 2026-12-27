@@ -230,6 +230,11 @@ lists, large code blocks and multi-block quotes are split into multiple rows
 so virtualization keeps scrolling smooth. Blocks nested inside a list item or
 quote child are drawn as part of their parent's row.
 
+The editor parser recognizes dash rules inside quotes and callouts. Inline
+edit spans use the same math parsing as Preview so math delimiters protect
+emphasis characters. Highlighting tracks multiline Rust strings, Go raw
+strings, C++ digit separators and escaped quotes in shell words.
+
 ## Runtime state
 
 The tab strip scrolls horizontally within the space left by the fixed
@@ -671,7 +676,13 @@ When deleting all text in an outer table cell, the editor adds any missing
 outer pipe in the same undo step. Vim Visual and Ex deletions use the same
 cell operation when the selection exactly covers the cell. Row deletion and grid reordering use
 `fit_header` to match the separator width. Extra values are joined with
-escaped pipes so the promoted header retains their text.
+escaped pipes so the promoted header retains their text. `DisplayText::cell`
+maps escaped pipes (`\|`) onto the backslash byte (matching `<br>`) so clicks
+and word motions never split `\` from `|`, and cell word selections and
+deletions balance inline formatting markers instead of leaving orphaned
+delimiters or truncated link URLs. Multiline cells consult `Live::vertical`
+before switching rows on `Up`/`Down`, and `Shift+Click` / boundary
+`Shift+Arrow` stay in cell text mode when no adjacent cell is selected.
 
 `commands::quote_prefix` finds consecutive quote markers and preserves
 their original spacing. The input handler uses this prefix before applying
