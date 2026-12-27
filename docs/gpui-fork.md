@@ -66,7 +66,8 @@ On Linux, run `scripts/memory-bench.sh OLD_BIN NEW_BIN examples/demo.md`
 and repeat with `docs/architecture.md` for a large diagram. Process RSS
 includes shared libraries. On integrated GPUs, the kernel can charge the
 app for driver buffers outside RSS. The benchmark reports those counters
-separately. Keep window dimensions, display scale, fonts and zoom constant.
+separately. See [Preview memory on Linux](testing.md#preview-memory-on-linux)
+for the measurement setup and results.
 
 ## Changing the vendored crate
 
