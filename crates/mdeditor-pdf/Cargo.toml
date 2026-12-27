@@ -6,12 +6,17 @@ license = "Apache-2.0"
 
 [dependencies]
 mdview-core = { path = "../mdview-core" }
-typst = "0.14.2"
-typst-pdf = "0.14.2"
-typst-kit = { version = "0.14.2", default-features = false, features = ["fonts", "embed-fonts"] }
-tempfile = "3"
 mdeditor-graphics = { path = "../mdeditor-graphics" }
+krilla = { version = "0.6.0", default-features = false, features = ["raster-images"] }
+krilla-svg = "0.3.0"
+usvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+fontdb = { version = "0.23", default-features = false, features = ["fontconfig", "fs", "memmap"] }
+rustybuzz = "0.20.1"
+ttf-parser = "0.25"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+unicode-bidi = "0.3"
+unicode-segmentation = "1"
+tempfile = "3"
 serde_json = "1"
 percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-unicode-segmentation = "1"
