@@ -1955,10 +1955,11 @@ mod tests {
     fn footnotes_link_to_distinct_definitions() {
         let doc = sample(
             Path::new("."),
-            "See[^NOTE] and [heading](#note)\n\n# Note\n\n[^note]: Details.",
+            "See[^NOTE] and [heading](#note) and [^STRASSE]\n\n# Note\n\n[^note]: Details.\n\n[^Straße]: More.",
         );
-        assert_eq!(doc.destinations.len(), 2);
-        assert_eq!(doc.pages[0].links.len(), 2);
+        assert_eq!(doc.destinations.len(), 3);
+        assert_eq!(doc.pages[0].links.len(), 3);
+        assert_ne!(doc.pages[0].links[0].dest, doc.pages[0].links[2].dest);
         assert_ne!(doc.pages[0].links[0].dest, doc.pages[0].links[1].dest);
         for link in &doc.pages[0].links {
             let LinkDest::Anchor(key) = &link.dest else {
@@ -1989,6 +1990,25 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(page_of("1."), page_of("Item title"));
+    }
+
+    #[test]
+    fn header_exactly_filling_page_keeps_top_border() {
+        let doc = parse_editor("| A | B |\n|---|---|\n| 1 | 2 |");
+        let opts = Options {
+            base: ".".into(),
+            font: DEFAULT_BODY_FONT.into(),
+            mono: DEFAULT_MONO_FONT.into(),
+            margin: 0,
+            paper: "a4",
+        };
+        let mut layout = Layouter::new(&doc, &opts);
+        layout.content_bottom = BODY_LINE_HEIGHT + 2.0 * TABLE_INSET;
+        layout.layout_blocks(&doc.blocks, 0., layout.content_width, 0, None, None);
+        assert_eq!(layout.pages.len(), 2);
+        assert!(layout.pages[0].items.iter().any(|item| matches!(item,
+            DrawItem::Line { y0, y1, .. } if *y0 == 0. && *y1 == 0.
+        )));
     }
 
     #[test]
