@@ -8601,3 +8601,27 @@ fn vim_counted_table_motion_enters_multiline_cell() {
     cx.simulate_input("!");
     assert!(buffer_text(&v, cx).contains("Line 1<br>!Line 2"));
 }
+
+#[test]
+fn vim_count_can_exceed_markdown_line_count() {
+    let (v, cx, _dir) =
+        vim_preview_doc("| A | B |\n| --- | --- |\n| Uno<br>Dos<br>Tres<br>Cuatro | x |");
+    cx.simulate_keystrokes("4 j i");
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("Tres<br>!Cuatro"));
+}
+
+#[test]
+fn vim_counted_cell_breaks_keep_unicode_columns_in_both_directions() {
+    let doc = "| ABC | B |\n| --- | --- |\n| Uno<br>猫犬<br>Tres | x |\n| 0123456789012345 | y |";
+    let (v, cx, _dir) = vim_preview_doc(doc);
+    cx.simulate_keystrokes("l 3 j i");
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("猫犬<br>T!res"));
+    let (v, cx, _dir) = vim_preview_doc(doc);
+    let bottom = text_point(&v, cx, &[0, 2, 0], 14);
+    cx.simulate_click(bottom, Default::default());
+    cx.simulate_keystrokes("3 k i");
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("U!no<br>猫犬"));
+}

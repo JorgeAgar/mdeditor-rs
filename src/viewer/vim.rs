@@ -557,10 +557,21 @@ impl Viewer {
                 && live.cell.is_some()
             {
                 live.grid = None;
-                let steps = count.min(ed.buffer.lines.len());
+                // Explicit cell breaks can outnumber Markdown lines.
+                // Stop at the document boundary even for saturated counts.
+                let steps = count.min(ed.buffer.text.len() + 1);
+                let mut previous = (ed.buffer.head, ed.buffer.virtual_line.is_some());
                 let arrow = if key == "j" { "down" } else { "up" };
                 for _ in 0..steps {
                     self.editor_key(arrow, Default::default(), window, cx);
+                    let Some(ed) = self.tabs.active().and_then(|t| t.editor.as_ref()) else {
+                        break;
+                    };
+                    let position = (ed.buffer.head, ed.buffer.virtual_line.is_some());
+                    if position == previous {
+                        break;
+                    }
+                    previous = position;
                 }
                 if let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut())
                     && ed.buffer.virtual_line.is_none()
