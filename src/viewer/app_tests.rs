@@ -3544,6 +3544,200 @@ fn double_and_triple_clicks_select_words_and_lines() {
 }
 
 #[test]
+fn preview_drag_out_of_link_paragraph_keeps_next_link_clickable() {
+    // #102: Dragging out of a paragraph with links and releasing in another paragraph
+    // must not leave InteractiveText's mouse_down stuck for the next link click.
+    let pad = (0..40).map(|i| format!("filler {i}\n")).collect::<String>();
+    let src =
+        format!("See [Link A](#sec) and [Link B](#sec).\n\nSecond paragraph.\n\n{pad}\n# Sec\n");
+    let dir = TempDir::new("link-drag-out");
+    let path = dir.join("links.md");
+    std::fs::write(&path, &src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let start = text_point(&v, cx, &[0], 1);
+    let end = text_point(&v, cx, &[1], 6);
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    assert!(selected(&v, cx).is_some());
+
+    // Clear selection, then click Link A: must jump to #sec instead of entering live edit.
+    cx.dispatch_action(Cancel);
+    assert_eq!(selected(&v, cx), None);
+    let link_a = text_point(&v, cx, &[0], 6);
+    cx.simulate_click(link_a, Default::default());
+    assert!(
+        with_tab(&v, cx, |t| t.live().is_none()
+            && t.list.logical_scroll_top().item_ix > 0),
+        "Link A must scroll to #sec after a prior cross-paragraph drag"
+    );
+}
+
+#[test]
+fn preview_table_word_survives_context_menu_click() {
+    // #103: Click 1 enters live edit on a real file; click 2/3 still allow right-click
+    // Copy and populate Linux primary selection.
+    let dir = TempDir::new("preview-cell-copy");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "| Hello world here | B |\n| --- | --- |\n| 1 | 2 |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let word = text_point(&v, cx, &[0, 0, 0], 7);
+    cx.simulate_click(word, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("world")
+    );
+    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
+    let copy = cx
+        .debug_bounds("menu-copy")
+        .expect("right-click on live Preview selection must open Copy menu");
+    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
+    assert_eq!(clipboard(cx).as_deref(), Some("world"));
+}
+
+#[test]
+fn preview_double_and_triple_click_support_context_menu_copy_and_primary() {
+    // #103: Click 1 enters live edit on a real file; click 2/3 still allow right-click
+    // Copy and populate Linux primary selection.
+    let dir = TempDir::new("preview-dbl-copy");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "Hello world here\n\nSecond paragraph").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let word = text_point(&v, cx, &[0], 7);
+    cx.simulate_click(word, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("world")
+    );
+    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
+    let copy = cx
+        .debug_bounds("menu-copy")
+        .expect("right-click on live Preview selection must open Copy menu");
+    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
+    assert_eq!(clipboard(cx).as_deref(), Some("world"));
+
+    // Triple-click selects the entire line and updates Copy + primary selection.
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 3,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 3,
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("Hello world here")
+    );
+    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
+    let copy = cx
+        .debug_bounds("menu-copy")
+        .expect("right-click on triple-click selection must open Copy menu");
+    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
+    assert_eq!(clipboard(cx).as_deref(), Some("Hello world here"));
+}
+
+#[test]
+fn preview_live_drag_from_link_in_other_paragraph_selects_only_target_paragraph() {
+    // #104: While live-editing Paragraph 1 (even with unsaved edits), dragging from a
+    // link in Paragraph 2 must select only the dragged text in Paragraph 2 and copy it.
+    let dir = TempDir::new("live-link-drag");
+    let path = dir.join("drag.md");
+    std::fs::write(
+        &path,
+        "First paragraph here.\n\nSee [Example](https://example.com) for more details.",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // Enter live edit in Paragraph 1 and make an unsaved edit.
+    let p1 = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p1, Default::default());
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+    cx.simulate_input("X");
+
+    // Drag from `Example` in Paragraph 2 across `for more`.
+    let link_start = text_point(&v, cx, &[1], 4);
+    let drag_end = text_point(&v, cx, &[1], 20);
+    cx.simulate_mouse_down(link_start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(drag_end, MouseButton::Left, Default::default());
+
+    let sel = selected(&v, cx).expect("dragging from link must select text");
+    assert!(
+        !sel.contains("First") && !sel.contains("FXirst"),
+        "drag from Paragraph 2 link must not select from Paragraph 1: {sel:?}"
+    );
+    assert!(
+        sel.contains("Example") && sel.contains("for more"),
+        "expected dragged text from Paragraph 2, got: {sel:?}"
+    );
+    cx.dispatch_action(CopySelection);
+    assert_eq!(clipboard(cx).as_deref(), Some(sel.as_str()));
+
+    // Plain-clicking a link while a table grid selection is active must still follow it.
+    let pad = (0..40).map(|i| format!("filler {i}\n")).collect::<String>();
+    let src =
+        format!("| A | B |\n| --- | --- |\n| 1 | 2 |\n\nJump to [Sec](#sec).\n\n{pad}\n# Sec\n");
+    let dir = TempDir::new("grid-then-link");
+    let path = dir.join("grid_link.md");
+    std::fs::write(&path, &src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(cell, Default::default());
+    cx.simulate_keystrokes("end shift-right");
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_some()));
+    let link = text_point(&v, cx, &[1], 9);
+    cx.simulate_click(link, Default::default());
+    assert!(
+        with_tab(&v, cx, |t| t.list.logical_scroll_top().item_ix > 0),
+        "plain-clicking a link while a table grid is selected must still follow the link"
+    );
+}
+
+#[test]
 fn select_all_escape_reload_and_the_context_menu() {
     let src = "# Title\n\n- one\n- two\n\nEnd.\n";
     let (v, cx) = open(vec![(PathBuf::from("/x/sel.md"), parsed(src))]);
@@ -8886,4 +9080,94 @@ fn vim_counted_cell_breaks_keep_unicode_columns_in_both_directions() {
     cx.simulate_keystrokes("3 k i");
     cx.simulate_input("!");
     assert!(buffer_text(&v, cx).contains("U!no<br>猫犬"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn preview_drag_release_on_toolbar_updates_primary() {
+    let dir = TempDir::new("primary-release");
+    let path = dir.join("file.md");
+    std::fs::write(&path, "Hello world here").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let start = text_point(&v, cx, &[0], 6);
+    let end = text_point(&v, cx, &[0], 11);
+    cx.simulate_click(start, Default::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    let above = with_tab(&v, cx, |t| t.list.viewport_bounds().top() - px(4.));
+    cx.simulate_mouse_up(point(start.x, above), MouseButton::Left, Default::default());
+    assert_eq!(selected(&v, cx).as_deref(), Some("world"));
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("world")
+    );
+    // An unrelated release outside the document must leave PRIMARY alone.
+    cx.update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("other".into())));
+    cx.simulate_mouse_up(point(start.x, above), MouseButton::Left, Default::default());
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("other")
+    );
+}
+
+#[test]
+fn preview_drag_pending_block_split_keeps_link_target() {
+    for separator in ["- Second\n\n", "- "] {
+        let dir = TempDir::new("link-split");
+        let path = dir.join("file.md");
+        std::fs::write(
+            &path,
+            format!("- First\n{separator}See [Example](https://example.com) for more details."),
+        )
+        .unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        let p = text_point(&v, cx, &[0, 0, 0], 0);
+        cx.simulate_click(p, Default::default());
+        cx.simulate_keystrokes("home");
+        cx.simulate_input("X");
+        assert!(with_tab(&v, cx, |t| t
+            .editor
+            .as_ref()
+            .unwrap()
+            .buffer
+            .stale));
+        let key = with_tab(&v, cx, |t| {
+            t.hits
+                .borrow()
+                .iter()
+                .find(|h| !h.links.is_empty())
+                .unwrap()
+                .key
+                .clone()
+        });
+        let start = text_point(&v, cx, &key.0, 4);
+        let end = text_point(&v, cx, &key.0, 20);
+        drag(cx, start, end);
+        assert_eq!(selected(&v, cx).as_deref(), Some("Example for more"));
+        assert!(buffer_text(&v, cx).starts_with("X- First"));
+    }
+}
+
+#[test]
+fn preview_drag_link_in_list_merged_into_paragraph() {
+    let dir = TempDir::new("link-merge");
+    let path = dir.join("file.md");
+    std::fs::write(
+        &path,
+        "# First\n2. See [Example](https://example.com) for more details.",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("home");
+    cx.simulate_input("X");
+    assert!(buffer_text(&v, cx).starts_with("X# First"));
+    let start = text_point(&v, cx, &[1, 0, 0], 4);
+    let end = text_point(&v, cx, &[1, 0, 0], 20);
+    drag(cx, start, end);
+    assert_eq!(selected(&v, cx).as_deref(), Some("Example for more"));
 }

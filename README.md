@@ -275,9 +275,11 @@ the scrollbar or click its track to move a page.
 Text can be selected with the mouse, across paragraphs, lists, tables and code
 blocks: drag over it, double-click a word, triple-click a line, or
 Shift+click to extend. `Ctrl+C` copies it as plain text (table cells are
-separated by tabs). Outside tables, right-click for Copy and Select All.
+separated by tabs). Right-click selected text for Copy, including inside a table cell.
+Outside tables the menu also offers Select All.
 On Linux the selection is also the primary selection, so a middle click
-pastes it elsewhere. Dragging across a link selects it instead of following
+pastes it elsewhere. Double-click a word to copy it with **Ctrl+C**, even
+in the active Preview row. Dragging across a link selects it instead of following
 it.
 
 Code blocks are syntax highlighted (hover a block to copy its contents from the

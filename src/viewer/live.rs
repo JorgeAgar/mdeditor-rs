@@ -172,6 +172,79 @@ impl Tab {
             }
     }
 
+    // A pending edit can split a block or list before the link. Rebuild
+    // each visible endpoint's row path using its source line after parsing.
+    pub(super) fn finish_link_drag_edit(&mut self) {
+        let b = &self.editor.as_ref().unwrap().buffer;
+        if !b.stale || self.rows.is_empty() {
+            self.preview();
+            return;
+        }
+        let endpoint = |pos: &Pos| {
+            let hits = self.hits.borrow();
+            let hit = hits.iter().find(|h| {
+                h.key == pos.key && (h.base..=h.base + h.text.len()).contains(&pos.offset)
+            })?;
+            let ix = self.row_at(hit.layout.bounds().top());
+            let path = render::row_path(&self.rows[ix]);
+            let suffix = pos.key.0.strip_prefix(path.as_slice())?.to_vec();
+            Some((
+                self.source_line(b, ix),
+                suffix,
+                TextAt {
+                    pos: pos.clone(),
+                    text: hit.text.clone(),
+                    base: hit.base,
+                },
+            ))
+        };
+        let saved = self
+            .selection
+            .as_ref()
+            .and_then(|s| Some((endpoint(&s.anchor)?, endpoint(&s.head)?)));
+        self.preview();
+        self.selection = saved.and_then(|(anchor, head)| {
+            if self.rows.is_empty() {
+                return None;
+            }
+            let b = &self.editor.as_ref()?.buffer;
+            let restore = |(line, suffix, hit): (usize, Vec<u32>, TextAt)| {
+                let ix = self.row_for_line(b, line);
+                let row = &self.rows[ix];
+                let mut path = render::row_path(row);
+                path.extend(suffix);
+                let pieces = selection::block_pieces(&self.doc, row.block());
+                let text: &str = &hit.text;
+                if pieces.iter().any(|p| {
+                    p.key.0 == path
+                        && p.text
+                            .get(hit.base..)
+                            .is_some_and(|tail| tail.starts_with(text))
+                }) {
+                    return Some(Pos {
+                        key: selection::Key(path),
+                        offset: hit.pos.offset,
+                    });
+                }
+                // A former list item may now be part of a paragraph. Its
+                // rendered text survives, but its key and prefix both change.
+                let mut matches = pieces.iter().flat_map(|piece| {
+                    piece.text.match_indices(text).map(move |(at, _)| Pos {
+                        key: piece.key.clone(),
+                        offset: at + (hit.pos.offset - hit.base),
+                    })
+                });
+                let pos = matches.next()?;
+                matches.next().is_none().then_some(pos)
+            };
+            Some(Selection {
+                anchor: restore(anchor)?,
+                head: restore(head)?,
+                all: false,
+            })
+        });
+    }
+
     pub(super) fn is_link_at(&self, p: Point<Pixels>) -> bool {
         self.hits.borrow().iter().any(|h| {
             !h.links.is_empty()
@@ -1001,6 +1074,7 @@ impl Viewer {
         if let Some(ed) = self.tabs.active_mut().and_then(|t| t.editor.as_mut()) {
             ed.vim.reset_insert(&ed.buffer);
         }
+        self.share_primary(cx);
     }
 
     fn place_live_caret(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -1058,7 +1132,10 @@ impl Viewer {
                 .filter(|l| l.grid.is_none() && l.ix == ix && l.cell.is_some_and(|c| c.col == col))
             {
                 if let Some(at) = l.hit(e.position) {
-                    tab.editor.as_mut().unwrap().select_at(at, e);
+                    let ed = tab.editor.as_mut().unwrap();
+                    if e.button != MouseButton::Right || !ed.buffer.selection().contains(&at) {
+                        ed.select_at(at, e);
+                    }
                 }
             } else if let Some(range) =
                 cell.ensure_col(&mut tab.editor.as_mut().unwrap().buffer, col)
@@ -1111,7 +1188,7 @@ impl Viewer {
     }
 
     pub(super) fn live_drag(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !e.dragging() || self.thumb_drag.is_some() {
+        if !e.dragging() || self.thumb_drag.is_some() || self.selecting.is_some() {
             return;
         }
         let vim = self.vim_enabled();
@@ -1132,6 +1209,7 @@ impl Viewer {
                 .map(|h| tab.hit_source_offset(ix, &h))
         };
         if let Some(at) = at {
+            self.live_drag_tab = Some(tab.id);
             tab.editor.as_mut().unwrap().buffer.goto(at, true);
             tab.update_live();
             cx.notify();

@@ -3,7 +3,7 @@
 mdview uses its own copy of [GPUI](https://crates.io/crates/gpui) 0.2.2. The
 copy lives in `crates/gpui` and replaces the crates.io version through
 `[patch.crates-io]` in the root `Cargo.toml`. It's identical to upstream
-except for three startup fixes and nine follow-up patches.
+except for three startup fixes and ten follow-up patches.
 
 - Every change is marked in the code with a `// mdview:` comment.
 - `patches/gpui-0.2.2-startup.patch` holds the full diff against upstream.
@@ -48,6 +48,7 @@ flowchart TB
 | 10 | `CosmicTextSystem` eagerly mmaps every face in a family, keeps duplicate CPU glyph bitmaps in `swash_cache`, and triggers a linear scan of dozens of unrelated fonts for `"Noto Sans Symbols 2"` glyphs; `LinuxDispatcher` spawns a worker thread per CPU core; `BladeRenderer` eagerly allocates full-window MSAA path render targets. | Match against `fontdb` metadata and load only the winning face, alias `"Noto Sans Symbols2"` and evict excess probed fallback fonts, move bitmaps out of `swash_cache`, cap Linux workers at 4, and allocate path intermediate/MSAA textures lazily on first path draw. | `platform/linux/text_system.rs`, `platform/linux/dispatcher.rs`, `platform/blade/blade_renderer.rs` |
 | 11 | An X11 appearance callback can redraw a window and borrow the client again to set the cursor. | Collect the window handles first and release the client borrow before invoking callbacks. | `platform/linux/x11/client.rs` |
 | 12 | The image crate's AVIF encoder cannot decode Preview images. | Decode still images with avif-decode on the existing background loader and convert them to the usual BGRA frames. | `Cargo.toml`, `elements/img.rs` |
+| 13 | Drag-selecting out of a paragraph containing a link leaves `InteractiveText`'s `mouse_down_index` stuck because `MouseUpEvent` only cleared it while `hitbox.is_hovered(window)` was true. | Always clear `mouse_down` and refresh on `MouseUpEvent` in `DispatchPhase::Bubble`, gating only `click_listener` on `hitbox.is_hovered(window)`. | `elements/text.rs` |
 
 ## Changing the vendored crate
 

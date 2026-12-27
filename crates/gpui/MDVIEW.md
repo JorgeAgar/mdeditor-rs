@@ -180,3 +180,14 @@ loader, including HEIF containers listing AVIF as a compatible brand.
 `Cargo.toml` adds avif-decode without its CLI feature because the
 existing image features only support encoding AVIF. The rav1d backend
 requires NASM at build time on x86 and x86-64.
+
+## 13. Clear `InteractiveText` mouse-down state on out-of-bounds mouse-up
+
+`elements/text.rs`
+
+`InteractiveText::paint` previously cleared `mouse_down` on `MouseUpEvent` only
+when `hitbox.is_hovered(window)` was true. Drag-selecting out of a paragraph
+that contains a link therefore left `mouse_down_index` stuck at the old drag
+start, breaking the next link click in that paragraph. `MouseUpEvent` now
+always clears `mouse_down` and refreshes during `DispatchPhase::Bubble`, while
+still invoking `click_listener` only when `hitbox.is_hovered(window)` is true.

@@ -106,6 +106,13 @@ pub fn pieces(doc: &Document) -> Vec<Piece<'_>> {
     walk.out
 }
 
+/// Restrict selection remapping to the block containing the source line.
+pub fn block_pieces(doc: &Document, block: usize) -> Vec<Piece<'_>> {
+    let mut walk = Walk::default();
+    walk.child(block, |w| w.block(&doc.blocks[block]));
+    walk.out
+}
+
 #[derive(Default)]
 struct Walk<'a> {
     out: Vec<Piece<'a>>,

@@ -725,6 +725,7 @@ pub struct Viewer {
     zoom_pixels: f32,
     /// `Tab::id` of the tab whose text is being selected with the mouse.
     selecting: Option<u64>,
+    live_drag_tab: Option<u64>,
     /// Where the context menu is open, in window coordinates.
     menu: Option<Point<Pixels>>,
     completion: Option<Box<completion::Completion>>,
@@ -786,6 +787,7 @@ impl Viewer {
             thumb_drag: None,
             zoom_pixels: 0.,
             selecting: None,
+            live_drag_tab: None,
             menu: None,
             completion: Default::default(),
             open_error: false,
@@ -1280,15 +1282,34 @@ impl Viewer {
 
     /// True when the active tab has text selected.
     pub fn has_selection(&self) -> bool {
-        self.tabs
-            .active()
-            .and_then(|t| t.selection.as_ref())
-            .is_some_and(|s| !s.is_empty())
+        let Some(tab) = self.tabs.active() else {
+            return false;
+        };
+        if tab
+            .editor
+            .as_ref()
+            .filter(|e| e.source || e.live.is_some())
+            .is_some_and(|ed| {
+                ed.live.as_ref().and_then(|l| l.grid).is_some() || !ed.buffer.selection().is_empty()
+            })
+        {
+            return true;
+        }
+        tab.selection.as_ref().is_some_and(|s| !s.is_empty())
     }
 
     /// The selected text of the active tab, if any.
     fn selected_text(&self) -> Option<String> {
         let tab = self.tabs.active()?;
+        if let Some(ed) = tab.editor.as_ref().filter(|e| e.source || e.live.is_some()) {
+            if let Some(grid) = ed.live.as_ref().and_then(|l| l.grid) {
+                return Some(grid.copied(&ed.buffer));
+            }
+            let sel = ed.buffer.selection();
+            if !sel.is_empty() {
+                return Some(ed.buffer.text[sel].to_owned());
+            }
+        }
         let sel = tab.selection.as_ref().filter(|s| !s.is_empty())?;
         Some(selection::copy_text(&tab.doc, sel)).filter(|t| !t.is_empty())
     }
@@ -1298,19 +1319,6 @@ impl Viewer {
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.active()
-            && let Some(ed) = tab.editor.as_ref().filter(|e| e.source || e.live.is_some())
-        {
-            if let Some(grid) = ed.live.as_ref().and_then(|l| l.grid) {
-                cx.write_to_clipboard(ClipboardItem::new_string(grid.copied(&ed.buffer)));
-                return;
-            }
-            let sel = ed.buffer.selection();
-            if !sel.is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(ed.buffer.text[sel].to_owned()));
-            }
-            return;
-        }
         if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -1318,7 +1326,7 @@ impl Viewer {
 
     /// On Linux, selected text is also the primary selection, which a
     /// middle click pastes elsewhere.
-    fn share_primary(&self, cx: &mut Context<Self>) {
+    pub(super) fn share_primary(&self, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(text) = self.selected_text() {
             cx.write_to_primary(ClipboardItem::new_string(text));
@@ -1336,6 +1344,7 @@ impl Viewer {
                 if ed.live.is_some() {
                     tab.update_live();
                 }
+                self.share_primary(cx);
                 cx.notify();
                 return;
             }
@@ -1403,6 +1412,9 @@ impl Viewer {
         {
             sel.head = at.pos;
             sel.all = false;
+            if tab.live().is_some() {
+                tab.finish_link_drag_edit();
+            }
             cx.notify();
         }
     }
@@ -1504,7 +1516,7 @@ impl Viewer {
                                     )
                                 },
                             ))
-                            .when(cell.is_none(), |d| {
+                            .when(cell.is_none() || copy, |d| {
                                 d.child(item("menu-copy", "Copy", shortcut("C"), copy).when(
                                     copy,
                                     |d| {
@@ -1519,7 +1531,9 @@ impl Viewer {
                                         )
                                     },
                                 ))
-                                .child(
+                            })
+                            .when(cell.is_none(), |d| {
+                                d.child(
                                     item("menu-select-all", "Select All", shortcut("A"), true)
                                         .on_mouse_down(
                                             MouseButton::Left,
@@ -2079,7 +2093,15 @@ impl Render for Viewer {
                                 if on_link {
                                     if let Some(tab) = this.tabs.active_mut() {
                                         tab.selection = None;
+                                        if let Some(ed) = tab.editor.as_mut() {
+                                            if let Some(live) = ed.live.as_mut() {
+                                                live.grid = None;
+                                            }
+                                            let head = ed.buffer.head;
+                                            ed.buffer.goto(head, false);
+                                        }
                                     }
+                                    this.start_selection(e, cx);
                                 } else {
                                     this.live_click(e, cx);
                                 }
@@ -2091,14 +2113,21 @@ impl Render for Viewer {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                            let grid = this
-                                .tabs
-                                .active()
-                                .is_some_and(|tab| !tab.editing() && tab.is_table_at(e.position));
+                            let preview = this.tabs.active().is_some_and(|tab| !tab.editing());
+                            let grid = preview
+                                && this
+                                    .tabs
+                                    .active()
+                                    .is_some_and(|tab| tab.is_table_at(e.position));
                             if grid {
                                 this.live_click(e, cx);
+                            } else if preview
+                                && let Some(tab) = this.tabs.active_mut()
+                                && tab.live().is_some_and(|l| l.cell.is_some())
+                            {
+                                tab.preview();
                             }
-                            if grid || this.editor().is_none() && !this.tabs.is_empty() {
+                            if preview {
                                 this.menu = Some(e.position);
                                 cx.notify();
                             }

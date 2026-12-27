@@ -564,6 +564,12 @@ for benchmarks and debugging.
 
 ## Links
 
+A right-click inside selected cell text keeps the selection and offers Copy
+alongside the table actions. A click in another cell targets that cell.
+Dragging from a link tracks source block starts across a pending reparse.
+A live text drag publishes the primary selection on release, including
+when the pointer has moved outside the document.
+
 A clickable span of a `RichText` points into its `links`, a list of
 `markdown::Link`s. Clicking a `Link::Footnote(label)` (a footnote
 reference, `[^label]`) scrolls the current tab to that footnote's
