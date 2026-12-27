@@ -40,6 +40,29 @@ fn caret_position(layout: &TextLayout, at: usize, cell: bool) -> Option<Point<Pi
     Some(p)
 }
 
+// A cheap invalidation check. The parser decides whether this is a
+// thematic break in its surrounding container.
+fn possible_rule(mut line: &str) -> bool {
+    let Some(marker @ (b'-' | b'*' | b'_')) = line.trim_end().bytes().next_back() else {
+        return false;
+    };
+    loop {
+        line = &line[commands::quote_prefix(line).len()..];
+        let mut marks = line.bytes().filter(|b| !b.is_ascii_whitespace());
+        if marks.next() == Some(marker)
+            && marks.next() == Some(marker)
+            && marks.next() == Some(marker)
+            && marks.all(|b| b == marker)
+        {
+            return true;
+        }
+        let Some(prefix) = commands::prefix(line) else {
+            return false;
+        };
+        line = &line[prefix.len..];
+    }
+}
+
 impl Live {
     pub(super) fn word_display(&self, b: &Buffer) -> DisplayText {
         let raw = &b.text[self.range.clone()];
@@ -686,12 +709,11 @@ impl Tab {
                     // Split off a newly completed divider without waiting
                     // for focus to move. Rejoin the text if it is undone.
                     let line = &b.text[b.line(b.row(old.start))];
-                    let rule_line = &line[commands::quote_prefix(line).len()..];
                     outside = live.trailing
                         || (lines_changed && !soft_break)
                         || raw.is_empty()
                         || live.has_rule
-                        || markdown::is_dash_rule(rule_line);
+                        || possible_rule(line);
                     if raw.contains('\n')
                         && (commands::prefix(&b.text[b.line(b.row(b.head))]).is_some()
                             || inline::atx_heading(&b.text[b.line(b.row(b.head))]).is_some())
@@ -842,9 +864,9 @@ impl Tab {
             heading,
             // The overlay extends from the end of the displayed row.
             rule: live.has_rule
-                && raw.rsplit_once('\n').is_none_or(|(_, last)| {
-                    markdown::is_dash_rule(&last[commands::quote_prefix(last).len()..])
-                }),
+                && raw
+                    .rsplit_once('\n')
+                    .is_none_or(|(_, last)| possible_rule(last)),
             code: live.code.clone(),
             trailing: live.trailing,
             marker: marker.map(|p| (p.marker.to_owned(), p.task, p.indent.len())),

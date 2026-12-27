@@ -8416,6 +8416,12 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
 #[test]
 fn nested_rule_reparses_after_backspace_and_undo() {
     for src in [
+        "> ***",
+        "> ___",
+        "> * * *",
+        "> - - -",
+        "> _ _ _",
+        "> - ***",
         "> > Text\n> >\n> > ---",
         "> - Text\n>\n>   ---",
         "- Text\n\n  ---",
