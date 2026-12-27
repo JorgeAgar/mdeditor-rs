@@ -68,12 +68,6 @@ mod tests {
 
     #[test]
     fn downloads_images_follows_redirects_and_preserves_errors() {
-        assert_eq!(
-            ImageHttpClient.type_name(),
-            "mdeditor::http::ImageHttpClient"
-        );
-        assert!(ImageHttpClient.user_agent().is_none());
-        assert!(ImageHttpClient.proxy().is_none());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {

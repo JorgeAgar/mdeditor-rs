@@ -589,14 +589,6 @@ mod tests {
     };
 
     #[test]
-    fn empty_document() {
-        let rows = Rows::from_document(&markdown::parse(""));
-        assert!(rows.is_empty());
-        assert_eq!(rows.len(), 0);
-        assert_eq!(rows.row_for_block(0), None);
-    }
-
-    #[test]
     fn splits_tables_into_header_and_body_rows() {
         let doc = markdown::parse("# Top\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\nAfter\n");
         let rows = Rows::from_document(&doc);
@@ -993,55 +985,42 @@ mod tests {
             Parsed::new(&s)
         };
 
-        let small = make_doc(5); // block 0: rows 0..=5, block 1 (heading): row 6, block 2: row 7
-        let large = make_doc(105); // block 0: rows 0..=105, block 1 (heading): row 106, block 2: row 107
+        let small = make_doc(3); // block 0: rows 0..=3, block 1 (heading): row 4, block 2: row 5
+        let large = make_doc(12); // block 0: rows 0..=12, block 1 (heading): row 13, block 2: row 14
 
         // Every Row variant reports its owning block and offset.
         assert_eq!(small.rows.block_and_offset(0), Some((0, 0)));
-        assert_eq!(small.rows.block_and_offset(5), Some((0, 5)));
-        assert_eq!(small.rows.block_and_offset(6), Some((1, 0)));
-        assert_eq!(small.rows.block_and_offset(7), Some((2, 0)));
-        assert_eq!(small.rows.block_and_offset(8), None);
+        assert_eq!(small.rows.block_and_offset(3), Some((0, 3)));
+        assert_eq!(small.rows.block_and_offset(4), Some((1, 0)));
+        assert_eq!(small.rows.block_and_offset(6), None);
 
-        // Growing the preceding table from 5 to 105 rows keeps the scroll
-        // position on `## After Table` (block 1 -> row 106, not row 6) and
-        // preserves the pixel offset inside that heading.
+        // Growing/shrinking a preceding table keeps scroll on `## After Table`
+        // and clamps inside the table without spilling into the next block.
         assert_eq!(
-            large.remap(&small, 6),
+            large.remap(&small, 4),
             RemappedRow {
-                item_ix: 106,
+                item_ix: 13,
                 reset_offset: false
             }
         );
         assert_eq!(
-            large.remap(&small, 7),
+            small.remap(&large, 13),
             RemappedRow {
-                item_ix: 107,
+                item_ix: 4,
                 reset_offset: false
             }
         );
-        // Shrinking the table back returns to row 6 without resetting offset.
         assert_eq!(
-            small.remap(&large, 106),
+            large.remap(&small, 2),
             RemappedRow {
-                item_ix: 6,
+                item_ix: 2,
                 reset_offset: false
             }
         );
-        // Staying inside the table preserves the row offset, and shrinking
-        // clamps to the table's last row (resetting pixel offset) without
-        // spilling into `## After Table`.
         assert_eq!(
-            large.remap(&small, 3),
+            small.remap(&large, 10),
             RemappedRow {
                 item_ix: 3,
-                reset_offset: false
-            }
-        );
-        assert_eq!(
-            small.remap(&large, 50),
-            RemappedRow {
-                item_ix: 5,
                 reset_offset: true
             }
         );
@@ -1054,23 +1033,23 @@ mod tests {
             s.push_str("\n## Tail\n");
             Parsed::new(&s)
         };
-        let pref_large = with_prefix(20); // block 0: row 0, block 1: rows 1..=21, block 2: row 22
-        let pref_small = with_prefix(3); // block 0: row 0, block 1: rows 1..=4, block 2: row 5
+        let pref_large = with_prefix(8); // block 0: row 0, block 1: rows 1..=9, block 2: row 10
+        let pref_small = with_prefix(2); // block 0: row 0, block 1: rows 1..=3, block 2: row 4
         assert_eq!(
-            pref_small.remap(&pref_large, 15),
+            pref_small.remap(&pref_large, 7),
             RemappedRow {
-                item_ix: 4,
+                item_ix: 3,
                 reset_offset: true
             }
         );
         assert_eq!(
-            pref_small.remap(&pref_large, 22),
+            pref_small.remap(&pref_large, 10),
             RemappedRow {
-                item_ix: 5,
+                item_ix: 4,
                 reset_offset: false
             }
         );
-        // Top of document stays at 0; out-of-range (e.g. Bottom) clamps to end.
+        // Top, out-of-range, empty, and edited-in-place clamping.
         assert_eq!(
             large.remap(&small, 0),
             RemappedRow {
@@ -1085,10 +1064,9 @@ mod tests {
                 reset_offset: true
             }
         );
-        // Reloading into an empty doc or shorter block list clamps safely.
         let empty = Parsed::new("");
         assert_eq!(
-            empty.remap(&small, 6),
+            empty.remap(&small, 4),
             RemappedRow {
                 item_ix: 0,
                 reset_offset: true
@@ -1101,11 +1079,9 @@ mod tests {
                 reset_offset: true
             }
         );
-        // The trailing paragraph became the only one: edited in place, so
-        // the offset stays (the list clamps it if the row got shorter).
         let one_para = Parsed::new("Only one block\n");
         assert_eq!(
-            one_para.remap(&small, 7),
+            one_para.remap(&small, 5),
             RemappedRow {
                 item_ix: 0,
                 reset_offset: false

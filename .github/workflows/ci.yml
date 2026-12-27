@@ -34,13 +34,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install system libraries and fonts
+      - name: Install system libraries, fonts, and Rust
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends $GPUI_DEPS \
-            fonts-dejavu-core poppler-utils
-      - name: Install Rust (version from rust-toolchain.toml)
-        run: rustup toolchain install
+          (
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends $GPUI_DEPS \
+              fonts-dejavu-core poppler-utils
+          ) &
+          apt_pid=$!
+          rustup toolchain install &
+          rust_pid=$!
+          rc=0
+          wait "$apt_pid" || rc=1
+          wait "$rust_pid" || rc=1
+          exit "$rc"
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}

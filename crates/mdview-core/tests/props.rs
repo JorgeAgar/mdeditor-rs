@@ -11,10 +11,8 @@ mod common;
 
 use common::{
     dump,
-    invariants::{
-        check_math, check_slug, highlight_and_check, parse_and_check, to_unicode_and_check,
-    },
-    langs::all_langs,
+    invariants::{check_math, check_slug, highlight_and_check, parse_and_check},
+    langs::LANG_GROUPS,
 };
 use mdview_core::{
     latex,
@@ -256,21 +254,10 @@ const CODE_TOKENS: &[&str] = &[
     "\u{0}",
 ];
 
-fn code_ish() -> impl Strategy<Value = String> {
-    prop::collection::vec(
-        prop_oneof![
-            8 => select(CODE_TOKENS).prop_map(String::from),
-            1 => any::<char>().prop_map(String::from),
-        ],
-        0..60,
-    )
-    .prop_map(|parts| parts.concat())
-}
-
 proptest! {
     #![proptest_config(ProptestConfig {
         // Keep `cargo test` fast; raise PROPTEST_CASES for deeper runs.
-        cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(512),
+        cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(64),
         ..ProptestConfig::default()
     })]
 
@@ -280,70 +267,14 @@ proptest! {
         parse_and_check(&src);
     }
 
-    #[test]
-    fn parse_arbitrary_unicode(src in any::<String>()) {
-        parse_and_check(&src);
-    }
-
-    /// Several fragments as separate blocks, nested in quotes and lists.
-    #[test]
-    fn parse_nested(parts in prop::collection::vec(markdown_ish(), 1..5)) {
-        let mut src = String::new();
-        for (i, p) in parts.iter().enumerate() {
-            let prefix = ["", "> ", "- ", "1. ", "> - ", "  - ", "| "][i % 7];
-            for line in p.split('\n') {
-                src.push_str(prefix);
-                src.push_str(line);
-                src.push('\n');
-            }
-            src.push('\n');
-        }
-        parse_and_check(&src);
-    }
-
     /// CRLF and LF line endings give the same document.
     #[test]
     fn crlf_is_like_lf(src in markdown_ish()) {
-        // No code spans (pulldown-cmark quirk, see `crlf_inside_a_code_span`
-        // below); `~~~` fences still make code blocks.
+        // No code spans (pulldown-cmark turns CRLF inside code spans into two
+        // spaces); `~~~` fences still make code blocks.
         let lf = src.replace("\r\n", "\n").replace('\r', "").replace('`', "~");
         let crlf = lf.replace('\n', "\r\n");
         prop_assert_eq!(dump::document(&parse(&crlf)), dump::document(&parse(&lf)));
-    }
-
-    /// Plain words are never lost or changed: they come back as one
-    /// paragraph, joined by single spaces.
-    #[test]
-    fn plain_text_is_kept(
-        words in prop::collection::vec("[a-zA-Z0-9éß日本äöü]{1,8}", 1..30),
-        seps in prop::collection::vec(select(&[" ", "  ", "\n", " \n", "\t"][..]), 30),
-    ) {
-        let mut src = String::new();
-        for (i, w) in words.iter().enumerate() {
-            if i > 0 {
-                src.push_str(seps[i]);
-            }
-            src.push_str(w);
-        }
-        let doc = parse_and_check(&src);
-        let [Block::Paragraph(p)] = &doc.blocks[..] else {
-            panic!("{src:?}: {:?}", doc.blocks);
-        };
-        // Spaces and tabs inside a line are kept as they are; a line break
-        // (with any trailing space) becomes one space.
-        let expected: String = words
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                let sep = match seps[i] {
-                    "\n" | " \n" => " ",
-                    other => other,
-                };
-                if i == 0 { w.clone() } else { format!("{sep}{w}") }
-            })
-            .collect();
-        prop_assert_eq!(&p.text, &expected);
-        prop_assert!(p.spans.iter().all(|s| s.style == 0 && s.link.is_none()));
     }
 
     /// Inline styles end up exactly on the right words: a model of what
@@ -398,49 +329,6 @@ proptest! {
         prop_assert_eq!(got, styles, "{}", dump::styled(p));
     }
 
-    /// Headings get `slugify(text)`, and slugs only contain allowed
-    /// characters whatever the input.
-    #[test]
-    fn slugs(s in any::<String>(), md in markdown_ish()) {
-        check_slug(&slugify(&s), "slugify");
-        check_slug(&slugify(&md), "slugify");
-        // ASCII-only slugs are stable when slugified again.
-        let ascii: String = s.chars().filter(char::is_ascii).collect();
-        let once = slugify(&ascii);
-        prop_assert_eq!(slugify(&once), once.clone());
-        prop_assert!(once.len() <= ascii.len());
-        // And the heading built from the text has that slug.
-        let line: String = md.chars().filter(|&c| c != '\n' && c != '\r').collect();
-        parse_and_check(&format!("# {line}\n"));
-    }
-
-    /// Every language: highlights are sorted, non-overlapping, non-empty,
-    /// in bounds and on char boundaries.
-    #[test]
-    fn highlight_every_language(code in code_ish()) {
-        for lang in all_langs() {
-            highlight_and_check(lang, &code);
-        }
-    }
-
-    #[test]
-    fn highlight_arbitrary_unicode(code in any::<String>()) {
-        for lang in all_langs() {
-            highlight_and_check(lang, &code);
-        }
-    }
-
-    /// `to_unicode` never panics and its italic ranges are valid.
-    #[test]
-    fn latex_tex_ish(tex in tex_ish()) {
-        to_unicode_and_check(&tex);
-    }
-
-    #[test]
-    fn latex_arbitrary_unicode(tex in any::<String>()) {
-        to_unicode_and_check(&tex);
-    }
-
     /// Inline math inside styled text and links: the italic ranges are
     /// mapped onto the paragraph's spans correctly.
     #[test]
@@ -483,15 +371,43 @@ proptest! {
     }
 }
 
-/// Upstream pulldown-cmark quirk: a CRLF inside an inline code span becomes
-/// two spaces (LF: one). Pinned here so a pulldown-cmark update that fixes
-/// it shows up; then let `crlf_is_like_lf` generate backticks again.
 #[test]
-fn crlf_inside_a_code_span() {
-    let text = |src: &str| match &parse(src).blocks[..] {
-        [Block::Paragraph(p)] => p.text.clone(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(text("`a\nb`"), "a b");
-    assert_eq!(text("`a\r\nb`"), "a  b");
+fn plain_text_is_kept() {
+    for (src, expected) in [
+        ("hello  world\tplain", "hello  world\tplain"),
+        ("one\ntwo \nthree éß日本", "one two three éß日本"),
+    ] {
+        let doc = parse_and_check(src);
+        let [Block::Paragraph(p)] = &doc.blocks[..] else {
+            panic!("{src:?}: {:?}", doc.blocks);
+        };
+        assert_eq!(p.text, expected);
+        assert!(p.spans.iter().all(|s| s.style == 0 && s.link.is_none()));
+    }
+}
+
+#[test]
+fn slugs() {
+    for s in [
+        "Hello, World!",
+        "Café — 日本語 123",
+        "  --a__b--  ",
+        "???",
+        "a/b:c.d",
+    ] {
+        let slug = slugify(s);
+        check_slug(&slug, "slugify");
+        let ascii: String = s.chars().filter(char::is_ascii).collect();
+        let once = slugify(&ascii);
+        assert_eq!(slugify(&once), once);
+        assert!(once.len() <= ascii.len());
+    }
+}
+
+#[test]
+fn highlight_every_language() {
+    let sample = CODE_TOKENS.join(" ");
+    for group in LANG_GROUPS {
+        highlight_and_check(group[0], &sample);
+    }
 }

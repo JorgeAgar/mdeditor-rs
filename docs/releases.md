@@ -41,8 +41,8 @@ contributing guide. The tarball does not bundle system libraries or drivers.
 ## Build cache
 
 Both release jobs build for the native x86_64 host and package from
-`target/release`. Windows can restore the default branch's test dependencies.
-Cargo keeps `fast-release` and `release` outputs separate. Linux release
+`target/release`. Windows caches `fast-release` (CI) and `release` (tags)
+separately so CI builds don't collide with release artifacts. Linux release
 builds use a separate cache for Ubuntu 22.04. A cache saved on a tag can
 help a rerun of that tag. Later tags cannot restore it.
 
