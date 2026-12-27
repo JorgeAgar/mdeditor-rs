@@ -8415,6 +8415,9 @@ fn table_cell_up_down_navigate_multiline_cell_lines_before_rows() {
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 0);
     cx.simulate_keystrokes("down end down");
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 2);
+}
+
+#[test]
 fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
     // 1. Vertical `j` into a shorter cell in a compact table clamps to cell_last (not `|`).
     let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|1|2|");
