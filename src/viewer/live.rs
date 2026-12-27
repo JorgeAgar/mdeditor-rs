@@ -23,6 +23,23 @@ pub(super) struct Live {
     reveal: Rc<std::cell::Cell<bool>>,
 }
 
+// GPUI reports a soft wrap's shared byte index at the end of the
+// preceding line. A cell caret there belongs to the next visual line.
+fn caret_position(layout: &TextLayout, at: usize, cell: bool) -> Option<Point<Pixels>> {
+    let p = layout.position_for_index(at)?;
+    // The extra space used to paint the end caret may wrap by itself.
+    // It is never a continuation line of the Markdown cell.
+    if cell && at < layout.len().saturating_sub(1) {
+        let y = p.y + layout.line_height();
+        let left = layout.bounds().left();
+        let probe = point(left, y + layout.line_height() * 0.5);
+        if probe.y < layout.bounds().bottom() && layout.index_for_position(probe) == Ok(at) {
+            return Some(point(left, y));
+        }
+    }
+    Some(p)
+}
+
 impl Live {
     pub(super) fn word_display(&self, b: &Buffer) -> DisplayText {
         let raw = &b.text[self.range.clone()];
@@ -145,11 +162,13 @@ impl Live {
         let layout = self.layout.borrow();
         let layout = layout.as_ref()?;
         Some(Bounds::new(
-            layout.position_for_index(
+            caret_position(
+                layout,
                 self.rendered
                     .borrow()
                     .as_ref()?
                     .display(at.checked_sub(self.range.start)?),
+                self.cell.is_some(),
             )?,
             size(px(2.), layout.line_height()),
         ))
@@ -790,6 +809,7 @@ impl LiveRow {
         let reveal = self.reveal.clone();
         let list = self.list.clone();
         let caret = self.caret;
+        let cell = self.cell.is_some();
         let selected = !self.selections.is_empty();
         let display = self.display.clone();
         let rule = self.rule;
@@ -819,7 +839,7 @@ impl LiveRow {
                         ));
                     }
                 }
-                if let Some(p) = layout.position_for_index(caret) {
+                if let Some(p) = caret_position(&layout, caret, cell) {
                     let h = layout.line_height();
                     if !selected {
                         window.paint_quad(fill(Bounds::new(p, size(px(1.), h)), theme.fg));

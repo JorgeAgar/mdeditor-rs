@@ -7003,6 +7003,55 @@ fn vim_preview_visual_keeps_formatting_and_edits_columns() {
 }
 
 #[test]
+fn vim_preview_wrapped_cell_uses_visual_lines_after_layout() {
+    let source = format!(
+        "| Header | B |\n| --- | --- |\n| {} | x |\n| Next | y |",
+        "word ".repeat(60)
+    );
+    let (v, cx, _dir) = vim_preview_doc(&source);
+    let cell = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell, Default::default());
+    cx.run_until_parked();
+    let start = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
+    cx.simulate_keystrokes("j");
+    with_tab(&v, cx, |t| {
+        let live = t.live().unwrap();
+        assert_eq!(live.cell.unwrap().row, 1);
+        let head = t.editor.as_ref().unwrap().buffer.head;
+        assert!(head > start && head < live.range.end);
+        assert!(live.caret_bounds(head).unwrap().top() > live.caret_bounds(start).unwrap().top());
+    });
+    cx.simulate_keystrokes("k");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        start
+    );
+}
+
+#[test]
+fn vim_fence_word_edges_keep_body_endpoints_and_stop_at_eof() {
+    for src in ["```rust\nfoo bar\n```", "```rust\nfoo bar"] {
+        let (v, cx, _dir) = vim_preview_doc(src);
+        cx.simulate_keystrokes("b");
+        with_tab(&v, cx, |t| {
+            let live = t.live().unwrap();
+            let b = &t.editor.as_ref().unwrap().buffer;
+            assert_eq!(b.head, src.find("foo").unwrap());
+            assert_eq!(live.word_edge(b, live.range.start), None);
+            assert_eq!(live.word_edge(b, live.range.end), None);
+            assert_eq!(live.word_edge(b, live.range.start - 1), Some(0));
+            let after = live.word_edge(b, live.range.end + 1);
+            assert_eq!(after, src.ends_with("```").then_some(src.len()));
+        });
+        cx.simulate_keystrokes("w b");
+        assert_eq!(
+            with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+            src.find("foo").unwrap()
+        );
+    }
+}
+
+#[test]
 fn preview_word_fence_boundaries() {
     let src = "```rust\nfoo\n```\n```python\nbar\n```";
     for (keys, dest) in [
