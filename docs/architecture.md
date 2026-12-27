@@ -415,7 +415,8 @@ row and rendered text on screen. Table word motions cross cells without
 stopping at the pipes and exit past the table's outer lines (skipping the
 hidden separator row on header-only tables). Vim `j`/`k`, counted `j`/`k`,
 `a`/`A`/`I`, cell-safe `.` repeats, and Insert `Escape` inside Preview tables
-stay clamped within the active cell bounds. Nested list items share a virtual row. Their document
+stay clamped within the active cell bounds. Before layout, counted motions
+use DisplayText to navigate explicit cell breaks. Nested list items share a virtual row. Their document
 paths identify individual source lines for clicks and gutter labels, whose
 vertical positions come from the text layouts.
 Vim tracks the replacement start when Preview clicks or cell navigation

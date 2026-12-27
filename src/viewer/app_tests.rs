@@ -8592,3 +8592,12 @@ fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
     cx.simulate_keystrokes("e");
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 2);
 }
+
+#[test]
+fn vim_counted_table_motion_enters_multiline_cell() {
+    let (v, cx, _dir) =
+        vim_preview_doc("| A | B |\n| --- | --- |\n| Line 1<br>Line 2 | x |\n| Next | y |");
+    cx.simulate_keystrokes("2 j i");
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("Line 1<br>!Line 2"));
+}

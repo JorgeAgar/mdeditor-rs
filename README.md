@@ -64,7 +64,8 @@ Click a cell in a top-level table to edit it in Preview. **Tab** and
 below. Going past the last cell with Tab or past the bottom with Enter
 adds a row. Shift+Tab from the first cell adds a new header. **Shift+Enter**
 inserts a line break (`<br>`), and **Up** / **Down** move between visual
-lines inside a multiline cell before stepping to adjacent rows. **Shift+Click**
+lines inside a multiline cell before stepping to adjacent rows. Vim counts
+(such as **2j**) include explicit cell breaks. **Shift+Click**
 inside the active cell extends its text selection instead of starting a
 single-cell grid selection. Hover over a row and click **+** at the
 right to add a column or below the last row to add a row. Right-click a
