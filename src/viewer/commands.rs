@@ -371,6 +371,16 @@ fn should_double(before: &str, after: &str, ch: u8) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn multiline_code_selection_keeps_one_pair_of_delimiters() {
+        let mut b = Buffer::new("first\nsecond".into());
+        b.goto(0, false);
+        b.goto(b.text.len(), true);
+        b.wrap("`", "`");
+        assert_eq!(b.text, "`first\nsecond`");
+        assert_eq!(b.selection(), 1..13);
+    }
+
+    #[test]
     fn unwrap_existing_multiline_emphasis() {
         for marker in ["*", "**"] {
             let text = "first\r\nsecond";
