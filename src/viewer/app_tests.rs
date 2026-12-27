@@ -8414,25 +8414,31 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
 }
 
 #[test]
-fn nested_quote_rule_reparses_after_backspace_and_undo() {
-    let src = "> > Text\n> >\n> > ---";
-    let dir = TempDir::new("nested-quote-rule");
-    let path = dir.join("nested.md");
-    std::fs::write(&path, src).unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    v.update(cx, |v, cx| {
-        let tab = v.tabs.active_mut().unwrap();
-        assert!(tab.ensure_editor());
-        tab.activate(src.len(), false);
-        cx.notify();
-    });
-    for (key, expected) in [("backspace", &src[..src.len() - 1]), ("ctrl-z", src)] {
-        cx.simulate_keystrokes(key);
-        assert_eq!(buffer_text(&v, cx), expected);
-        assert_eq!(
-            with_tab(&v, cx, |t| t.doc.blocks.clone()),
-            markdown::parse_editor(expected).blocks
-        );
+fn nested_rule_reparses_after_backspace_and_undo() {
+    for src in [
+        "> > Text\n> >\n> > ---",
+        "> - Text\n>\n>   ---",
+        "- Text\n\n  ---",
+        "[^a]: Text\n\n    ---",
+    ] {
+        let dir = TempDir::new("nested-quote-rule");
+        let path = dir.join("nested.md");
+        std::fs::write(&path, src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        v.update(cx, |v, cx| {
+            let tab = v.tabs.active_mut().unwrap();
+            assert!(tab.ensure_editor());
+            tab.activate(src.len(), false);
+            cx.notify();
+        });
+        for (key, expected) in [("backspace", &src[..src.len() - 1]), ("ctrl-z", src)] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(buffer_text(&v, cx), expected);
+            assert_eq!(
+                with_tab(&v, cx, |t| t.doc.blocks.clone()),
+                markdown::parse_editor(expected).blocks
+            );
+        }
     }
 }
 

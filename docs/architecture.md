@@ -231,7 +231,7 @@ so virtualization keeps scrolling smooth. Blocks nested inside a list item or
 quote child are drawn as part of their parent's row.
 
 The editor parser recognizes dash rules inside quotes and callouts. Preview
-resolves the active quote child so edits to a divider immediately refresh
+resolves dividers inside quotes, list items and footnotes. Edits immediately refresh
 the block structure, including on undo. Inline
 edit spans use the same math parsing as Preview so math delimiters protect
 emphasis characters. Highlighting tracks multiline Rust strings, Go raw

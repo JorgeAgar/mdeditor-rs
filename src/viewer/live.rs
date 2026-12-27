@@ -518,7 +518,12 @@ impl Tab {
         fn contains_rule(block: &Block) -> bool {
             match block {
                 Block::Rule => true,
-                Block::Quote { blocks, .. } => blocks.iter().any(contains_rule),
+                Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
+                    blocks.iter().any(contains_rule)
+                }
+                Block::List { items, .. } => items
+                    .iter()
+                    .any(|item| item.blocks.iter().any(contains_rule)),
                 _ => false,
             }
         }
@@ -528,6 +533,9 @@ impl Tab {
         match (&self.rows[ix], &self.doc.blocks[block]) {
             (Row::QuoteBlock { child, .. }, Block::Quote { blocks, .. }) => {
                 contains_rule(&blocks[*child])
+            }
+            (Row::ListItem { item, .. }, Block::List { items, .. }) => {
+                items[*item].blocks.iter().any(contains_rule)
             }
             (Row::Block(_), block) => contains_rule(block),
             _ => false,
