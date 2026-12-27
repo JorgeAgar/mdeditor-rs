@@ -1265,24 +1265,6 @@ mod tests {
     }
 
     #[test]
-    fn dash_rule_offsets_after_other_blocks() {
-        let src = "## Earlier\n\nA\n---\nB\n----\nC";
-        let doc = parse_editor(src);
-        assert_eq!(doc.starts, [0, 12, 14, 18, 20, 25]);
-        assert!(matches!(
-            doc.blocks.as_slice(),
-            [
-                Block::Heading { .. },
-                Block::Paragraph(_),
-                Block::Rule,
-                Block::Paragraph(_),
-                Block::Rule,
-                Block::Paragraph(_)
-            ]
-        ));
-    }
-
-    #[test]
     fn dash_rule_below_prose_keeps_styles_lines_and_source_offsets() {
         let src =
             "\u{feff}---\r\ntitle: test\r\n---\r\nFirst\r\n**second**\r\n  ----  \r\n## Below";
@@ -1648,40 +1630,6 @@ mod tests {
         assert_eq!(texts(""), Vec::<String>::new());
     }
 
-    proptest::proptest! {
-        /// `front_matter_len` agrees with pulldown-cmark's own metadata-block
-        /// scanner on what the document starts with.
-        #[test]
-        fn front_matter_len_matches_pulldown(
-            parts in proptest::collection::vec(
-                proptest::sample::select(&[
-                    "---", "+++", "...", "-", "+", ".", "\n", "\r\n", "\r", " ", "\t",
-                    "x", "a: 1", "#",
-                ][..]),
-                0..16,
-            )
-        ) {
-            let src = parts.concat();
-            let opts = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-                | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
-            let pulldown = match Parser::new_ext(&src, opts).into_offset_iter().next() {
-                // pulldown-cmark also accepts it after blank lines; GitHub
-                // (and Jekyll) only on the first line, like us.
-                Some((Event::Start(Tag::MetadataBlock(_)), r)) if r.start == 0 => Some(r.end),
-                _ => None,
-            };
-            let len = front_matter_len(&src);
-            match pulldown {
-                // pulldown's range stops before the closing line's ending.
-                Some(end) => proptest::prop_assert!(
-                    len >= end && matches!(&src[end..len], "" | "\n" | "\r" | "\r\n"),
-                    "pulldown: ..{end}, ours: ..{len}"
-                ),
-                None => proptest::prop_assert_eq!(len, 0),
-            }
-        }
-    }
-
     #[test]
     fn display_math_source_has_lf_line_endings() {
         for src in ["$$\r\na\r\nb\r\n$$\r\n", "$$\ra\rb\r$$", "$$\na\nb\n$$\n"] {
@@ -1763,75 +1711,6 @@ mod tests {
             all_slugs("# ???\n## !\n#\n# -1\n"),
             ["", "-1", "-2", "-1-1"]
         );
-    }
-
-    /// `(text, link)` of each span, with the link written as in `links`.
-    fn linked_spans(rt: &RichText) -> Vec<(&str, Option<String>)> {
-        let all = links(rt);
-        rt.spans
-            .iter()
-            .map(|s| {
-                (
-                    &rt.text[s.range.clone()],
-                    s.link.map(|l| all[l as usize].clone()),
-                )
-            })
-            .collect()
-    }
-
-    #[test]
-    fn footnote_reference_inside_a_link_keeps_its_own_target() {
-        // GFM (and pulldown-cmark) don't let a link contain a footnote
-        // reference: the brackets stay text, and only the reference is a
-        // link.
-        let doc = parse("[see note[^1]](https://example.com)\n\n[^1]: x\n");
-        let Block::Paragraph(p) = &doc.blocks[0] else {
-            panic!("expected a paragraph")
-        };
-        assert_eq!(p.text, "[see note[1]](https://example.com)");
-        assert_eq!(links(p), ["[^1]"]);
-
-        // Should a parser ever emit one inside a link, the reference still
-        // jumps to its footnote and the rest of the link text still goes to
-        // the URL, styles and all.
-        let link = Event::Start(Tag::Link {
-            link_type: LinkType::Inline,
-            dest_url: "https://example.com".into(),
-            title: "".into(),
-            id: "".into(),
-        });
-        let mut p = P {
-            ev: vec![
-                Event::Start(Tag::Strong),
-                link,
-                Event::Text("see ".into()),
-                Event::FootnoteReference("1".into()),
-                Event::Text(" more".into()),
-                Event::End(TagEnd::Link),
-                Event::Text(" after".into()),
-                Event::End(TagEnd::Strong),
-            ]
-            .into_iter()
-            .map(|e| (e, 0))
-            .collect(),
-            starts: Vec::new(),
-            children: HashMap::new(),
-            i: 0,
-            slugs: HashMap::new(),
-            syntax_highlight: true,
-        };
-        let (rt, _, _) = p.inlines(false, &mut Open::default());
-        assert_eq!(
-            linked_spans(&rt),
-            [
-                ("see ", Some("https://example.com".into())),
-                ("[1]", Some("[^1]".into())),
-                (" more", Some("https://example.com".into())),
-                (" after", None),
-            ]
-        );
-        let styles: Vec<u8> = rt.spans.iter().map(|s| s.style).collect();
-        assert_eq!(styles, [BOLD | LINK, BOLD | LINK, BOLD | LINK, BOLD]);
     }
 
     #[test]

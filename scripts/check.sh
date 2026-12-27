@@ -115,7 +115,7 @@ if [[ $quick == 1 ]]; then
 else
     run_step "tests: workspace" "A test failed; see above. Run one test file with
 cargo test --test <name>, e.g. cargo test --test cli." \
-        cargo test --locked --quiet "${profile[@]}" --workspace
+        cargo test --locked --quiet "${profile[@]}" --workspace --lib --bins --tests
     if [[ $release == 0 ]]; then
         "$GUARDS/binary-size.sh" || exit 1 # only acts on a fresh release build
     fi

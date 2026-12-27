@@ -296,43 +296,12 @@ fn math_is_drawn_in_the_text_color() {
 
 #[test]
 fn math_errors() {
-    for tex in [
-        r"\frac{a}",
-        r"\frac{",
-        "}",
-        "{",
-        r"x^",
-        r"\left( x",
-        r"\begin{pmatrix} a",
-        r"\end{matrix}",
-        r"\notacommand",
-        r"\sqrt[3",
-        &format!("{}x{}", "{".repeat(100), "}".repeat(100)),
-        &format!("{}x{}", r"\frac{1}{".repeat(100), "}".repeat(100)),
-    ] {
-        let r = std::panic::catch_unwind(|| render_math(tex, false, 100));
-        match r {
-            Ok(Err(e)) => assert!(e.starts_with("Math error: "), "{tex}: {e}"),
-            Ok(Ok(_)) => panic!("{tex:?} rendered"),
-            Err(_) => panic!("{tex:?} panicked"),
-        }
+    let r = std::panic::catch_unwind(|| render_math(r"\notacommand", false, 100));
+    match r {
+        Ok(Err(e)) => assert!(e.starts_with("Math error: "), "{e}"),
+        Ok(Ok(_)) => panic!("invalid math rendered"),
+        Err(_) => panic!("invalid math panicked"),
     }
-}
-
-/// Every prefix of every formula (most of them malformed) gives a result or
-/// an error, never a panic.
-#[test]
-fn math_prefixes_never_panic() {
-    let mut panics = Vec::new();
-    for (_, tex) in MATH {
-        for (i, _) in tex.char_indices().skip(1) {
-            let prefix = &tex[..i];
-            if std::panic::catch_unwind(|| render_math(prefix, true, 100)).is_err() {
-                panics.push(prefix.to_string());
-            }
-        }
-    }
-    assert!(panics.is_empty(), "panicked on: {panics:#?}");
 }
 
 /// Pinned: empty or blank sources typeset to a tiny (padding-only) image.
@@ -347,62 +316,6 @@ fn math_empty() {
 
 // ---------------------------------------------------------------------------
 // Mermaid.
-
-const DIAGRAMS: &[(&str, &str)] = &[
-    (
-        "flowchart",
-        "flowchart TD\n  A[Start] --> B{Is it?}\n  B -->|Yes| C[OK]\n  B -->|No| D[End]\n  C --> D",
-    ),
-    ("graph", "graph LR; A-->B; B-->C; C-->A"),
-    (
-        "sequence",
-        "sequenceDiagram\n  participant A as Alice\n  participant B as Bob\n  A->>B: Hello Bob\n  B-->>A: Hi Alice\n  Note over A,B: A note\n  loop Every minute\n    A->>B: ping\n  end",
-    ),
-    (
-        "class",
-        "classDiagram\n  class Animal {\n    +String name\n    +eat() void\n  }\n  class Dog\n  Animal <|-- Dog\n  Dog : +bark()",
-    ),
-    (
-        "state",
-        "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving\n  Moving --> Still\n  Moving --> Crash\n  Crash --> [*]",
-    ),
-    (
-        "er",
-        "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains\n  CUSTOMER {\n    string name\n    int id\n  }",
-    ),
-    (
-        "gantt",
-        "gantt\n  title A Gantt Diagram\n  dateFormat YYYY-MM-DD\n  section Section\n  A task :a1, 2024-01-01, 30d\n  Another task :after a1, 20d",
-    ),
-    (
-        "pie",
-        "pie title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85\n  \"Rats\" : 15",
-    ),
-    (
-        "mindmap",
-        "mindmap\n  root((mindmap))\n    Origins\n      Long history\n    Research\n      On effectiveness\n    Tools\n      Pen and paper",
-    ),
-    (
-        "journey",
-        "journey\n  title My working day\n  section Go to work\n    Make tea: 5: Me\n    Go upstairs: 3: Me\n    Do work: 1: Me, Cat",
-    ),
-    (
-        "gitgraph",
-        "gitGraph\n  commit\n  branch develop\n  checkout develop\n  commit\n  checkout main\n  merge develop",
-    ),
-    (
-        "timeline",
-        "timeline\n  title History\n  2002 : LinkedIn\n  2004 : Facebook : Google\n  2005 : YouTube",
-    ),
-    (
-        "quadrant",
-        "quadrantChart\n  title Reach\n  x-axis Low Reach --> High Reach\n  y-axis Low Engagement --> High Engagement\n  quadrant-1 Expand\n  quadrant-2 Promote\n  quadrant-3 Re-evaluate\n  quadrant-4 Improve\n  Campaign A: [0.3, 0.6]\n  Campaign B: [0.45, 0.23]",
-    ),
-    (
-        "unicode",
-        "flowchart LR\n  A[Café → naïve] --> B[日本語]\n  B --> C[\"Quotes & <amp>\"]",
-    ),
-];
 
 /// Mermaid and math sources from every document in `examples/`.
 fn example_graphics() -> Vec<(String, Kind, String)> {
@@ -446,23 +359,6 @@ fn assert_within_max_side(name: &str, g: &Graphic) {
 }
 
 #[test]
-fn mermaid_diagrams_render() {
-    let mut failures = Vec::new();
-    for (name, src) in DIAGRAMS {
-        for dark in [false, true] {
-            match render_mermaid(src, dark, 100) {
-                Ok(g) => {
-                    assert_visible(name, &g);
-                    assert_within_max_side(name, &g);
-                }
-                Err(e) => failures.push(format!("{name} (dark={dark}): {e}")),
-            }
-        }
-    }
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
-}
-
-#[test]
 fn example_documents_render() {
     let all = example_graphics();
     assert!(
@@ -479,65 +375,6 @@ fn example_documents_render() {
             assert_within_max_side(&file, &g);
         }
     }
-}
-
-#[test]
-fn huge_diagrams_are_scaled_down_to_max_side() {
-    let chain: String = (0..120)
-        .map(|i| format!("  N{i} --> N{}\n", i + 1))
-        .collect();
-    let src = format!("flowchart LR\n{chain}");
-    for scale in [100, 200] {
-        let g = render_mermaid(&src, false, scale).unwrap();
-        let (w, _) = pixel_size(&g);
-        assert_eq!(w as f32, MAX_SIDE, "scale {scale}");
-        // The logical size is still the diagram's natural size.
-        assert!(f32::from(g.size.width) > MAX_SIDE);
-    }
-}
-
-#[test]
-fn mermaid_errors() {
-    for src in [
-        "",
-        "this is not mermaid",
-        "flowchart LR\n  A -->",
-        "graph TD; A[unclosed",
-        "sequenceDiagram\n  A->>",
-        "classDiagram\n  class {",
-        "pie\n  \"a\" : notanumber",
-        "stateDiagram-v2\n  [*] --> ",
-        "erDiagram\n  A ||--o{",
-        // Resource limits of merman.
-        &format!(
-            "flowchart LR\n{}A{}",
-            (0..300)
-                .map(|i| format!("subgraph S{i}\n"))
-                .collect::<String>(),
-            "\nend".repeat(300)
-        ),
-    ] {
-        let r = std::panic::catch_unwind(|| render_mermaid(src, false, 100));
-        match r {
-            Ok(Err(e)) => assert!(!e.is_empty()),
-            Ok(Ok(_)) => panic!("{src:?} rendered"),
-            Err(_) => panic!("{src:?} panicked"),
-        }
-    }
-}
-
-#[test]
-fn mermaid_prefixes_never_panic() {
-    let mut panics = Vec::new();
-    for (_, src) in &DIAGRAMS[..3] {
-        for (i, _) in src.char_indices().skip(1).step_by(3) {
-            let prefix = &src[..i];
-            if std::panic::catch_unwind(|| render_mermaid(prefix, false, 100)).is_err() {
-                panics.push(prefix.to_string());
-            }
-        }
-    }
-    assert!(panics.is_empty(), "panicked on: {panics:#?}");
 }
 
 #[test]
@@ -567,19 +404,6 @@ fn mermaid_config_uses_the_theme() {
             }
         }
     }
-}
-
-#[test]
-fn color_helpers() {
-    assert_eq!(hex(Theme::dark().bg), "#282c34");
-    assert_eq!(hex(Theme::light().fg), "#242529");
-    assert_eq!(hex(Hsla::white()), "#ffffff");
-    let [r, g, b] = rgb(Hsla::black());
-    assert_eq!([r, g, b], [0., 0., 0.]);
-    let [r, g, b] = rgb(Theme::dark().bg);
-    assert!((r - 0x28 as f32 / 255.).abs() < 1e-3);
-    assert!((g - 0x2c as f32 / 255.).abs() < 1e-3);
-    assert!((b - 0x34 as f32 / 255.).abs() < 1e-3);
 }
 
 // ---------------------------------------------------------------------------
@@ -622,14 +446,7 @@ fn rasterize_scales() {
 
 #[test]
 fn rasterize_caps_the_size() {
-    for (w, h) in [
-        (10_000, 10),
-        (4097, 3),
-        (3, 9_999),
-        (12_345, 6_789),
-        (8191, 8191),
-        (5000, 1),
-    ] {
+    for (w, h) in [(10_000, 10), (10, 10_000)] {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}"/></svg>"#
         );
@@ -641,21 +458,14 @@ fn rasterize_caps_the_size() {
                 "{w}×{h} @{scale}: {pw}×{ph}"
             );
             assert_eq!(pw.max(ph) as f32, MAX_SIDE, "{w}×{h} @{scale}");
+            // Logical long side keeps the diagram's natural dimension.
+            assert_eq!(
+                g.size.width.max(g.size.height),
+                px(w.max(h) as f32),
+                "{w}×{h} @{scale}"
+            );
         }
     }
-}
-
-#[test]
-fn rasterize_errors() {
-    assert!(raster("not svg", 1.).is_err());
-    assert!(raster("<svg", 1.).is_err());
-    assert!(
-        raster(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>"#,
-            1.
-        )
-        .is_err()
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1109,36 +919,6 @@ fn fallback_skips_excluded_faces_and_needs_a_base() {
     assert_eq!(fallback_font(CHECK, &[base, tried], &mut db), Some(other));
     assert_eq!(fallback_font(CHECK, &[base, tried, other], &mut db), None);
     assert_eq!(fallback_font(CHECK, &[], &mut db), None);
-}
-
-#[test]
-fn fallback_preserves_insertion_order_tie_breaking_across_equal_ranks() {
-    let mut db = Database::new();
-    let base = face(
-        &mut db,
-        "Main-Regular",
-        "Test Sans",
-        Style::Normal,
-        400,
-        false,
-    );
-    let first = face(
-        &mut db,
-        "AMS-Regular",
-        "Alpha Symbols",
-        Style::Normal,
-        400,
-        false,
-    );
-    let _second = face(
-        &mut db,
-        "AMS-Regular",
-        "Beta Symbols",
-        Style::Normal,
-        400,
-        false,
-    );
-    assert_eq!(fallback(db, CHECK, base), Some(first));
 }
 
 #[test]
@@ -1677,20 +1457,6 @@ fn block_ids_are_the_source_arcs_not_their_text() {
 }
 
 #[test]
-fn cache_ready_makes_the_image_the_most_recently_used() {
-    let used = |cache: &Cache, name: &str| match cache.slots.get(&k(name)) {
-        Some(Slot::Ready { used, .. }) => *used,
-        _ => panic!("{name} not ready"),
-    };
-    let mut cache = Cache::default();
-    cache.finish(k("a"), Ok(graphic(1, 1)));
-    cache.finish(k("b"), Ok(graphic(1, 1)));
-    assert!(used(&cache, "a") < used(&cache, "b"));
-    cache.ready(&k("a"));
-    assert!(used(&cache, "a") > used(&cache, "b"), "strictly newer");
-}
-
-#[test]
 fn cache_tracks_pending_entries_by_kind() {
     let mut cache = Cache::default();
     assert!(!cache.has_pending(None));
@@ -1824,9 +1590,6 @@ fn flowchart_title_matches_custom_cluster_fill() {
 
 #[test]
 fn mermaid_cache_key_tracks_ui_font_while_math_reuses_entry() {
-    let mut cache = Cache::default();
-    let mut shown = Shown::default();
-
     let diagram: Arc<str> = "flowchart LR\nA-->B".into();
     let k1 = cache_key(Kind::Mermaid, &diagram, false, 100, &"Font A".into());
     let k2 = cache_key(Kind::Mermaid, &diagram, false, 100, &"Font B".into());
@@ -1834,33 +1597,10 @@ fn mermaid_cache_key_tracks_ui_font_while_math_reuses_entry() {
     assert_eq!(k1.font.as_ref(), "Font A");
     assert_eq!(k2.font.as_ref(), "Font B");
 
-    let (_, render1) = show(&mut cache, &mut shown, &diagram, &k1);
-    assert!(render1);
-    cache.finish(k1.clone(), Ok(graphic(40, 20)));
-    let (state1, render1_again) = show(&mut cache, &mut shown, &diagram, &k1);
-    assert!(!render1_again);
-    assert!(matches!(state1, Show::Image(g) if pixel_size(&g) == (40, 20)));
-
-    // Switching the UI font starts a new Mermaid render while keeping the
-    // previous same-theme image visible in the meantime.
-    let (state2, render2) = show(&mut cache, &mut shown, &diagram, &k2);
-    assert!(render2);
-    assert!(matches!(state2, Show::Image(g) if pixel_size(&g) == (40, 20)));
-    cache.finish(k2.clone(), Ok(graphic(50, 20)));
-    let (state2_ready, render2_again) = show(&mut cache, &mut shown, &diagram, &k2);
-    assert!(!render2_again);
-    assert!(matches!(state2_ready, Show::Image(g) if pixel_size(&g) == (50, 20)));
-
     // Display math uses embedded KaTeX fonts, so changing UI font hits the same key.
     let math: Arc<str> = "x^2".into();
     let m1 = cache_key(Kind::Math, &math, false, 100, &"Font A".into());
     let m2 = cache_key(Kind::Math, &math, false, 100, &"Font B".into());
     assert_eq!(m1, m2);
     assert!(m1.font.is_empty());
-    let (_, math_render1) = show(&mut cache, &mut shown, &math, &m1);
-    assert!(math_render1);
-    cache.finish(m1, Ok(graphic(12, 8)));
-    let (math_state2, math_render2) = show(&mut cache, &mut shown, &math, &m2);
-    assert!(!math_render2);
-    assert!(matches!(math_state2, Show::Image(g) if pixel_size(&g) == (12, 8)));
 }

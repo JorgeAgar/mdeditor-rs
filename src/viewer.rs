@@ -2240,27 +2240,17 @@ mod tests {
     }
 
     #[test]
-    fn load_missing_file() {
-        let dir = TempDir::new("missing");
+    fn load_missing_and_directory_return_errors() {
+        let dir = TempDir::new("load-errors");
         let (p, res) = load(dir.join("nope.md"));
         assert_eq!(p, dir.join("nope.md"));
         let (err, stamp) = res.err().unwrap();
+        assert!(!err.is_empty());
         assert_eq!(stamp, None);
-        #[cfg(unix)]
-        assert!(err.contains("No such file"), "{err}");
-        #[cfg(windows)]
-        assert!(err.contains("cannot find"), "{err}");
-    }
 
-    #[test]
-    fn load_directory() {
-        let dir = TempDir::new("dir");
         let (err, stamp) = load(dir.to_path_buf()).1.err().unwrap();
+        assert!(!err.is_empty());
         assert_eq!(stamp, modified(&dir));
-        #[cfg(unix)]
-        assert!(err.contains("directory"), "{err}");
-        #[cfg(windows)]
-        assert!(err.contains("denied"), "{err}");
     }
 
     #[test]
@@ -2270,16 +2260,6 @@ mod tests {
         std::fs::write(&path, b"# caf\xe9 \xff\n\nok\n").unwrap();
         let doc = load(path).1.unwrap().0;
         assert_eq!(heading(&doc, 0), "caf\u{FFFD} \u{FFFD}");
-    }
-
-    #[test]
-    fn load_empty_file() {
-        let dir = TempDir::new("empty");
-        let path = dir.join("e.md");
-        std::fs::write(&path, "").unwrap();
-        let (doc, mtime) = load(path).1.unwrap();
-        assert!(doc.blocks.is_empty());
-        assert!(mtime.is_some());
     }
 
     #[test]

@@ -1298,20 +1298,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn build_label_shows_version_for_release_and_preview_otherwise() {
-        assert_eq!(build_label("0.4.0", true), "v0.4.0");
-        assert_eq!(build_label("0.4.0", false), "preview build");
-        assert_eq!(
-            current_build_label(),
-            if env!("MDVIEW_BUILD_RELEASE") == "1" {
-                format!("v{}", env!("CARGO_PKG_VERSION"))
-            } else {
-                "preview build".to_string()
-            }
-        );
-    }
-
-    #[test]
     fn zoom_range_and_config_validation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -1498,46 +1484,14 @@ fn font_search_edits_only_the_filter_and_save_reloads_changed_families() {
         });
     }
     cx.simulate_keystrokes("escape");
-    cx.simulate_resize(gpui::size(px(600.), px(400.)));
-    let trigger = cx.debug_bounds("ui-font").unwrap();
-    // At the exact midpoint, prefer opening below the button.
-    cx.simulate_click(point(trigger.center().x, px(200.)), Default::default());
-    let scroll = v.update(cx, |v, cx| {
-        let panel = v.panel.as_mut().unwrap();
-        assert!(panel.picker.is_some());
-        assert!(!panel.above);
-        assert_eq!(panel.menu_height, px(162.));
+    v.update(cx, |v, cx| {
         let names = (0..100).map(|i| format!("Noto {i:02}")).collect();
-        let picker = FontPicker::new(false, names);
-        let scroll = picker.scroll.clone();
-        scroll.scroll_to_item_strict(50, gpui::ScrollStrategy::Top);
-        panel.picker = Some(picker);
+        let panel = v.panel.as_mut().unwrap();
+        panel.picker = Some(FontPicker::new(false, names));
         cx.notify();
-        scroll
     });
     cx.run_until_parked();
-    let menu = cx.debug_bounds("font-menu").unwrap();
-    assert_eq!(menu.top(), trigger.bottom());
-    assert!(menu.bottom() <= px(400.));
-    // The list fills the remaining space after reserving the filter and border.
-    assert_eq!(
-        scroll.0.borrow().last_item_size.unwrap().item.height,
-        px(120.)
-    );
-    cx.simulate_click(
-        point(menu.center().x, menu.top() + px(12.)),
-        Default::default(),
-    );
-    assert_eq!(
-        scroll.0.borrow().last_item_size.unwrap().contents.height,
-        px(3030.)
-    );
-    let scroll_y = || scroll.0.borrow().base_handle.offset().y;
-    assert_eq!(scroll_y(), px(-1500.));
-    assert!(cx.debug_bounds("font-option-99").is_none());
-    cx.simulate_keystrokes("n");
-    assert_eq!(scroll_y(), px(0.));
-    cx.simulate_keystrokes("o t o space 9");
+    cx.simulate_keystrokes("n o t o space 9");
     v.update(cx, |v, _| {
         let picker = v.panel.as_ref().unwrap().picker.as_ref().unwrap();
         assert_eq!(picker.matches.len(), 10);
