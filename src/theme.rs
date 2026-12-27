@@ -92,31 +92,31 @@ impl Theme {
             dark: false,
             bg: c(0xfafafa),
             fg: c(0x242529),
-            muted: c(0x7e8087),
+            muted: c(0x666970),
             border: c(0xdcdcdd),
-            link: c(0x5c78e2),
+            link: c(0x4059ba),
             code_bg: c(0xefeff0),
             bar_bg: c(0xebebec),
             hover: c(0xdfdfe0),
-            accent: c(0x5c78e2),
-            selection: c(0x5c78e2).opacity(0.25),
-            note: c(0x5c78e2),
-            tip: c(0x669f59),
+            accent: c(0x4059ba),
+            selection: c(0x4059ba).opacity(0.25),
+            note: c(0x4059ba),
+            tip: c(0x397333),
             important: c(0x9f4fc4),
             warning: c(0xa48819),
-            caution: c(0xd3604f),
+            caution: c(0xab4134),
             syntax: Syntax {
-                keyword: c(0xa449ab),
-                ty: c(0x3882b7),
-                function: c(0x5b79e3),
-                string: c(0x649f57),
-                number: c(0xad6e25),
-                comment: c(0x8c8e94),
-                constant: c(0xc18401),
-                attr: c(0x5c78e2),
-                variable: c(0xd3604f),
-                tag: c(0x5c78e2),
-                property: c(0xd3604f),
+                keyword: c(0x99409f),
+                ty: c(0x276998),
+                function: c(0x4059ba),
+                string: c(0x397333),
+                number: c(0x89551b),
+                comment: c(0x666970),
+                constant: c(0x895b00),
+                attr: c(0x4059ba),
+                variable: c(0xab4134),
+                tag: c(0x4059ba),
+                property: c(0xab4134),
             },
         }
     }
@@ -293,41 +293,26 @@ mod tests {
             None,
         );
         // Links.
-        // TODO(contrast): light link #5c78e2 is 3.84 on bg and 3.49 on code_bg.
-        add("link on bg", t.link, t.bg, TEXT, light.then_some(3.8));
-        add(
-            "link on code_bg (table header)",
-            t.link,
-            t.code_bg,
-            TEXT,
-            light.then_some(3.45),
-        );
+        add("link on bg", t.link, t.bg, TEXT, None);
+        add("link on code_bg", t.link, t.code_bg, TEXT, None);
         // Error text of a math/diagram block.
-        // TODO(contrast): caution on code_bg is 3.78 (dark) / 3.29 (light).
+        // TODO(contrast): dark caution on code_bg is 3.78.
         add(
             "caution on code_bg (render error)",
             t.caution,
             t.code_bg,
             TEXT,
-            Some(if light { 3.25 } else { 3.75 }),
+            (!light).then_some(3.75),
         );
         // Code: every token color on the code background.
         for tok in ALL_TOKS {
-            // TODO(contrast): these token colors (from Zed's One Light/Dark)
+            // TODO(contrast): these token colors (from Zed's One Dark)
             // are below 4.5 on code_bg. Current values are pinned.
             let pinned = match (light, tok) {
                 (false, Tok::Keyword) => Some(3.8),
                 (false, Tok::Comment) => Some(3.75),
                 (false, Tok::Variable | Tok::Property | Tok::Deleted) => Some(3.75),
                 (false, Tok::Meta) => Some(3.6),
-                (true, Tok::Keyword) => Some(4.4),
-                (true, Tok::Type | Tok::Number) => Some(3.6),
-                (true, Tok::Function) => Some(3.45),
-                (true, Tok::Attr | Tok::Tag) => Some(3.45),
-                (true, Tok::Variable | Tok::Property | Tok::Deleted) => Some(3.25),
-                (true, Tok::Meta) => Some(3.4),
-                (true, Tok::Comment) => Some(2.8),
-                (true, Tok::String | Tok::Constant | Tok::Inserted) => Some(2.7),
                 _ => None,
             };
             add(
@@ -349,14 +334,7 @@ mod tests {
             SECONDARY,
             None,
         );
-        // TODO(contrast): light muted on hover is 2.96.
-        add(
-            "muted on hover (hovered tab's close button)",
-            t.muted,
-            t.hover,
-            SECONDARY,
-            light.then_some(2.95),
-        );
+        add("muted on hover", t.muted, t.hover, SECONDARY, None);
         // Callout titles ("Note", "Warning", …), semibold.
         for k in ALL_CALLOUTS {
             add(

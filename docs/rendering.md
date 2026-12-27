@@ -585,6 +585,8 @@ There are two hard-coded palettes, based on Zed's One Dark and One Light. The
 `Viewer` subscribes to `observe_window_appearance`, so switching the system
 between light and dark redraws the window right away in System mode.
 Settings can override this with Light or Dark, including while previewing a draft.
+Light links and all syntax tokens meet a minimum contrast ratio of 4.5:1
+against their document or code backgrounds.
 
 ## How to add support for new syntax
 
