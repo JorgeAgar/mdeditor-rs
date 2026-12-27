@@ -24,6 +24,7 @@ pub struct Page {
     pub font: String,
     pub mono: String,
     pub images: HashMap<FileId, Bytes>,
+    pub has_local_svg: bool,
     pub fonts: std::sync::OnceLock<FontSet>,
     diagram: std::sync::OnceLock<DiagramFont>,
 }
@@ -102,7 +103,10 @@ fn target(url: &str, headings: &Headings) -> Option<String> {
     }
     ["https://", "http://", "mailto:"]
         .iter()
-        .any(|p| url.starts_with(p))
+        .any(|p| {
+            url.get(..p.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(p))
+        })
         .then(|| url.repr().to_string())
 }
 
@@ -455,6 +459,8 @@ impl Page {
                             write!(self.source, "#link({url})[").unwrap();
                         }
                         if let Some(pic) = local(&opts.base, &image.url) {
+                            // Local SVG text can request fonts absent from the generated markup.
+                            self.has_local_svg |= pic.ext == "svg";
                             self.picture(pic, alt, opts);
                         } else {
                             write!(self.source, "#text({})", format!("[Image: {alt}]").repr())
@@ -488,6 +494,58 @@ mod tests {
                 paper: "a4",
             },
         )
+    }
+
+    #[test]
+    fn mixed_case_external_links_keep_pdf_annotations() {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::new(8, 8)
+            .save(dir.path().join("b.png"))
+            .unwrap();
+        let page = sample(
+            dir.path(),
+            "[web](HTTPS://example.org/AbC) [email](MailTo:User@example.org) [skip](file:///tmp/b) [bad](javascript:alert)\n\n[![logo](b.png)](hTtP://example.org/Logo)",
+        );
+        let bytes = crate::world::compile(page).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 3);
+        for url in [
+            "HTTPS://example.org/AbC",
+            "MailTo:User@example.org",
+            "hTtP://example.org/Logo",
+        ] {
+            assert!(pdf.contains(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn local_svg_fonts_are_considered_even_with_ascii_markup() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("chart.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><text x="10" y="25" font-family="Noto Sans">Hello SVG</text></svg>"#).unwrap();
+        image::RgbImage::new(8, 8)
+            .save(dir.path().join("b.png"))
+            .unwrap();
+        for (name, system) in [("chart.svg", true), ("b.png", false)] {
+            for cached in [false, true] {
+                let mut page = sample(dir.path(), &format!("![Chart]({name})"));
+                page.font = "Libertinus Serif".into();
+                page.mono = "DejaVu Sans Mono".into();
+                assert_eq!(page.images.len(), 1);
+                if cached {
+                    page.diagram_font(&page.font);
+                    assert!(!page.fonts.get().unwrap().includes_system);
+                }
+                let fonts = crate::world::resolve_fonts(&mut page);
+                let expected = typst_kit::fonts::Fonts::searcher()
+                    .include_system_fonts(system)
+                    .search();
+                assert_eq!(
+                    fonts.fonts.len(),
+                    expected.fonts.len(),
+                    "{name} cached={cached}"
+                );
+            }
+        }
     }
 
     #[test]

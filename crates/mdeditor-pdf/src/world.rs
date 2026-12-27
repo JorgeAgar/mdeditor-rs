@@ -77,20 +77,18 @@ fn embedded_covers(fonts: &Fonts, font: &str, mono: &str, source: &str) -> bool 
     true
 }
 
-fn resolve_fonts(page: &mut crate::layout::Page) -> Fonts {
-    let cached = page.fonts.take();
-    if let Some(set) = cached {
-        if set.includes_system || embedded_covers(&set.fonts, &page.font, &page.mono, &page.source)
-        {
-            return set.fonts;
-        }
-        return Fonts::searcher().search();
-    }
-    let embedded = Fonts::searcher().include_system_fonts(false).search();
+pub(crate) fn resolve_fonts(page: &mut crate::layout::Page) -> Fonts {
+    let embedded = match page.fonts.take() {
+        Some(set) if set.includes_system => return set.fonts,
+        _ if page.has_local_svg => return Fonts::searcher().search(),
+        Some(set) => set.fonts,
+        None => Fonts::searcher().include_system_fonts(false).search(),
+    };
     if embedded_covers(&embedded, &page.font, &page.mono, &page.source) {
-        return embedded;
+        embedded
+    } else {
+        Fonts::searcher().search()
     }
-    Fonts::searcher().search()
 }
 
 pub fn compile(mut page: crate::layout::Page) -> Result<Vec<u8>, String> {
