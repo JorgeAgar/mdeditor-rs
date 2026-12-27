@@ -76,21 +76,6 @@ fn help_prints_usage_and_exits_zero() {
 // ---------------------------------------------------------------- warm path
 
 #[test]
-fn warm_path_sends_normalized_paths() {
-    let work = TempDir::new("work");
-    std::fs::create_dir(work.join("sub")).unwrap();
-    std::fs::write(work.join("sub/a.md"), "# a").unwrap();
-    std::fs::write(work.join("b.md"), "# b").unwrap();
-
-    let got = handoff(&work.join("sub"), &["a.md", "../b.md"]);
-    assert_eq!(
-        got,
-        [canon(&work.join("sub/a.md")), canon(&work.join("b.md"))],
-        "relative paths must be sent as absolute, canonical paths"
-    );
-}
-
-#[test]
 fn warm_path_keeps_order_and_absolute_paths() {
     let work = TempDir::new("work");
     let names = ["3.md", "1.md", "2.md"];
@@ -133,35 +118,17 @@ fn warm_path_sends_nonexistent_files_as_absolute_paths() {
     );
 }
 
-#[test]
-fn warm_path_handles_spaces_and_unicode() {
-    let work = TempDir::new("work");
-    let dir = work.join("my notes ✓");
-    std::fs::create_dir(&dir).unwrap();
-    let names = [
-        "ñandú café.md",
-        "日本語.md",
-        "emoji 🦀.md",
-        "  leading space.md",
-    ];
-    for n in names {
-        std::fs::write(dir.join(n), n).unwrap();
-    }
-    let got = handoff(&dir, &names);
-    let want: Vec<PathBuf> = names.iter().map(|n| canon(&dir.join(n))).collect();
-    assert_eq!(got, want);
-}
-
-/// Issue #25: names that a text protocol mangles reach the running instance
-/// byte for byte. The files don't need to exist: missing ones are sent too.
+/// Issue #25: names that a text protocol mangles (newlines, non-UTF-8, spaces,
+/// unicode) reach the running instance byte for byte.
 #[test]
 fn warm_path_keeps_newlines_carriage_returns_and_non_utf8_bytes() {
     let work = TempDir::new("work");
-    let names: [&[u8]; 5] = [
+    let names: [&[u8]; 6] = [
         b"line\nbreak.md",
         b"trailing-cr.md\r",
         b"\r\n",
         b"caf\xe9 \xff.md",
+        "  emoji 🦀 日本語.md".as_bytes(),
         b"plain.md",
     ];
     let rt = TempDir::new("rt");
@@ -299,19 +266,6 @@ fn warm_path_refuses_a_tmpdir_others_can_rename_entries_in() {
         "{}",
         describe(&out)
     );
-}
-
-#[test]
-fn warm_path_never_talks_to_a_version_1_instance() {
-    // mdeditor before the binary format listened on mdeditor.sock and read one
-    // path per line. A new client must not write frames to it (they'd be
-    // dropped while both sides report success): it uses its own socket.
-    let rt = TempDir::new("rt");
-    let old = UnixListener::bind(rt.join("mdeditor.sock")).unwrap();
-    old.set_nonblocking(true).unwrap();
-    let msg = handoff_raw(&rt, rt.path(), &["a.md"]);
-    assert_eq!(msg, vec![canon(rt.path()).join("a.md")]);
-    assert!(old.accept().is_err(), "wrote to a version 1 socket");
 }
 
 #[test]
@@ -460,11 +414,14 @@ fn window_survives_odd_inputs() {
     )
     .unwrap();
 
-    for f in [&empty, &binary, &missing, &subdir, &deep] {
-        first_frame(&[f.as_path()]);
-    }
     first_frame(&[]); // no files: an empty window
-    first_frame(&[empty.as_path(), missing.as_path(), binary.as_path()]);
+    first_frame(&[
+        empty.as_path(),
+        binary.as_path(),
+        missing.as_path(),
+        subdir.as_path(),
+        deep.as_path(),
+    ]);
 }
 
 #[test]

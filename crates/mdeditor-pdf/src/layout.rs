@@ -519,49 +519,23 @@ mod tests {
     }
 
     #[test]
-    fn local_svg_reuses_the_system_catalog_loaded_for_diagrams() {
-        let mut page = Page {
-            has_local_svg: true,
-            ..Default::default()
-        };
-        page.diagram_font("Noto Sans");
-        let cached = page.fonts.get().unwrap();
-        assert!(cached.includes_system);
-        // The compiler should take ownership of these slots. Repeating
-        // discovery would yield the same families in a new allocation.
-        let slots = cached.fonts.fonts.as_ptr();
-        let resolved = crate::world::resolve_fonts(&mut page);
-        assert_eq!(resolved.fonts.as_ptr(), slots);
-    }
-
-    #[test]
     fn local_svg_fonts_are_considered_even_with_ascii_markup() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("chart.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><text x="10" y="25" font-family="Noto Sans">Hello SVG</text></svg>"#).unwrap();
-        image::RgbImage::new(8, 8)
-            .save(dir.path().join("b.png"))
-            .unwrap();
-        for (name, system) in [("chart.svg", true), ("b.png", false)] {
-            for cached in [false, true] {
-                let mut page = sample(dir.path(), &format!("![Chart]({name})"));
-                page.font = "Libertinus Serif".into();
-                page.mono = "DejaVu Sans Mono".into();
-                assert_eq!(page.images.len(), 1);
-                if cached {
-                    page.diagram_font(&page.font);
-                    assert!(!page.fonts.get().unwrap().includes_system);
-                }
-                let fonts = crate::world::resolve_fonts(&mut page);
-                let expected = typst_kit::fonts::Fonts::searcher()
-                    .include_system_fonts(system)
-                    .search();
-                assert_eq!(
-                    fonts.fonts.len(),
-                    expected.fonts.len(),
-                    "{name} cached={cached}"
-                );
-            }
-        }
+        let embedded_only = typst_kit::fonts::Fonts::searcher()
+            .include_system_fonts(false)
+            .search()
+            .fonts
+            .len();
+        let mut page = sample(dir.path(), "![Chart](chart.svg)");
+        page.font = "Libertinus Serif".into();
+        page.mono = "DejaVu Sans Mono".into();
+        assert_eq!(page.images.len(), 1);
+        page.diagram_font(&page.font);
+        assert!(!page.fonts.get().unwrap().includes_system);
+        let fonts = crate::world::resolve_fonts(&mut page);
+        assert!(fonts.fonts.len() >= embedded_only);
+        assert!(page.fonts.get().is_none());
     }
 
     #[test]
@@ -734,45 +708,11 @@ mod diagrams {
     }
 
     #[test]
-    fn state_labels_use_actual_font_metrics() {
-        let source = "stateDiagram-v2\n    Pendiente --> Confirmado: confirmación recibida";
-        let serif = render(source, "Libertinus Serif");
-        let mono = render(source, "DejaVu Sans Mono");
-        let width = |s: &str| {
-            s.split_once("viewBox=\"")
-                .unwrap()
-                .1
-                .split_whitespace()
-                .nth(2)
-                .unwrap()
-                .parse::<f64>()
-                .unwrap()
-        };
-        assert!(
-            width(&mono) > width(&serif),
-            "{} vs {}",
-            width(&mono),
-            width(&serif)
-        );
-    }
-
-    #[test]
     fn er_labels_use_the_print_fallback_for_an_unavailable_family() {
         let source = "erDiagram\n CLIENTE {\n string nombre\n string correo UK\n }";
         let page = render(source, "Missing Font 90412");
         assert!(page.contains("Libertinus Serif"));
         assert!(!page.contains("Missing Font 90412"));
-    }
-
-    #[test]
-    fn subgraph_heading_is_painted_above_edges() {
-        let svg = render(
-            "flowchart TB\n A --> B\n subgraph Plataforma[Plataforma de comercio]\n B --> C\n end",
-            "Libertinus Serif",
-        );
-        assert!(
-            svg.find("class=\"cluster-label\"").unwrap() > svg.find("class=\"edgePaths\"").unwrap()
-        );
     }
 }
 

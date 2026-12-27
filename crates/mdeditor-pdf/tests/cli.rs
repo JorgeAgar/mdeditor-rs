@@ -11,8 +11,11 @@ fn cli() -> Command {
 #[test]
 fn editor_protocol_and_cli_produce_pdfs() {
     let dir = tempfile::tempdir().unwrap();
-    let source = include_str!("../../../examples/demo.md");
-    fs::write(dir.path().join("demo.md"), source).unwrap();
+    fs::write(
+        dir.path().join("demo.md"),
+        "# Title\n\nParagraph with **bold**, `code`, and $x^2$.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n",
+    )
+    .unwrap();
     let result = cli()
         .current_dir(dir.path())
         .arg("demo.md")

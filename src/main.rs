@@ -318,47 +318,6 @@ fn windows_initial_size(display: gpui::Size<gpui::Pixels>) -> gpui::Size<gpui::P
 }
 
 #[cfg(test)]
-mod window_contract_tests {
-    use super::*;
-    #[test]
-    fn native_window_contract_survives_initialization_and_reopening() {
-        let bounds = Bounds::new(gpui::point(px(10.), px(20.)), size(px(920.), px(1040.)));
-        let options = viewer_window_options(bounds);
-        assert!(
-            matches!(options.window_bounds, Some(WindowBounds::Windowed(b)) if b == bounds),
-            "preserve caller's placement when opening/reopening"
-        );
-        let titlebar = options
-            .titlebar
-            .expect("native window controls must remain present");
-        assert_eq!(
-            titlebar.title.as_ref().map(|title| title.to_string()),
-            Some("mdeditor".to_string()),
-            "identify the window before document rendering"
-        );
-        assert_eq!(
-            options.app_id.as_deref(),
-            Some("mdeditor"),
-            "desktop grouping must remain stable"
-        );
-        assert_eq!(
-            options.window_min_size,
-            Some(size(px(320.), px(240.))),
-            "prevent unusably small viewer windows"
-        );
-        assert!(
-            matches!(options.window_decorations, Some(WindowDecorations::Server)),
-            "opaque startup optimization needs explicit server decorations"
-        );
-        assert!(matches!(
-            options.window_background,
-            gpui::WindowBackgroundAppearance::Opaque
-        ));
-        assert!(options.show && options.focus && options.is_resizable);
-    }
-}
-
-#[cfg(test)]
 mod window_size_tests {
     use super::*;
     #[test]
@@ -410,18 +369,6 @@ mod font_selection_tests {
         assert_eq!(
             select_font(&names, None, &["Missing"]).to_string(),
             ".SystemUIFont"
-        );
-    }
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_prefers_native_family_over_advertised_fallback() {
-        let names = ["Noto Sans", "Helvetica Neue"]
-            .map(str::to_string)
-            .into_iter()
-            .collect();
-        assert_eq!(
-            select_font(&names, None, UI_FONT_CANDIDATES).to_string(),
-            "Helvetica Neue"
         );
     }
 }

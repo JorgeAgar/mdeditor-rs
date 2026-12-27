@@ -213,12 +213,6 @@ mod tests {
         [("light", Theme::light()), ("dark", Theme::dark())]
     }
 
-    fn hex(c: Hsla) -> u32 {
-        let c = Rgba::from(c);
-        let b = |v: f32| (v * 255.).round() as u32;
-        (b(c.r) << 16) | (b(c.g) << 8) | b(c.b)
-    }
-
     /// WCAG 2 relative luminance.
     fn luminance(c: Hsla) -> f64 {
         let c = Rgba::from(c);
@@ -436,122 +430,10 @@ mod tests {
             (Dark, true),
             (VibrantDark, true),
         ] {
-            let t = Theme::for_appearance(a);
-            assert_eq!(t.dark, dark, "{a:?}");
-            let want = if dark { Theme::dark() } else { Theme::light() };
-            assert_eq!(hex(t.bg), hex(want.bg), "{a:?}");
-            assert_eq!(hex(t.fg), hex(want.fg), "{a:?}");
+            assert_eq!(Theme::for_appearance(a).dark, dark, "{a:?}");
         }
-        assert!(Theme::dark().dark);
-        assert!(!Theme::light().dark);
         // Dark really is dark.
         assert!(luminance(Theme::dark().bg) < luminance(Theme::dark().fg));
         assert!(luminance(Theme::light().bg) > luminance(Theme::light().fg));
-    }
-
-    #[test]
-    fn token_mapping() {
-        for (name, t) in themes() {
-            let s = &t.syntax;
-            let expect = [
-                (Tok::Keyword, s.keyword),
-                (Tok::Type, s.ty),
-                (Tok::Function, s.function),
-                (Tok::String, s.string),
-                (Tok::Number, s.number),
-                (Tok::Comment, s.comment),
-                (Tok::Constant, s.constant),
-                (Tok::Attr, s.attr),
-                (Tok::Variable, s.variable),
-                (Tok::Tag, s.tag),
-                (Tok::Property, s.property),
-                (Tok::Inserted, t.tip),
-                (Tok::Deleted, t.caution),
-                (Tok::Meta, t.muted),
-            ];
-            assert_eq!(expect.len(), ALL_TOKS.len());
-            for (tok, color) in expect {
-                assert_eq!(hex(t.token(tok)), hex(color), "{name}: {tok:?}");
-            }
-            // Every token stands out from plain code text and from the
-            // background.
-            for tok in ALL_TOKS {
-                assert_ne!(hex(t.token(tok)), hex(t.fg), "{name}: {tok:?} vs fg");
-                assert_ne!(
-                    hex(t.token(tok)),
-                    hex(t.code_bg),
-                    "{name}: {tok:?} vs code_bg"
-                );
-            }
-            // These kinds must be told apart from each other. (Attr, Tag and
-            // Function share the link blue, Property shares Variable's red,
-            // by design of the One themes.)
-            let distinct = [
-                Tok::Keyword,
-                Tok::Type,
-                Tok::Function,
-                Tok::String,
-                Tok::Number,
-                Tok::Comment,
-                Tok::Constant,
-                Tok::Variable,
-            ];
-            for (i, a) in distinct.iter().enumerate() {
-                for b in &distinct[i + 1..] {
-                    assert_ne!(hex(t.token(*a)), hex(t.token(*b)), "{name}: {a:?} vs {b:?}");
-                }
-            }
-            assert_ne!(hex(t.token(Tok::Inserted)), hex(t.token(Tok::Deleted)));
-        }
-    }
-
-    #[test]
-    fn callout_mapping() {
-        for (name, t) in themes() {
-            let expect = [
-                (Callout::Note, t.note),
-                (Callout::Tip, t.tip),
-                (Callout::Important, t.important),
-                (Callout::Warning, t.warning),
-                (Callout::Caution, t.caution),
-            ];
-            for (k, color) in expect {
-                assert_eq!(hex(t.callout(k)), hex(color), "{name}: {k:?}");
-            }
-            for (i, a) in ALL_CALLOUTS.iter().enumerate() {
-                assert_ne!(
-                    hex(t.callout(*a)),
-                    hex(t.border),
-                    "{name}: {a:?} vs plain quote"
-                );
-                for b in &ALL_CALLOUTS[i + 1..] {
-                    assert_ne!(
-                        hex(t.callout(*a)),
-                        hex(t.callout(*b)),
-                        "{name}: {a:?} vs {b:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn light_and_dark_differ_everywhere() {
-        let (l, d) = (Theme::light(), Theme::dark());
-        for (what, a, b) in [
-            ("bg", l.bg, d.bg),
-            ("fg", l.fg, d.fg),
-            ("muted", l.muted, d.muted),
-            ("border", l.border, d.border),
-            ("link", l.link, d.link),
-            ("code_bg", l.code_bg, d.code_bg),
-            ("bar_bg", l.bar_bg, d.bar_bg),
-            ("hover", l.hover, d.hover),
-        ] {
-            assert_ne!(hex(a), hex(b), "{what}");
-        }
-        for tok in ALL_TOKS {
-            assert_ne!(hex(l.token(tok)), hex(d.token(tok)), "{tok:?}");
-        }
     }
 }

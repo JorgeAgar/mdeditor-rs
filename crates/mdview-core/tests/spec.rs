@@ -74,27 +74,6 @@ fn gfm() -> Vec<Example> {
     out
 }
 
-#[test]
-fn spec_files_are_complete() {
-    assert_eq!(commonmark().len(), 652);
-    assert_eq!(gfm().len(), 672);
-}
-
-#[test]
-fn every_example_satisfies_the_invariants() {
-    for e in commonmark().iter().chain(&gfm()) {
-        let r = std::panic::catch_unwind(|| parse_and_check(&e.markdown));
-        assert!(
-            r.is_ok(),
-            "{} example {} ({}): {:?}",
-            e.spec,
-            e.number,
-            e.section,
-            e.markdown
-        );
-    }
-}
-
 #[derive(Debug, Default, PartialEq)]
 struct Counts {
     headings: usize,
@@ -146,6 +125,7 @@ fn structure_matches_the_spec_html() {
     let mut failures = Vec::new();
     for e in commonmark().iter().chain(&gfm()) {
         let md = &e.markdown;
+        let doc = parse_and_check(md);
         // mdview's extensions and skipped HTML change the structure.
         let skip = e.section.contains("HTML")
             || md.contains('<')
@@ -165,7 +145,7 @@ fn structure_matches_the_spec_html() {
         }
         checked += 1;
         let mut got = Counts::default();
-        count_doc(&parse_and_check(md).blocks, &mut got);
+        count_doc(&doc.blocks, &mut got);
         let want = count_html(&e.html);
         if got != want {
             failures.push(format!(

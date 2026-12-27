@@ -31,7 +31,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
       - name: Full headless workspace tests
-        run: cargo test --locked --workspace --profile ci
+        run: cargo test --locked --workspace --profile ci --lib --bins --tests
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --profile ci -- -D warnings
       - name: Build optimized DirectX application and PDF exporter

@@ -86,11 +86,12 @@ opt-level = 3
 debug = 0
 
 # Fast test/check profile (default for scripts/check.sh and CI): unoptimized
-# dependencies and no debug info cut cold compile work about 5x versus the dev
-# profile while keeping the whole test suite around 10 s. CI workflows set
+# workspace crates and dependencies with no debug info cut compile work versus
+# the dev profile while keeping the whole test suite fast. CI workflows set
 # CARGO_INCREMENTAL=0 so local runs keep incremental rebuilds.
 [profile.ci]
 inherits = "dev"
+opt-level = 0
 debug = false
 
 [profile.ci.package."*"]

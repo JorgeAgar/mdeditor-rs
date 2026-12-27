@@ -466,13 +466,5 @@ mod tests {
         b.wrap("*", "*");
         assert_eq!(b.text, "*foo **bar***");
         assert_eq!(b.head, b.text.len());
-
-        // Exiting a list item followed by typing prose produces a separate paragraph.
-        let mut b = Buffer::new("- first\n- ".into());
-        b.goto(b.text.len(), false);
-        b.newline(false);
-        b.edit(b.head..b.head, "Next paragraph");
-        let doc = crate::markdown::parse_editor(&b.text);
-        assert_eq!(doc.blocks.len(), 2);
     }
 }

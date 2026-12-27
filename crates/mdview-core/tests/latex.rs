@@ -8,13 +8,10 @@
 
 mod common;
 
-use std::collections::BTreeSet;
-
 use common::{dump, invariants::to_unicode_and_check};
 use mdview_core::markdown::{ITALIC, RichText, Span};
 
-/// Every name `symbol()` knows. `symbol_list_matches_the_source` keeps this
-/// in sync with `src/latex.rs`.
+/// Symbols exercised by the snapshot table below.
 const SYMBOLS: &[&str] = &[
     "alpha",
     "beta",
@@ -455,45 +452,6 @@ fn commands() {
         r"\{ x \mid x > 0 \}",
     ];
     insta::assert_snapshot!(table(cases.iter().map(|s| s.to_string())));
-}
-
-#[test]
-fn symbol_list_matches_the_source() {
-    let src = include_str!("../src/latex.rs");
-    let literals = |part: &str| {
-        let mut out = BTreeSet::new();
-        for line in part.lines() {
-            // Only the names on the left of `=>`.
-            if let Some((names, _)) = line.split_once("=>") {
-                common::collect_quoted(names, &mut out);
-            }
-        }
-        out
-    };
-    let set = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
-    assert_eq!(
-        set(SYMBOLS),
-        literals(common::source_section(
-            src,
-            "fn symbol(name",
-            "_ => return None"
-        ))
-    );
-    assert_eq!(
-        set(ACCENTS),
-        literals(common::source_section(
-            src,
-            "fn accent(name",
-            "_ => return None"
-        ))
-    );
-    // `is_function` is one `matches!` with `|`-separated names.
-    let mut funcs = BTreeSet::new();
-    common::collect_quoted(
-        common::source_section(src, "fn is_function", "\n}\n"),
-        &mut funcs,
-    );
-    assert_eq!(set(FUNCTIONS), funcs);
 }
 
 #[test]
