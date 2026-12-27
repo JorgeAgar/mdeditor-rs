@@ -5473,6 +5473,15 @@ fn preview_task_checkbox_ignores_unrendered_and_scales_with_zoom() {
     cx.run_until_parked();
     let r = with_tab(&v, cx, |t| t.hits.borrow()[0].layout.bounds());
     cx.simulate_click(
+        point(r.left() - px(20.), r.top() + px(2.)),
+        Default::default(),
+    );
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .is_none_or(|e| e.buffer.text.starts_with("- [ ]"))));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_click(
         point(r.left() - px(30.), r.top() + px(16.)),
         Default::default(),
     );
@@ -5486,6 +5495,11 @@ fn preview_task_checkbox_ignores_unrendered_and_scales_with_zoom() {
         let head = t.editor.as_ref().unwrap().buffer.head;
         t.live().unwrap().caret_bounds(head).unwrap()
     });
+    cx.simulate_click(
+        point(active_r.left() - px(20.), active_r.top() + px(2.)),
+        Default::default(),
+    );
+    assert!(buffer_text(&v, cx).starts_with("- [x] Task one"));
     cx.simulate_click(
         point(active_r.left() - px(30.), active_r.top() + px(16.)),
         Default::default(),

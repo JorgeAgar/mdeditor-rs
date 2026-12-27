@@ -157,12 +157,15 @@ impl Tab {
         let hit_x =
             px(render::CHECKBOX_GAP)..=px(render::CHECKBOX_GAP + render::CHECKBOX_SIZE * zoom);
         let line_h = px(render::BASE_SIZE * 1.6 * zoom);
+        let size = px(render::CHECKBOX_SIZE * zoom);
+        let inside = |r: Bounds<Pixels>| {
+            let top = r.top() + (line_h - size) * 0.5;
+            hit_x.contains(&(r.left() - p.x)) && (top..top + size).contains(&p.y)
+        };
         let active = self.live().filter(|l| l.ix == ix);
         if let Some(live) = active {
             let bounds = live.layout.borrow().as_ref().map(|layout| layout.bounds());
-            if !bounds.is_some_and(|r| {
-                hit_x.contains(&(r.left() - p.x)) && r.top() <= p.y && p.y < r.top() + line_h
-            }) {
+            if !bounds.is_some_and(inside) {
                 return false;
             }
             let range = live.range.clone();
@@ -190,10 +193,7 @@ impl Tab {
         let hit_key = {
             let hits = self.hits.borrow();
             hits.iter()
-                .find(|hit| {
-                    let r = hit.layout.bounds();
-                    r.top() <= p.y && p.y < r.top() + line_h && hit_x.contains(&(r.left() - p.x))
-                })
+                .find(|hit| inside(hit.layout.bounds()))
                 .map(|hit| hit.key.clone())
         };
         let Some(hit_key) = hit_key else {
