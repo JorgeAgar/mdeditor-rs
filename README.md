@@ -45,6 +45,8 @@ empty quote line exits one level and leaves a blank separator.
 
 In Source, **Enter** inside fenced code preserves indentation and treats
 list markers as literal text.
+In both modes, **Enter** and **Tab** respect code indentation inside nested
+fences. Task checkboxes and their click targets scale with Preview zoom.
 In Preview, click inside a fenced code block to edit it with syntax
 highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
 one, and Markdown characters stay literal. Arrow keys skip the fences.

@@ -638,8 +638,7 @@ impl Viewer {
                     // Plain prose needs no Markdown context check.
                     let depth = if code.is_some() {
                         Some(0)
-                    } else if ed.source
-                        && (line.starts_with([' ', '\t', '>']) || commands::prefix(line).is_some())
+                    } else if line.starts_with([' ', '\t', '>']) || commands::prefix(line).is_some()
                     {
                         markdown::fence_depth(&b.text, sel.start)
                     } else {
