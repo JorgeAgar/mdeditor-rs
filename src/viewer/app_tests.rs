@@ -7003,6 +7003,52 @@ fn vim_preview_visual_keeps_formatting_and_edits_columns() {
 }
 
 #[test]
+fn vim_preview_wrapped_cell_clamps_to_shorter_visual_line() {
+    let words = (2..45).map(|n| "m".repeat(n)).collect::<Vec<_>>().join(" ");
+    let source = format!("| A | B |\n| --- | --- |\n| {words} | x |\n| Next | y |");
+    let (v, cx, _dir) = vim_preview_doc(&source);
+    let cell = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell, Default::default());
+    // Find actual wrap points instead of assuming a particular font width.
+    let lines = with_tab(&v, cx, |t| {
+        let l = t.live().unwrap();
+        let mut lines = Vec::new();
+        for at in l.range.clone() {
+            let caret = l.caret_bounds(at).unwrap();
+            if lines
+                .last()
+                .is_some_and(|(_, last): &(_, Bounds<Pixels>)| last.top() == caret.top())
+            {
+                lines.pop();
+            }
+            lines.push((at, caret));
+        }
+        lines
+    });
+    for (key, from, to) in [("k", 1, 0), ("j", 0, 1)] {
+        let pair = lines
+            .windows(2)
+            .find(|pair| pair[from].1.left() > pair[to].1.left() + px(20.))
+            .expect("expected adjacent lines of different widths");
+        v.update(cx, |v, cx| {
+            v.editor().unwrap().buffer.goto(pair[from].0, false);
+            cx.notify();
+        });
+        cx.simulate_keystrokes(key);
+        with_tab(&v, cx, |t| {
+            let live = t.live().unwrap();
+            assert_eq!(live.cell.unwrap().row, 1);
+            let head = t.editor.as_ref().unwrap().buffer.head;
+            assert_eq!(
+                live.caret_bounds(head).unwrap().top(),
+                pair[to].1.top(),
+                "{key}"
+            );
+        });
+    }
+}
+
+#[test]
 fn vim_preview_wrapped_cell_uses_visual_lines_after_layout() {
     let source = format!(
         "| Header | B |\n| --- | --- |\n| {} | x |\n| Next | y |",

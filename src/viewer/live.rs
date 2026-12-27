@@ -145,7 +145,16 @@ impl Live {
         if y < bounds.top() || y >= bounds.bottom() {
             return None;
         }
-        let at = self.hit(point(caret.left(), y))?;
+        let mut at = self.hit(point(caret.left(), y))?;
+        // A hit past the right edge returns the wrap boundary. That
+        // boundary now belongs to the following line, so clamp to the
+        // preceding displayed grapheme on the requested line.
+        if self.cell.is_some() && self.caret_bounds(at)?.top() > y {
+            let rendered = self.rendered.borrow();
+            let display = rendered.as_ref()?;
+            let offset = display.display(at - self.range.start);
+            at = self.range.start + display.source(Buffer::previous_in(&display.text, offset));
+        }
         if self.caret_bounds(at).is_some_and(|next| {
             if direction < 0 {
                 next.top() >= caret.top()
