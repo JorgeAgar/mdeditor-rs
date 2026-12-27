@@ -161,6 +161,8 @@ preview's text representation. Mermaid measures labels with the print
 font and keeps flowchart titles clear of arrows. Long unbroken words can
 wrap in prose and table cells. Long code lines wrap without adding invisible
 characters. Linked images and links to document headings remain clickable.
+PDF links accept any capitalization of HTTP, HTTPS and mailto. Local SVG
+images can use installed system fonts even in ASCII-only documents.
 Install system fonts for scripts outside the
 bundled fonts' coverage. The print layout can differ from the screen.
 

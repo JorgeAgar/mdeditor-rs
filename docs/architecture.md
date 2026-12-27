@@ -366,7 +366,11 @@ from the regular and bold faces selected by Typst. Diagrams share it for
 the export, and the same font catalog is passed to the compiler. Very
 long words in rich text get zero-width break opportunities at grapheme
 boundaries without changing link targets. The helper tries bundled fonts first and searches
-system fonts when a selected family or glyph is missing. Neither Typst nor GPUI crosses the process
+system fonts when a selected family or glyph is missing. Local SVGs also
+require the system catalog because their text is absent from the generated
+markup. A cached catalog from Mermaid is reused if it includes system fonts.
+External links match HTTP, HTTPS and mailto without regard to ASCII case
+and retain the original destination. Neither Typst nor GPUI crosses the process
 boundary. The default Cargo build targets the editor only.
 
 ### Settings and input
