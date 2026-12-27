@@ -3544,6 +3544,161 @@ fn double_and_triple_clicks_select_words_and_lines() {
 }
 
 #[test]
+fn preview_drag_out_of_link_paragraph_keeps_next_link_clickable() {
+    // #102: Dragging out of a paragraph with links and releasing in another paragraph
+    // must not leave InteractiveText's mouse_down stuck for the next link click.
+    let pad = (0..40).map(|i| format!("filler {i}\n")).collect::<String>();
+    let src =
+        format!("See [Link A](#sec) and [Link B](#sec).\n\nSecond paragraph.\n\n{pad}\n# Sec\n");
+    let dir = TempDir::new("link-drag-out");
+    let path = dir.join("links.md");
+    std::fs::write(&path, &src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let start = text_point(&v, cx, &[0], 1);
+    let end = text_point(&v, cx, &[1], 6);
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    assert!(selected(&v, cx).is_some());
+
+    // Clear selection, then click Link A: must jump to #sec instead of entering live edit.
+    cx.dispatch_action(Cancel);
+    assert_eq!(selected(&v, cx), None);
+    let link_a = text_point(&v, cx, &[0], 6);
+    cx.simulate_click(link_a, Default::default());
+    assert!(
+        with_tab(&v, cx, |t| t.live().is_none()
+            && t.list.logical_scroll_top().item_ix > 0),
+        "Link A must scroll to #sec after a prior cross-paragraph drag"
+    );
+}
+
+#[test]
+fn preview_double_and_triple_click_support_context_menu_copy_and_primary() {
+    // #103: Click 1 enters live edit on a real file; click 2/3 still allow right-click
+    // Copy and populate Linux primary selection.
+    let dir = TempDir::new("preview-dbl-copy");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "Hello world here\n\nSecond paragraph").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let word = text_point(&v, cx, &[0], 7);
+    cx.simulate_click(word, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("world")
+    );
+    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
+    let copy = cx
+        .debug_bounds("menu-copy")
+        .expect("right-click on live Preview selection must open Copy menu");
+    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
+    assert_eq!(clipboard(cx).as_deref(), Some("world"));
+
+    // Triple-click selects the entire line and updates Copy + primary selection.
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 3,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 3,
+    });
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("Hello world here")
+    );
+    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
+    let copy = cx
+        .debug_bounds("menu-copy")
+        .expect("right-click on triple-click selection must open Copy menu");
+    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
+    assert_eq!(clipboard(cx).as_deref(), Some("Hello world here"));
+}
+
+#[test]
+fn preview_live_drag_from_link_in_other_paragraph_selects_only_target_paragraph() {
+    // #104: While live-editing Paragraph 1 (even with unsaved edits), dragging from a
+    // link in Paragraph 2 must select only the dragged text in Paragraph 2 and copy it.
+    let dir = TempDir::new("live-link-drag");
+    let path = dir.join("drag.md");
+    std::fs::write(
+        &path,
+        "First paragraph here.\n\nSee [Example](https://example.com) for more details.",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    // Enter live edit in Paragraph 1 and make an unsaved edit.
+    let p1 = text_point(&v, cx, &[0], 2);
+    cx.simulate_click(p1, Default::default());
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+    cx.simulate_input("X");
+
+    // Drag from `Example` in Paragraph 2 across `for more`.
+    let link_start = text_point(&v, cx, &[1], 4);
+    let drag_end = text_point(&v, cx, &[1], 20);
+    cx.simulate_mouse_down(link_start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(drag_end, MouseButton::Left, Default::default());
+
+    let sel = selected(&v, cx).expect("dragging from link must select text");
+    assert!(
+        !sel.contains("First") && !sel.contains("FXirst"),
+        "drag from Paragraph 2 link must not select from Paragraph 1: {sel:?}"
+    );
+    assert!(
+        sel.contains("Example") && sel.contains("for more"),
+        "expected dragged text from Paragraph 2, got: {sel:?}"
+    );
+    cx.dispatch_action(CopySelection);
+    assert_eq!(clipboard(cx).as_deref(), Some(sel.as_str()));
+
+    // Plain-clicking a link while a table grid selection is active must still follow it.
+    let pad = (0..40).map(|i| format!("filler {i}\n")).collect::<String>();
+    let src =
+        format!("| A | B |\n| --- | --- |\n| 1 | 2 |\n\nJump to [Sec](#sec).\n\n{pad}\n# Sec\n");
+    let dir = TempDir::new("grid-then-link");
+    let path = dir.join("grid_link.md");
+    std::fs::write(&path, &src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(cell, Default::default());
+    cx.simulate_keystrokes("end shift-right");
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_some()));
+    let link = text_point(&v, cx, &[1], 9);
+    cx.simulate_click(link, Default::default());
+    assert!(
+        with_tab(&v, cx, |t| t.list.logical_scroll_top().item_ix > 0),
+        "plain-clicking a link while a table grid is selected must still follow the link"
+    );
+}
+
+#[test]
 fn select_all_escape_reload_and_the_context_menu() {
     let src = "# Title\n\n- one\n- two\n\nEnd.\n";
     let (v, cx) = open(vec![(PathBuf::from("/x/sel.md"), parsed(src))]);
@@ -8009,156 +8164,410 @@ fn virtual_eof_formatting() {
 }
 
 #[test]
-fn preview_drag_out_of_link_paragraph_keeps_next_link_clickable() {
-    // #102: Dragging out of a paragraph with links and releasing in another paragraph
-    // must not leave InteractiveText's mouse_down stuck for the next link click.
-    let pad = (0..40).map(|i| format!("filler {i}\n")).collect::<String>();
-    let src =
-        format!("See [Link A](#sec) and [Link B](#sec).\n\nSecond paragraph.\n\n{pad}\n# Sec\n");
-    let dir = TempDir::new("link-drag-out");
-    let path = dir.join("links.md");
-    std::fs::write(&path, &src).unwrap();
+fn table_cell_escaped_pipe_never_splits_escape() {
+    let src = "| A | B |\n| --- | --- |\n| a\\|b | c |";
+
+    // Home + Ctrl+Delete deletes only `a`, keeping `\|b` intact.
+    let dir = TempDir::new("cell-pipe-del");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
     let (v, cx) = open(vec![load(path)]);
-
-    let start = text_point(&v, cx, &[0], 1);
-    let end = text_point(&v, cx, &[1], 6);
-    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
-    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
-    assert!(selected(&v, cx).is_some());
-
-    // Clear selection, then click Link A: must jump to #sec instead of entering live edit.
-    cx.dispatch_action(Cancel);
-    assert_eq!(selected(&v, cx), None);
-    let link_a = text_point(&v, cx, &[0], 6);
-    cx.simulate_click(link_a, Default::default());
-    assert!(
-        with_tab(&v, cx, |t| t.live().is_none()
-            && t.list.logical_scroll_top().item_ix > 0),
-        "Link A must scroll to #sec after a prior cross-paragraph drag"
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("home ctrl-delete");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| \\|b | c |"
     );
-}
 
-#[test]
-fn preview_double_and_triple_click_support_context_menu_copy_and_primary() {
-    // #103: Click 1 enters live edit on a real file; click 2/3 still allow right-click
-    // Copy and populate Linux primary selection.
-    let dir = TempDir::new("preview-dbl-copy");
-    let path = dir.join("doc.md");
-    std::fs::write(&path, "Hello world here\n\nSecond paragraph").unwrap();
+    // Home + Ctrl+Right lands before `\|`, so typing `x` produces `ax\|b`.
+    let dir = TempDir::new("cell-pipe-right");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
     let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("home ctrl-right");
+    cx.simulate_input("x");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| ax\\|b | c |"
+    );
 
-    let word = text_point(&v, cx, &[0], 7);
-    cx.simulate_click(word, Default::default());
-    assert!(with_tab(&v, cx, |t| t.live().is_some()));
+    // Clicking between `a` and `|` keeps the caret before `\|`.
+    let dir = TempDir::new("cell-pipe-click");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let between = text_point(&v, cx, &[0, 1, 0], 1);
+    cx.simulate_click(between, Default::default());
+    cx.simulate_input("x");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| ax\\|b | c |"
+    );
+
+    // Double-clicking `a` selects only `a` (not `a\`).
+    let dir = TempDir::new("cell-pipe-dbl");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    let live_a = with_tab(&v, cx, |t| {
+        t.live()
+            .unwrap()
+            .caret_bounds(t.editor.as_ref().unwrap().buffer.head)
+            .unwrap()
+            .center()
+    });
     cx.simulate_event(MouseDownEvent {
-        position: word,
+        position: live_a,
         modifiers: Default::default(),
         button: MouseButton::Left,
         click_count: 2,
         first_mouse: false,
     });
     cx.simulate_event(MouseUpEvent {
-        position: word,
+        position: live_a,
         modifiers: Default::default(),
         button: MouseButton::Left,
         click_count: 2,
     });
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    cx.simulate_input("x");
     assert_eq!(
-        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
-            .as_deref(),
-        Some("world")
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| x\\|b | c |"
     );
-    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
-    let copy = cx
-        .debug_bounds("menu-copy")
-        .expect("right-click on live Preview selection must open Copy menu");
-    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
-    assert_eq!(clipboard(cx).as_deref(), Some("world"));
 
-    // Triple-click selects the entire line and updates Copy + primary selection.
-    cx.simulate_event(MouseDownEvent {
-        position: word,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 3,
-        first_mouse: false,
-    });
-    cx.simulate_event(MouseUpEvent {
-        position: word,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 3,
-    });
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    // Vim `w` from `a` lands before `\|`.
+    let (v, cx, _dir) = vim_preview_doc(src);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("w i");
+    cx.simulate_input("x");
     assert_eq!(
-        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
-            .as_deref(),
-        Some("Hello world here")
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| ax\\|b | c |"
     );
-    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
-    let copy = cx
-        .debug_bounds("menu-copy")
-        .expect("right-click on triple-click selection must open Copy menu");
-    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
-    assert_eq!(clipboard(cx).as_deref(), Some("Hello world here"));
 }
 
 #[test]
-fn preview_live_drag_from_link_in_other_paragraph_selects_only_target_paragraph() {
-    // #104: While live-editing Paragraph 1 (even with unsaved edits), dragging from a
-    // link in Paragraph 2 must select only the dragged text in Paragraph 2 and copy it.
-    let dir = TempDir::new("live-link-drag");
-    let path = dir.join("drag.md");
-    std::fs::write(
-        &path,
-        "First paragraph here.\n\nSee [Example](https://example.com) for more details.",
-    )
-    .unwrap();
+fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
+    let src = "| A | B |\n| --- | --- |\n| **bold** next | [example](https://example.com) ok |";
+
+    // Double-click `bold` -> selects only `bold`.
+    let dir = TempDir::new("cell-fmt-bold-dbl");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 1, 0], 2);
+    cx.simulate_click(p, Default::default());
+    let caret = with_tab(&v, cx, |t| {
+        t.live()
+            .unwrap()
+            .caret_bounds(t.editor.as_ref().unwrap().buffer.head)
+            .unwrap()
+            .center()
+    });
+    cx.simulate_event(MouseDownEvent {
+        position: caret,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: caret,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    cx.simulate_input("new");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| **new** next | [example](https://example.com) ok |"
+    );
+
+    // Double-click `example` -> selects only `example`, preserving link URL.
+    let dir = TempDir::new("cell-fmt-link-dbl");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_b = text_point(&v, cx, &[0, 1, 1], 8);
+    cx.simulate_click(cell_b, Default::default());
+    let pos = with_tab(&v, cx, |t| {
+        let ed = t.editor.as_ref().unwrap();
+        let idx = ed.buffer.text.find("example").unwrap() + 2;
+        t.live().unwrap().caret_bounds(idx).unwrap().center()
+    });
+    cx.simulate_event(MouseDownEvent {
+        position: pos,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: pos,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    cx.simulate_input("new");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| **bold** next | [new](https://example.com) ok |"
+    );
+
+    // Ctrl+Shift+Right from start of `bold` selects only `bold`.
+    let dir = TempDir::new("cell-fmt-shift-right");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("ctrl-shift-right");
+    cx.simulate_input("new");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| **new** next | [example](https://example.com) ok |"
+    );
+
+    // Ctrl+Delete from start of `bold` does not eat closing `**`.
+    let dir = TempDir::new("cell-fmt-ctrl-del");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("ctrl-delete");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| **** next | [example](https://example.com) ok |"
+    );
+
+    // Ctrl+Backspace from end of formatted cells deletes cleanly without orphaned markers.
+    for (cell_src, expected) in [
+        (
+            "| A |\n| --- |\n| foo **bar** |",
+            "| A |\n| --- |\n| foo  |",
+        ),
+        (
+            "| A |\n| --- |\n| foo [link](https://example.com) |",
+            "| A |\n| --- |\n| foo  |",
+        ),
+        (
+            "| A |\n| --- |\n| foo [link text](https://example.com) |",
+            "| A |\n| --- |\n| foo [link ](https://example.com) |",
+        ),
+    ] {
+        let dir = TempDir::new("cell-fmt-ctrl-bs");
+        let path = dir.join("t.md");
+        std::fs::write(&path, cell_src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+        cx.simulate_click(cell_a, Default::default());
+        cx.simulate_keystrokes("end ctrl-backspace");
+        assert_eq!(buffer_text(&v, cx), expected, "{cell_src}");
+    }
+
+    // Boundary Ctrl+Right/Ctrl+Left and Ctrl+Shift+Right/Left must never move backwards
+    // or select markers at formatted cell edges.
+    let dir = TempDir::new("cell-fmt-edges");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| **bold** |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("end");
+    let end_head = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
+    cx.simulate_keystrokes("ctrl-right ctrl-shift-right");
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            (b.anchor, b.head)
+        }),
+        (end_head, end_head)
+    );
+    cx.simulate_keystrokes("home");
+    let home_head = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
+    cx.simulate_keystrokes("ctrl-left ctrl-shift-left");
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            (b.anchor, b.head)
+        }),
+        (home_head, home_head)
+    );
+
+    // Extending and shrinking Ctrl+Shift+Right/Left keeps selections balanced.
+    let dir = TempDir::new("cell-fmt-extend");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| **bold** next |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("ctrl-shift-right ctrl-shift-right");
+    cx.simulate_input("replaced");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| replaced |");
+
+    // Extending into a multi-word formatted span preserves anchor and balances delimiters,
+    // and shrinking back with Ctrl+Shift+Left/Right must not get trapped.
+    let dir = TempDir::new("cell-fmt-extend-multi");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| foo **bar baz** |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("home ctrl-shift-right ctrl-shift-right ctrl-shift-left");
+    cx.simulate_input("done ");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| done **bar baz** |");
+
+    let dir = TempDir::new("cell-fmt-shrink-right");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| **bar baz** qux |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("end ctrl-shift-left ctrl-shift-left ctrl-shift-right");
+    cx.simulate_input(" end");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| **bar baz** end |");
+
+    // Double-clicking plain text adjacent to bold/link selects balanced Markdown.
+    for (cell_src, expected) in [
+        ("| A |\n| --- |\n| foo**bar** |", "| A |\n| --- |\n| X |"),
+        ("| A |\n| --- |\n| **foo**bar |", "| A |\n| --- |\n| X |"),
+        (
+            "| A |\n| --- |\n| foo[bar](https://example.com) |",
+            "| A |\n| --- |\n| X |",
+        ),
+    ] {
+        let dir = TempDir::new("cell-fmt-adj-dbl");
+        let path = dir.join("t.md");
+        std::fs::write(&path, cell_src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        let p = text_point(&v, cx, &[0, 1, 0], 1);
+        cx.simulate_click(p, Default::default());
+        let caret = with_tab(&v, cx, |t| {
+            t.live()
+                .unwrap()
+                .caret_bounds(t.editor.as_ref().unwrap().buffer.head)
+                .unwrap()
+                .center()
+        });
+        cx.simulate_event(MouseDownEvent {
+            position: caret,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: caret,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        cx.simulate_input("X");
+        assert_eq!(buffer_text(&v, cx), expected, "{cell_src}");
+    }
+
+    // Caret strictly inside revealed `**` marker + Ctrl+Backspace deletes cleanly.
+    let dir = TempDir::new("cell-fmt-mid-marker");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| **bold** |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("end left ctrl-backspace");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n|  |");
+}
+
+#[test]
+fn table_cell_shift_click_and_boundary_shift_arrows_stay_in_cell() {
+    let src = "| A | B |\n| --- | --- |\n| Hello world | 2 |";
+    let dir = TempDir::new("cell-grid-bounds");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
     let (v, cx) = open(vec![load(path)]);
 
-    // Enter live edit in Paragraph 1 and make an unsaved edit.
-    let p1 = text_point(&v, cx, &[0], 2);
-    cx.simulate_click(p1, Default::default());
-    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+    // Case A: Shift+Click inside the already-active cell extends text selection.
+    let start = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(start, Default::default());
+    let after_hello = with_tab(&v, cx, |t| {
+        let start = t.live().unwrap().range.start;
+        t.live().unwrap().caret_bounds(start + 5).unwrap().center()
+    });
+    cx.simulate_click(after_hello, gpui::Modifiers::shift());
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_none()));
+    cx.simulate_input("Hi");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| Hi world | 2 |"
+    );
+
+    // Case B: Shift+Left at col 0 start and Shift+Down at last row stay out of grid mode.
+    cx.simulate_keystrokes("home shift-left");
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_none()));
+    cx.simulate_keystrokes("shift-down");
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_none()));
     cx.simulate_input("X");
-
-    // Drag from `Example` in Paragraph 2 across `for more`.
-    let link_start = text_point(&v, cx, &[1], 4);
-    let drag_end = text_point(&v, cx, &[1], 20);
-    cx.simulate_mouse_down(link_start, MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Default::default());
-    cx.simulate_mouse_up(drag_end, MouseButton::Left, Default::default());
-
-    let sel = selected(&v, cx).expect("dragging from link must select text");
-    assert!(
-        !sel.contains("First") && !sel.contains("FXirst"),
-        "drag from Paragraph 2 link must not select from Paragraph 1: {sel:?}"
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| XHi world | 2 |"
     );
-    assert!(
-        sel.contains("Example") && sel.contains("for more"),
-        "expected dragged text from Paragraph 2, got: {sel:?}"
-    );
-    cx.dispatch_action(CopySelection);
-    assert_eq!(clipboard(cx).as_deref(), Some(sel.as_str()));
 
-    // Plain-clicking a link while a table grid selection is active must still follow it.
-    let pad = (0..40).map(|i| format!("filler {i}\n")).collect::<String>();
-    let src =
-        format!("| A | B |\n| --- | --- |\n| 1 | 2 |\n\nJump to [Sec](#sec).\n\n{pad}\n# Sec\n");
-    let dir = TempDir::new("grid-then-link");
-    let path = dir.join("grid_link.md");
-    std::fs::write(&path, &src).unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let cell = text_point(&v, cx, &[0, 0, 0], 0);
-    cx.simulate_click(cell, Default::default());
+    // Shift+Up at header row 0 stays out of grid mode.
+    let header_a = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(header_a, Default::default());
+    cx.simulate_keystrokes("shift-up");
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_none()));
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).starts_with("| !A | B |"));
+
+    // Shift+Right at end of col 0 still enters multi-cell grid selection (cols 0..=1).
     cx.simulate_keystrokes("end shift-right");
     assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_some()));
-    let link = text_point(&v, cx, &[1], 9);
-    cx.simulate_click(link, Default::default());
-    assert!(
-        with_tab(&v, cx, |t| t.list.logical_scroll_top().item_ix > 0),
-        "plain-clicking a link while a table grid is selected must still follow the link"
-    );
+}
+
+#[test]
+fn table_cell_up_down_navigate_multiline_cell_lines_before_rows() {
+    let src = "| A | B |\n| --- | --- |\n| Line 1<br>Line 2 | 2 |\n| 3 | 4 |";
+    let dir = TempDir::new("cell-multiline-arrows");
+    let path = dir.join("t.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+
+    let cell = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell, Default::default());
+    cx.simulate_keystrokes("end");
+    // Caret is at end of Line 2; Up moves to Line 1 inside the same cell.
+    cx.simulate_keystrokes("up");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 1);
+    cx.simulate_input("!");
+    assert!(buffer_text(&v, cx).contains("| Line 1!<br>Line 2 |"));
+
+    // Down moves back to Line 2 inside the same cell.
+    cx.simulate_keystrokes("down");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 1);
+    cx.simulate_input("?");
+    assert!(buffer_text(&v, cx).contains("| Line 1!<br>Line 2? |"));
+
+    // Shift+Up from Line 2 selects upward inside the cell rather than entering grid mode.
+    cx.simulate_keystrokes("shift-up");
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_none()));
+    assert!(with_tab(&v, cx, |t| !t
+        .editor
+        .as_ref()
+        .unwrap()
+        .buffer
+        .selection()
+        .is_empty()));
+
+    // Up from Line 1 moves to header row 0; Down from Line 2 moves to row 2.
+    cx.simulate_keystrokes("home up");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 0);
+    cx.simulate_keystrokes("down end down");
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 2);
 }

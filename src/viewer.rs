@@ -122,13 +122,27 @@ pub fn openable(paths: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn normalize(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| {
+    let path = std::fs::canonicalize(p).unwrap_or_else(|_| {
         if p.is_absolute() {
             p.to_path_buf()
         } else {
             std::env::current_dir().unwrap_or_default().join(p)
         }
-    })
+    });
+    strip_verbatim(path)
+}
+
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if let Some(simplified) = crate::platform::windows_path::simplify_windows_verbatim(&units) {
+            return PathBuf::from(OsString::from_wide(&simplified));
+        }
+    }
+    path
 }
 
 /// Pixels measured above and below the viewport by `gpui::ListState`.
@@ -2267,11 +2281,16 @@ mod tests {
         let file = dir.join("a.md");
         std::fs::write(&file, "x").unwrap();
         std::fs::create_dir(dir.join("sub")).unwrap();
-        let canon = std::fs::canonicalize(&file).unwrap();
+        let canon = strip_verbatim(std::fs::canonicalize(&file).unwrap());
         // Existing files are canonicalized, so different spellings dedupe.
         assert_eq!(normalize(&file), canon);
         assert_eq!(normalize(&dir.join("sub/../a.md")), canon);
         assert_eq!(normalize(&dir.join("./a.md")), canon);
+        #[cfg(windows)]
+        assert!(
+            !canon.as_os_str().to_string_lossy().starts_with(r"\\?\"),
+            "normalize() must strip Windows verbatim prefix for ordinary paths"
+        );
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&file, dir.join("link.md")).unwrap();
@@ -2289,7 +2308,7 @@ mod tests {
         // An existing relative path is canonicalized too.
         assert_eq!(
             normalize(Path::new("Cargo.toml")),
-            std::fs::canonicalize(cwd.join("Cargo.toml")).unwrap()
+            strip_verbatim(std::fs::canonicalize(cwd.join("Cargo.toml")).unwrap())
         );
         // Non-UTF-8 names survive.
         #[cfg(unix)]

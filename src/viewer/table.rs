@@ -8,7 +8,7 @@ use super::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Cell {
     first: usize,
     last: usize,
@@ -170,7 +170,73 @@ impl Cell {
             }
             at
         };
-        range.start + display.source(target).min(raw.len())
+        if target == disp {
+            return b.head;
+        }
+        let local = if back {
+            display.source(target)
+        } else {
+            display.source_before_marker(target)
+        };
+        let mapped = range.start + local.min(raw.len());
+        if back {
+            mapped.min(b.head)
+        } else {
+            mapped.max(b.head)
+        }
+    }
+
+    // Keep word selections and deletions in a formatted cell from eating one
+    // side of a delimiter pair or a link URL while leaving its partner orphaned.
+    pub(super) fn balance_word_edit(raw: &str, mut edit: Range<usize>) -> Range<usize> {
+        if edit.is_empty() {
+            return edit;
+        }
+        let mut spans = markdown::edit_spans(raw);
+        spans.sort_unstable_by_key(|s| s.outer.len());
+        loop {
+            let prev = edit.clone();
+            for span in &spans {
+                let touches_open = span.outer.start < span.inner.start
+                    && edit.start < span.inner.start
+                    && edit.end > span.outer.start;
+                let touches_close = span.inner.end < span.outer.end
+                    && edit.start < span.outer.end
+                    && edit.end > span.inner.end;
+                if touches_open && touches_close {
+                    edit.start = edit.start.min(span.outer.start);
+                    edit.end = edit.end.max(span.outer.end);
+                } else if touches_open {
+                    if edit.end >= span.inner.end
+                        || edit.start < span.outer.start && edit.end > span.inner.start
+                    {
+                        edit.start = edit.start.min(span.outer.start);
+                        edit.end = span.outer.end;
+                    } else if edit.end <= span.inner.start {
+                        edit.end = span.outer.start;
+                        edit.start = edit.start.min(edit.end);
+                    } else {
+                        edit.start = edit.start.max(span.inner.start);
+                    }
+                } else if touches_close {
+                    if edit.start <= span.inner.start
+                        || edit.end > span.outer.end && edit.start < span.inner.end
+                    {
+                        edit.start = span.outer.start;
+                        edit.end = edit.end.max(span.outer.end);
+                    } else if edit.start >= span.inner.end {
+                        edit.start = span.outer.end;
+                        edit.end = edit.end.max(edit.start);
+                    } else {
+                        edit.end = edit.end.min(span.inner.end);
+                    }
+                }
+            }
+            if edit == prev {
+                break;
+            }
+        }
+        edit
     }
 
     fn append(self, b: &mut Buffer) {
@@ -232,24 +298,78 @@ impl Cell {
                 b.goto(range.start, false);
                 b.goto(range.end, true);
             }
-            (true, "left") => {
-                let at = Self::word_target(b, &range, true, false);
-                b.goto(at, shift);
-            }
-            (true, "right") => {
-                let at = Self::word_target(b, &range, false, false);
-                b.goto(at, shift);
+            (true, "left" | "right") => {
+                let back = key == "left";
+                let at = Self::word_target(b, &range, back, false);
+                if shift {
+                    let raw = &b.text[range.clone()];
+                    let local_anchor = b.anchor.saturating_sub(range.start);
+                    let local_head = b.head.saturating_sub(range.start);
+                    let mut local_target = at.saturating_sub(range.start);
+                    let shrinking =
+                        (back && local_head > local_anchor) || (!back && local_head < local_anchor);
+                    let balance = |t: usize| {
+                        Self::balance_word_edit(raw, local_anchor.min(t)..local_anchor.max(t))
+                    };
+                    let mut balanced = balance(local_target);
+                    if shrinking && local_target != local_head {
+                        let moved = if back { balanced.end } else { balanced.start };
+                        if moved == local_head {
+                            let spans = markdown::edit_spans(raw);
+                            if back {
+                                if let Some(edge) = spans
+                                    .iter()
+                                    .filter(|s| {
+                                        s.outer.start < local_target && local_target <= s.outer.end
+                                    })
+                                    .map(|s| s.outer.start)
+                                    .min()
+                                {
+                                    local_target = edge.max(local_anchor);
+                                    balanced = balance(local_target);
+                                }
+                            } else if let Some(edge) = spans
+                                .iter()
+                                .filter(|s| {
+                                    s.outer.start <= local_target && local_target < s.outer.end
+                                })
+                                .map(|s| s.outer.end)
+                                .max()
+                            {
+                                local_target = edge.min(local_anchor);
+                                balanced = balance(local_target);
+                            }
+                        }
+                    }
+                    if local_target <= local_anchor {
+                        b.goto(range.start + balanced.end, false);
+                        b.goto(range.start + balanced.start, true);
+                    } else {
+                        b.goto(range.start + balanced.start, false);
+                        b.goto(range.start + balanced.end, true);
+                    }
+                } else {
+                    b.goto(at, false);
+                }
             }
             (true, "backspace" | "delete") if selection.is_empty() => {
                 let back = key == "backspace";
                 let edit_range = if let Some(tok) = Self::token(b, &range, back) {
                     tok
-                } else if back {
-                    Self::word_target(b, &range, true, true)..b.head
                 } else {
-                    b.head..Self::word_target(b, &range, false, true)
+                    let raw_edit = if back {
+                        Self::word_target(b, &range, true, true)..b.head
+                    } else {
+                        b.head..Self::word_target(b, &range, false, true)
+                    };
+                    let local = raw_edit.start.saturating_sub(range.start)
+                        ..raw_edit.end.saturating_sub(range.start);
+                    let balanced = Self::balance_word_edit(&b.text[range.clone()], local);
+                    range.start + balanced.start..range.start + balanced.end
                 };
-                self.delete(b, range, edit_range);
+                if !edit_range.is_empty() {
+                    self.delete(b, range, edit_range);
+                }
             }
             (false, "home") => go(range.start),
             (false, "end") => go(range.end),
