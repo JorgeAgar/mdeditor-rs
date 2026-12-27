@@ -369,6 +369,14 @@ mod tests {
     use super::*;
     #[test]
     fn selection_emphasis_preserves_whitespace_and_paragraphs() {
+        let mut b = Buffer::new("前 one\n\ntwo end".into());
+        b.goto(3, false);
+        b.goto(12, true);
+        b.wrap("**", "**");
+        assert_eq!(b.text, "前 **one**\n\n**two** end");
+        assert_eq!(&b.text[b.selection()], " **one**\n\n**two**");
+        b.history(false);
+        assert_eq!(b.text, "前 one\n\ntwo end");
         for marker in ["*", "**"] {
             for (input, expected) in [
                 ("word next", "MwordM next"),
@@ -388,6 +396,7 @@ mod tests {
     #[test]
     fn outdent_one_list_level() {
         for (before, after) in [
+            ("- A\n  - B\n    - C\n    - D", "- A\n  - B\n    - C\n  - D"),
             (
                 "- Top\n  - Child\n    - Grandchild",
                 "- Top\n  - Child\n  - Grandchild",
