@@ -38,7 +38,7 @@ framework) and optimized for **startup time**. The full docs are in
 scripts/check.sh                                         # fmt, guards, clippy, all tests (fast `ci` profile): must pass before every commit
 cargo test -p mdview-core                                # parser tests only (seconds, no GPUI)
 cargo build --release                                    # build (full LTO, for shipping/benchmarks)
-cargo build --profile fast-release                       # fast optimized build (thin LTO, for manual UI testing)
+cargo build --profile fast-release                       # fast optimized build (no LTO, for manual UI testing)
 ./target/release/mdeditor -n examples/demo.md              # run a separate instance
 MDVIEW_TRACE_STARTUP=quit ./target/release/mdeditor -n examples/demo.md   # time to first frame, then exit
 cargo fmt

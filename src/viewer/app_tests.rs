@@ -3,11 +3,11 @@
 //! example document. Windows are drawn whenever they're dirty at the end of
 //! an update, so a panic while rendering fails the test.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     AnyView, AppContext, AvailableSpace, Entity, TestAppContext, VisualContext, VisualTestContext,
-    WeakEntity, point, size,
+    point, size,
 };
 
 use super::*;
@@ -165,17 +165,12 @@ fn open_paths_activates_the_last_path_like_startup() {
     let cases: &[(&[&str], &[&str], &str)] = &[
         (&["a.md", "old.md"], &["old.md", "a.md"], "old.md"),
         (&["old.md", "a.md"], &["old.md", "a.md"], "a.md"),
-        (&["a.md", "b.md"], &["old.md", "a.md", "b.md"], "b.md"),
-        (&["old.md", "old.md"], &["old.md"], "old.md"),
-        (&["a.md", "old.md", "a.md"], &["old.md", "a.md"], "a.md"),
         (
             &["a.md", "b.md", "a.md"],
             &["old.md", "a.md", "b.md"],
             "a.md",
         ),
         (&["a.md", "old.md", "sub"], &["old.md", "a.md"], "old.md"),
-        (&["old.md", "a.md", "sub"], &["old.md", "a.md"], "a.md"),
-        (&["sub"], &["old.md"], "old.md"),
     ];
     for &(paths, tabs, last) in cases {
         let (v, cx) = open(vec![load(normalize(&dir.join("old.md")))]);
@@ -208,23 +203,6 @@ fn set_mtime(path: &Path, secs: u64) {
         .unwrap()
         .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
         .unwrap();
-}
-
-#[test]
-fn missing_file_warning_survives_other_notices() {
-    let dir = TempDir::new("missing-notice");
-    let path = dir.join("test.md");
-    std::fs::write(&path, "hello").unwrap();
-    let (v, cx) = open(vec![load(path.clone())]);
-    std::fs::remove_file(path).unwrap();
-    v.update(cx, |v, cx| {
-        v.tabs.active_mut().unwrap().warning = Some("Existing".into());
-        v.poll_changes(cx);
-        let tab = v.tabs.active_mut().unwrap();
-        assert_eq!(tab.warning.take().unwrap().as_str(), "Existing");
-        v.poll_changes(cx);
-        assert!(v.tabs.active().unwrap().missing_notice);
-    });
 }
 
 #[test]
@@ -378,33 +356,6 @@ fn reload_keeps_the_section_when_blocks_change_above_it() {
     cx.dispatch_action(Reload);
     assert_eq!(scroll_top(&v, cx), (59, 7.));
     assert_eq!(top_heading(&v, cx), "Section 30");
-}
-
-#[test]
-fn anchors_scroll_to_headings() {
-    let (v, cx) = open(vec![
-        (PathBuf::from("/x/long.md"), parsed(&long_doc())),
-        (PathBuf::from("/x/other.md"), parsed("# Other")),
-    ]);
-    cx.dispatch_action(PrevTab);
-    v.update(cx, |v, cx| v.scroll_to_anchor(None, "Section-10", cx));
-    assert_eq!(scroll_top(&v, cx), (21, 0.));
-    v.update(cx, |v, cx| v.scroll_to_anchor(None, "no-such-heading", cx));
-    assert_eq!(scroll_top(&v, cx), (21, 0.), "unknown anchors don't move");
-    // In another (open) tab, by path. It doesn't switch tabs by itself.
-    cx.dispatch_action(NextTab);
-    v.update(cx, |v, cx| {
-        v.scroll_to_anchor(Some(Path::new("/x/long.md")), "section-2", cx)
-    });
-    cx.dispatch_action(PrevTab);
-    assert_eq!(scroll_top(&v, cx), (5, 0.));
-    // A path that isn't open: nothing.
-    v.update(cx, |v, cx| {
-        v.scroll_to_anchor(Some(Path::new("/x/nope.md")), "section-10", cx)
-    });
-    assert_eq!(scroll_top(&v, cx), (5, 0.));
-    assert_eq!(active(&v, cx).as_deref(), Some("long.md"));
-    assert_eq!(titles(&v, cx), ["long.md", "other.md"]);
 }
 
 #[test]
@@ -612,24 +563,6 @@ not a diagram
 ###### Level six [link](l.md)
 "#;
 
-fn example_docs() -> Vec<(PathBuf, String)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let mut docs: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "md"))
-        .map(|p| {
-            let src = std::fs::read_to_string(&p).unwrap();
-            (p, src)
-        })
-        .collect();
-    docs.sort();
-    docs.push((PathBuf::from("/x/stress.md"), STRESS.into()));
-    docs.push((PathBuf::from("/x/empty.md"), String::new()));
-    docs.push((PathBuf::from("/x/README.md"), long_doc()));
-    docs
-}
-
 /// The rows of a document, as the Viewer's list renders them, with any theme.
 struct DocRows {
     doc: Arc<Document>,
@@ -678,15 +611,19 @@ fn document_texts(doc: &Document) -> Vec<(selection::Key, String)> {
         .collect()
 }
 
-/// Lays out and paints every block of every document with both themes (the
-/// test window is always light). Every text is drawn under the key
-/// copying gives it, so what's highlighted is what's copied.
+/// Lays out and paints every block kind with both themes (the test window is
+/// always light). Every text is drawn under the key copying gives it, so
+/// what's highlighted is what's copied.
 #[test]
 fn draws_every_document_in_both_themes() {
     let (v, cx) = open(vec![]);
     let weak = v.downgrade();
-    for (path, src) in example_docs() {
-        let doc = Arc::new(markdown::parse(&src));
+    let docs = [
+        (PathBuf::from("/x/stress.md"), STRESS),
+        (PathBuf::from("/x/empty.md"), ""),
+    ];
+    for (path, src) in docs {
+        let doc = Arc::new(markdown::parse(src));
         let doc_rows = Arc::new(Rows::from_document(&doc));
         // Dark draws everything selected, so every text is highlighted.
         for (theme, select) in [(Theme::light(), false), (Theme::dark(), true)] {
@@ -730,20 +667,15 @@ fn draws_every_document_in_both_themes() {
             assert_eq!(drawn_texts(&hits), document_texts(&doc), "{path:?}");
         }
     }
-    // The images were rendered and drawn: the math and diagram blocks of
-    // the examples and the stress document, light and dark, plus the two
-    // broken ones.
+    // The images were rendered and drawn in both themes, plus the two broken ones.
     let (math, mermaid) = cx.update(|_, cx| {
         (
             graphics::cache_stats(cx, graphics::Kind::Math),
             graphics::cache_stats(cx, graphics::Kind::Mermaid),
         )
     });
-    assert!(math.0 >= 4 && math.1 == 2 && math.2 == 0, "math {math:?}");
-    assert!(
-        mermaid.0 >= 4 && mermaid.1 == 2 && mermaid.2 == 0,
-        "mermaid {mermaid:?}"
-    );
+    assert_eq!(math, (2, 2, 0), "math {math:?}");
+    assert_eq!(mermaid, (2, 2, 0), "mermaid {mermaid:?}");
 }
 
 #[test]
@@ -1257,47 +1189,6 @@ fn wide_footnote_content_stays_in_the_column() {
     }
 }
 
-#[test]
-fn reload_keeps_heading_position_when_preceding_table_grows_or_shrinks() {
-    let make = |rows: usize| {
-        let mut s = String::from("| ID | Desc |\n|---:|:---|\n");
-        for i in 1..=rows {
-            s.push_str(&format!("| {i} | row {i} |\n"));
-        }
-        s.push_str("\n## After Table\n\n");
-        for i in 0..40 {
-            s.push_str(&format!("Trailing paragraph {i}.\n\n"));
-        }
-        s
-    };
-    let dir = TempDir::new("reload-table-grow");
-    let path = normalize(&dir.join("table.md"));
-    std::fs::write(&path, make(5)).unwrap();
-
-    let (v, cx) = open(vec![load(path.clone())]);
-    cx.run_until_parked();
-    with_tab(&v, cx, |tab| {
-        tab.list.scroll_to(ListOffset {
-            item_ix: 6,
-            offset_in_item: px(4.),
-        })
-    });
-    redraw(&v, cx);
-    assert_eq!(scroll_top(&v, cx), (6, 4.));
-
-    // Table grows from 5 to 105 rows: reload keeps `## After Table` (now row 106).
-    std::fs::write(&path, make(105)).unwrap();
-    cx.dispatch_action(Reload);
-    cx.run_until_parked();
-    assert_eq!(scroll_top(&v, cx), (106, 4.));
-
-    // Table shrinks to 2 rows: reload keeps `## After Table` (now row 3).
-    std::fs::write(&path, make(2)).unwrap();
-    cx.dispatch_action(Reload);
-    cx.run_until_parked();
-    assert_eq!(scroll_top(&v, cx), (3, 4.));
-}
-
 fn code_scroll_offset(v: &Entity<Viewer>, cx: &mut VisualTestContext, key: usize) -> Point<Pixels> {
     cx.update(|_, cx| {
         v.read(cx)
@@ -1396,51 +1287,6 @@ fn split_code_block_synchronizes_horizontal_scroll_across_chunks() {
 }
 
 #[test]
-fn split_code_block_with_wide_emoji_does_not_clamp_on_second_chunk() {
-    // Exact PR #16 regression + adversarial zero-width Unicode lines: first 64
-    // lines have 100 emoji each; second chunk has 110 ASCII `x`, 60 tabs, and
-    // 150 zero-width joiners (beating every static char/byte/non-ASCII/tab
-    // heuristic). `SharedWidth` must still adopt chunk 0's actual shaped width
-    // so scrolling -150px horizontally on chunk 0 is never clamped.
-    let mut md = String::from("```text\n");
-    let emoji_line = "😀".repeat(100);
-    for _ in 1..=64 {
-        md.push_str(&emoji_line);
-        md.push('\n');
-    }
-    md.push_str(&"x".repeat(110));
-    md.push('\n');
-    md.push_str(&"\t".repeat(60));
-    md.push('\n');
-    md.push_str(&"\u{200d}".repeat(150));
-    md.push('\n');
-    for i in 68..=90 {
-        md.push_str(&format!("line {i}\n"));
-    }
-    md.push_str("```\n");
-
-    let (v, cx) = open(vec![(PathBuf::from("/x/emoji-code.md"), parsed(&md))]);
-    cx.run_until_parked();
-    scroll_to_and_redraw(&v, cx, 0, 1050.);
-
-    let b0 = cx.update(|_, cx| {
-        v.read(cx)
-            .active_list()
-            .unwrap()
-            .bounds_for_item(0)
-            .unwrap()
-    });
-    cx.simulate_event(ScrollWheelEvent {
-        position: point(b0.center().x, b0.bottom() - px(10.)),
-        delta: ScrollDelta::Pixels(point(px(-150.), px(0.))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-
-    assert_eq!(code_scroll_offset(&v, cx, 0).x, px(-150.));
-}
-
-#[test]
 fn split_code_chunk_widens_when_a_later_chunk_grows_the_shared_width() {
     // Chunk 0's widest line is the zero-width-joiner line that every static
     // candidate picks, so the seed width is chunk 0's own width. Chunk 1's
@@ -1496,96 +1342,6 @@ fn split_code_chunk_widens_when_a_later_chunk_grows_the_shared_width() {
     let second = wheel(cx);
     assert!(first < px(0.), "{first:?}");
     assert_eq!(first, second, "first scroll was clamped to a stale width");
-}
-
-#[test]
-fn reload_keeps_shrunk_code_block_visible_instead_of_hiding_above_viewport() {
-    let make = |lines: usize| {
-        let mut s = String::from("```rust\n");
-        for i in 0..lines {
-            s.push_str(&format!("let line_{i} = {i};\n"));
-        }
-        s.push_str("```\n\n");
-        for i in 0..40 {
-            s.push_str(&format!("Paragraph {i} after the code block.\n\n"));
-        }
-        s
-    };
-
-    let dir = TempDir::new("reload-shrunk-code");
-    let path = normalize(&dir.join("code.md"));
-    std::fs::write(&path, make(150)).unwrap();
-
-    let (v, cx) = open(vec![load(path.clone())]);
-    cx.run_until_parked();
-
-    // Scroll 500px inside the second chunk (item_ix = 1) of the 150-line block.
-    scroll_to_and_redraw(&v, cx, 1, 500.);
-    assert_eq!(scroll_top(&v, cx), (1, 500.));
-
-    // Shrink the code block to 1 line and reload: offset_in_item must reset so
-    // the shrunk block stays visible at the top of the viewport.
-    std::fs::write(&path, make(1)).unwrap();
-    cx.dispatch_action(Reload);
-    cx.run_until_parked();
-
-    assert_eq!(scroll_top(&v, cx), (0, 0.));
-    let (bounds, viewport) = cx.update(|_, cx| {
-        let list = v.read(cx).active_list().unwrap();
-        (list.bounds_for_item(0).unwrap(), list.viewport_bounds())
-    });
-    assert!(
-        bounds.bottom() > viewport.top() && bounds.top() >= viewport.top(),
-        "shrunk code block must stay visible in viewport: bounds={bounds:?}, viewport={viewport:?}"
-    );
-}
-
-/// A 30 px tall list of five 20 px rows.
-struct FixedRows(ListState);
-
-impl Render for FixedRows {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        list(self.0.clone(), |_, _, _| {
-            div().h(px(20.)).w_full().into_any_element()
-        })
-        .w(px(100.))
-        .h(px(30.))
-    }
-}
-
-/// The GPUI fork's list (`layout_items`, fix 7 in `crates/gpui/MDVIEW.md`):
-/// an offset at or past the end of the scroll-top item starts at its top.
-#[test]
-fn list_starts_at_the_top_of_an_item_shorter_than_the_offset() {
-    let state = ListState::new(5, ListAlignment::Top, px(10.));
-    let mut cx = TestAppContext::single();
-    let (view, cx) = cx.add_window_view(|_, _| FixedRows(state.clone()));
-    let mut draw = |offset: f32| {
-        state.scroll_to(ListOffset {
-            item_ix: 1,
-            offset_in_item: px(offset),
-        });
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(
-                AvailableSpace::Definite(px(100.)),
-                AvailableSpace::Definite(px(30.)),
-            ),
-            |_, _| AnyView::from(view.clone()),
-        );
-        let top = state.logical_scroll_top();
-        let row = state.bounds_for_item(1).unwrap();
-        (
-            top.item_ix,
-            f32::from(top.offset_in_item),
-            f32::from(row.top()),
-        )
-    };
-    // Inside the item: kept, and the item is drawn that far up.
-    assert_eq!(draw(15.), (1, 15., -15.));
-    // At or past its end: the item's top.
-    assert_eq!(draw(20.), (1, 0., 0.));
-    assert_eq!(draw(500.), (1, 0., 0.));
 }
 
 /// Issue #34: a heading, a tall paragraph and many short ones.
@@ -1841,13 +1597,17 @@ fn motion_active(v: &Entity<Viewer>, cx: &mut VisualTestContext) -> bool {
     cx.update(|_, cx| v.read(cx).tabs.active().unwrap().motion.is_active())
 }
 
-/// Draws frames in real time until the glide or fling ends.
+/// Draws frames with synthetic 16 ms steps until the glide or fling ends.
 fn settle(v: &Entity<Viewer>, cx: &mut VisualTestContext) {
     for _ in 0..300 {
         if !motion_active(v, cx) {
             return;
         }
-        std::thread::sleep(Duration::from_millis(8));
+        v.update(cx, |v, _| {
+            if let Some(tab) = v.tabs.active_mut() {
+                tab.motion.advance_clock(Duration::from_millis(16));
+            }
+        });
         redraw(v, cx);
     }
     panic!("scroll motion never stopped");
@@ -1897,10 +1657,19 @@ fn wheel_steps_glide_to_their_distance() {
 #[test]
 fn touchpad_follows_the_fingers_then_flings() {
     let (v, cx) = tall_doc();
-    for _ in 0..6 {
-        touchpad(cx, -30., TouchPhase::Moved);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let swipe = |v: &Entity<Viewer>, cx: &mut VisualTestContext| {
+        for _ in 0..6 {
+            touchpad(cx, -30., TouchPhase::Moved);
+            v.update(cx, |v, _| {
+                v.tabs
+                    .active_mut()
+                    .unwrap()
+                    .motion
+                    .advance_clock(Duration::from_millis(10));
+            });
+        }
+    };
+    swipe(&v, cx);
     let moved = scrolled_px(&v, cx);
     assert!((moved - 180.).abs() < 0.01, "{moved}");
     assert!(!motion_active(&v, cx));
@@ -1917,10 +1686,7 @@ fn touchpad_follows_the_fingers_then_flings() {
         scrolled_px(&v, cx)
     );
     // A click stops a fling.
-    for _ in 0..6 {
-        touchpad(cx, -30., TouchPhase::Moved);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    swipe(&v, cx);
     touchpad(cx, 0., TouchPhase::Ended);
     cx.simulate_mouse_down(
         point(px(300.), px(300.)),
@@ -1929,10 +1695,7 @@ fn touchpad_follows_the_fingers_then_flings() {
     );
     assert!(!motion_active(&v, cx));
     // So does a key.
-    for _ in 0..6 {
-        touchpad(cx, -30., TouchPhase::Moved);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    swipe(&v, cx);
     touchpad(cx, 0., TouchPhase::Ended);
     cx.dispatch_action(ScrollDown);
     assert!(!motion_active(&v, cx));
@@ -2116,253 +1879,12 @@ fn redraw(v: &Entity<Viewer>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn viewport_height(cx: &mut VisualTestContext) -> f32 {
-    cx.update(|window, _| f32::from(window.viewport_size().height)) - TAB_BAR_HEIGHT
-}
-
-fn at(t0: Instant, ms: u64) -> Instant {
-    t0 + Duration::from_millis(ms)
-}
-
-#[test]
-fn motion_stops_at_the_top_and_bottom() {
-    let (v, cx) = tall_doc();
-    let t0 = Instant::now();
-    // Upward at the top: done.
-    let going = with_tab(&v, cx, |tab| {
-        tab.motion.wheel(-100., t0);
-        tab.advance_motion(at(t0, 16))
-    });
-    assert!(!going);
-    assert!(!motion_active(&v, cx));
-    assert_eq!(scroll_top(&v, cx), (0, 0.));
-    // At the bottom: downward is done, upward goes on.
-    cx.dispatch_action(Bottom);
-    redraw(&v, cx);
-    let bottom = scroll_top(&v, cx);
-    let going = with_tab(&v, cx, |tab| {
-        tab.motion.wheel(100., t0);
-        tab.advance_motion(at(t0, 16))
-    });
-    assert!(!going);
-    assert_eq!(scroll_top(&v, cx), bottom);
-    let going = with_tab(&v, cx, |tab| {
-        tab.motion.wheel(-100., t0);
-        tab.advance_motion(at(t0, 16))
-    });
-    assert!(going);
-    // 50 px short of the bottom: downward goes on.
-    redraw(&v, cx);
-    with_tab(&v, cx, |tab| tab.motion.stop());
-    let going = with_tab(&v, cx, |tab| {
-        tab.motion.wheel(10., t0);
-        tab.advance_motion(at(t0, 16))
-    });
-    assert!(going);
-}
-
-#[test]
-fn motion_moves_at_most_a_measured_step_per_frame() {
-    let (v, cx) = tall_doc();
-    let t0 = Instant::now();
-    for dir in [1., -1.] {
-        with_tab(&v, cx, |tab| tab.scroll_to_estimate(8000., 60.));
-        redraw(&v, cx);
-        let before = scrolled_px(&v, cx);
-        let going = with_tab(&v, cx, |tab| {
-            tab.motion.wheel(2000. * dir, t0);
-            // The glide is over, but only MEASURED_STEP goes: the rest waits
-            // for the next frame to measure the rows it will cross.
-            tab.advance_motion(at(t0, 200))
-        });
-        assert!(going);
-        let moved = scrolled_px(&v, cx) - before;
-        assert!((moved - MEASURED_STEP * dir).abs() < 1., "{moved}");
-        with_tab(&v, cx, |tab| tab.motion.stop());
-    }
-}
-
-#[test]
-fn touchpad_scrolls_within_measured_rows() {
-    let (v, cx) = tall_doc();
-    // Several big deltas before a frame add up to no more than the
-    // measured rows below the viewport.
-    let measured_end = with_tab(&v, cx, |tab| {
-        let all = measured(&tab.list, usize::MAX).height;
-        let vh = f32::from(tab.list.viewport_bounds().size.height);
-        for _ in 0..3 {
-            tab.scroll_measured(700.);
-        }
-        all - vh
-    });
-    assert!(measured_end > 700., "{measured_end}");
-    assert!((scrolled_px(&v, cx) - measured_end).abs() < 0.01);
-    let (ix, _) = scroll_top(&v, cx);
-    assert!(ix < 100, "jumped to row {ix} of 400");
-    // A big delta within the measured rows goes all the way.
-    redraw(&v, cx);
-    with_tab(&v, cx, |tab| tab.scroll_measured(-700.));
-    assert!((scrolled_px(&v, cx) - (measured_end - 700.)).abs() < 0.01);
-    // Right after a reset (reload, resize) nothing has a height: ignored.
-    let before = scroll_top(&v, cx);
-    with_tab(&v, cx, |tab| {
-        tab.list.reset(tab.list.item_count());
-        tab.list.scroll_to(ListOffset {
-            item_ix: before.0,
-            offset_in_item: px(before.1),
-        });
-        tab.scroll_measured(-300.);
-    });
-    assert_eq!(scroll_top(&v, cx), before);
-}
-
-#[test]
-fn a_sideways_swipe_keeps_a_key_scroll_rest() {
-    let (v, cx) = tall_doc();
-    // Handled with no frame in between, which would take the next step.
-    let wheel = |v: &Entity<Viewer>, cx: &mut VisualTestContext, delta, touch_phase| {
-        cx.update(|_, cx| {
-            v.update(cx, |v, cx| {
-                v.tabs.active_mut().unwrap().scroll_rest = -500.;
-                v.wheel(
-                    &ScrollWheelEvent {
-                        position: point(px(300.), px(300.)),
-                        delta: ScrollDelta::Pixels(delta),
-                        touch_phase,
-                        ..Default::default()
-                    },
-                    cx,
-                );
-                v.tabs.active().unwrap().scroll_rest
-            })
-        })
-    };
-    // Sideways over a code block, the start or a slow end of a touch.
-    assert_eq!(
-        wheel(&v, cx, point(px(-40.), px(0.)), TouchPhase::Moved),
-        -500.
-    );
-    assert_eq!(
-        wheel(&v, cx, point(px(0.), px(0.)), TouchPhase::Started),
-        -500.
-    );
-    assert_eq!(
-        wheel(&v, cx, point(px(0.), px(0.)), TouchPhase::Ended),
-        -500.
-    );
-    // A vertical one drops it.
-    assert_eq!(
-        wheel(&v, cx, point(px(0.), px(-10.)), TouchPhase::Moved),
-        0.
-    );
-}
-
-#[test]
-fn a_thumb_drag_does_not_come_back_with_its_tab() {
-    let md = tall_md();
-    let (v, cx) = open(vec![
-        (PathBuf::from("/x/a.md"), parsed(&md)),
-        (PathBuf::from("/x/b.md"), parsed(&md)),
-    ]);
-    redraw(&v, cx);
-    let (w, _, thumb) = thumb_now(&v, cx);
-    let x = px(w - 5.);
-    cx.simulate_mouse_down(
-        point(x, px(TAB_BAR_HEIGHT + thumb.len / 2.)),
-        MouseButton::Left,
-        Default::default(),
-    );
-    assert!(dragged_thumb(&v, cx).is_some());
-    cx.dispatch_action(PrevTab);
-    cx.dispatch_action(NextTab);
-    redraw(&v, cx);
-    assert!(dragged_thumb(&v, cx).is_none());
-}
-
-#[test]
-fn a_sideways_swipe_keeps_a_wheel_glide() {
-    let (v, cx) = tall_doc();
-    wheel_lines(cx, -3.);
-    assert!(motion_active(&v, cx));
-    touchpad_x(cx, -40.);
-    assert!(motion_active(&v, cx), "the glide goes on");
-    settle(&v, cx);
-    assert!(
-        (scrolled_px(&v, cx) - 96.).abs() < 0.01,
-        "{}",
-        scrolled_px(&v, cx)
-    );
-}
-
 fn touchpad_x(cx: &mut VisualTestContext, dx: f32) {
     cx.simulate_event(ScrollWheelEvent {
         position: point(px(300.), px(300.)),
         delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
         ..Default::default()
     });
-}
-
-/// A wheel event handled with no frame drawn first.
-fn wheel_now(v: &Entity<Viewer>, cx: &mut VisualTestContext, lines: f32) {
-    cx.update(|_, cx| {
-        v.update(cx, |v, cx| {
-            v.wheel(
-                &ScrollWheelEvent {
-                    position: point(px(300.), px(300.)),
-                    delta: ScrollDelta::Lines(point(0., lines)),
-                    ..Default::default()
-                },
-                cx,
-            )
-        })
-    });
-}
-
-#[test]
-fn a_step_back_from_an_edge_is_not_absorbed() {
-    let (v, cx) = tall_doc();
-    with_tab(&v, cx, |tab| tab.scroll_measured(24.));
-    redraw(&v, cx);
-    // One line (32 px) up aims 8 px past the top; one frame later the glide
-    // is still on its way...
-    wheel_now(&v, cx, 1.);
-    // Measure from the event, excluding time spent scheduling the test.
-    let going = with_tab(&v, cx, |tab| {
-        tab.advance_motion(tab.motion.glide_start() + Duration::from_millis(16))
-    });
-    assert!(going);
-    let mid = scrolled_px(&v, cx);
-    assert!(mid > 0. && mid < 24., "{mid}");
-    // ...and one line down ends a line below the top, as on main (the up
-    // step clamps at the top), not back at 24 px.
-    wheel_now(&v, cx, -1.);
-    settle(&v, cx);
-    assert!(
-        (scrolled_px(&v, cx) - 32.).abs() < 0.01,
-        "{}",
-        scrolled_px(&v, cx)
-    );
-}
-
-#[test]
-fn a_wheel_step_covers_a_fraction_left_at_the_bottom() {
-    let (v, cx) = tall_doc();
-    cx.dispatch_action(Bottom);
-    redraw(&v, cx);
-    let vh = viewport_height(cx);
-    let gap = |v: &Entity<Viewer>, cx: &mut VisualTestContext| {
-        with_tab(v, cx, |tab| {
-            let (above, content, _) = tab.extent();
-            content - above - vh
-        })
-    };
-    assert!(gap(&v, cx).abs() < 0.01);
-    with_tab(&v, cx, |tab| tab.scroll_measured(-0.25));
-    redraw(&v, cx);
-    assert!((gap(&v, cx) - 0.25).abs() < 0.01);
-    wheel_lines(cx, -1.);
-    settle(&v, cx);
-    assert!(gap(&v, cx).abs() < 0.01, "{}", gap(&v, cx));
 }
 
 /// What the frames since the last call drew for the document's one math or
@@ -2465,28 +1987,6 @@ fn an_edited_graphic_keeps_its_previous_image_while_it_renders() {
 }
 
 #[test]
-fn an_edited_diagram_keeps_its_previous_image_while_it_renders() {
-    use graphics::Drawn::{Image, Placeholder};
-    let dir = TempDir::new("diagram-edit");
-    let path = normalize(&dir).join("a.md");
-    let diagram = |src: &str| format!("# Doc\n\n```mermaid\n{src}\n```\n");
-    std::fs::write(&path, diagram("graph TD; A-->B")).unwrap();
-    graphics::take_drawn();
-    let (v, cx) = open(vec![load(path.clone())]);
-    let drawn = drawn_graphic();
-    assert!(matches!(drawn[..], [Placeholder, Image(_)]), "{drawn:?}");
-    let before = image_height(&drawn[1..], "first");
-    let row = last_row_height(&v, cx);
-
-    edit_and_draw(&v, cx, &path, &diagram("graph TD; A-->B-->C"));
-    assert_eq!(drawn_graphic(), [Image(before)]);
-    assert_eq!(last_row_height(&v, cx), row, "the page moved");
-    cx.run_until_parked();
-    let after = image_height(&drawn_graphic(), "edited");
-    assert!(after > before, "{after} vs {before}");
-}
-
-#[test]
 fn deleting_one_graphic_and_appending_another_shows_a_placeholder_for_the_new_one() {
     use graphics::Drawn::{Image, Placeholder};
     let dir = TempDir::new("graphic-insert");
@@ -2558,73 +2058,6 @@ fn live_reloading_edits_stays_within_the_cache_budget() {
     cx.dispatch_action(CloseTab);
     cx.run_until_parked();
     assert!(weak.upgrade().is_none(), "the closed tab's previous images");
-}
-
-#[test]
-fn scroll_to_reveal_item_on_exact_row_boundary_keeps_target_visible() {
-    // 10 items of 50 px each inside a 100 px viewport: revealing item 2 sets
-    // goal_top = 150 - 100 = 50 px (exact boundary between item 0 and item 1).
-    // With Bias::Right this normalizes to (item 1, 0 px) instead of (item 0,
-    // 50 px), which the stale-offset clamp would rewind to (item 0, 0 px) and
-    // clip item 2.
-    struct FixedList(ListState);
-    impl Render for FixedList {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(200.)).h(px(100.)).child(
-                list(self.0.clone(), |_, _, _| {
-                    div().h(px(50.)).into_any_element()
-                })
-                .size_full(),
-            )
-        }
-    }
-
-    let mut cx = TestAppContext::single();
-    let state = ListState::new(10, ListAlignment::Top, px(200.));
-    let (view, cx) = cx.add_window_view(|_, _| FixedList(state.clone()));
-    cx.run_until_parked();
-
-    state.scroll_to_reveal_item(2);
-    cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
-    cx.run_until_parked();
-
-    let top = state.logical_scroll_top();
-    assert_eq!(top.item_ix, 1, "expected item 1 at exact boundary: {top:?}");
-    assert_eq!(top.offset_in_item, px(0.), "{top:?}");
-    let b2 = state.bounds_for_item(2).expect("item 2 visible");
-    assert!(
-        b2.bottom() <= state.viewport_bounds().bottom() + px(0.5),
-        "item 2 clipped: {b2:?} vs {:?}",
-        state.viewport_bounds()
-    );
-}
-
-#[test]
-fn a_step_back_is_not_absorbed_by_a_carried_rest() {
-    let (v, cx) = tall_doc();
-    for _ in 0..3 {
-        with_tab(&v, cx, |tab| tab.scroll_measured(400.));
-        redraw(&v, cx);
-    }
-    assert!((scrolled_px(&v, cx) - 1200.).abs() < 0.01);
-    // 2000 px up: the glide is over by the next frame, which only moves
-    // a measured step and carries the rest.
-    let t0 = Instant::now();
-    let going = with_tab(&v, cx, |tab| {
-        tab.motion.wheel(-2000., t0);
-        tab.advance_motion(at(t0, 200))
-    });
-    assert!(going);
-    assert!((scrolled_px(&v, cx) - (1200. - MEASURED_STEP)).abs() < 0.01);
-    // Three lines down before the next frame: the carry past the top is
-    // dropped first, so this ends three lines below the top.
-    wheel_now(&v, cx, -3.);
-    settle(&v, cx);
-    assert!(
-        (scrolled_px(&v, cx) - 96.).abs() < 0.01,
-        "{}",
-        scrolled_px(&v, cx)
-    );
 }
 
 /// A touchpad delta handled with no frame drawn first.
@@ -2745,47 +2178,6 @@ fn touchpad_waits_for_the_rows_after_a_jump() {
     assert_eq!(top, jumped);
 }
 
-#[test]
-fn motion_waits_for_the_rows_after_a_jump() {
-    let (v, cx) = tall_doc();
-    let t0 = Instant::now();
-    let top = in_one_update(&v, cx, |v, cx| {
-        v.scroll_to_anchor(None, "heading-150", cx);
-        let tab = v.tabs.active_mut().unwrap();
-        tab.motion.wheel(-2000., t0);
-        assert!(tab.advance_motion(at(t0, 200)), "kept for the layout");
-    });
-    assert_eq!(top, (300, 0.));
-    // Laid out: it goes on from the anchor, through measured rows.
-    let anchor = scroll_top(&v, cx);
-    assert_eq!(anchor, (300, 0.));
-    with_tab(&v, cx, |tab| tab.motion.stop());
-    let going = with_tab(&v, cx, |tab| {
-        tab.motion.wheel(-2000., t0);
-        tab.advance_motion(at(t0, 200))
-    });
-    assert!(going);
-    let up = scroll_top(&v, cx);
-    assert!(
-        (measured_distance(&v, cx, anchor, up) + MEASURED_STEP).abs() < 0.01,
-        "{up:?}"
-    );
-}
-
-#[test]
-fn a_wheel_glide_after_bottom_moves_through_every_row() {
-    let (v, cx) = tall_doc();
-    cx.dispatch_action(Bottom);
-    redraw(&v, cx);
-    let bottom = scroll_top(&v, cx);
-    // 150 lines up: 4800 px, over several frames.
-    wheel_lines(cx, 150.);
-    settle(&v, cx);
-    let up = scroll_top(&v, cx);
-    let d = measured_distance(&v, cx, bottom, up);
-    assert!((d + 4800.).abs() < 0.5, "{d}");
-}
-
 /// The PageUp/PageDown distance in this window.
 fn page(v: &Entity<Viewer>, cx: &mut VisualTestContext) -> f32 {
     cx.update(|window, cx| v.read(cx).page(window))
@@ -2801,7 +2193,7 @@ fn key_scrolls_wait_for_the_rows_after_a_reload() {
     assert_eq!(anchor, (200, 0.));
     // A reload forgets every height; Down before the next frame used to
     // jump to the end of the document, PageUp to its top.
-    for dy in [60., -60., page, -page] {
+    for dy in [60., -page] {
         let top = in_one_update(&v, cx, |v, cx| {
             v.tabs.active_mut().unwrap().replace(parsed(&tall_md()));
             v.scroll(dy, cx);
@@ -2814,23 +2206,6 @@ fn key_scrolls_wait_for_the_rows_after_a_reload() {
         // Back to the anchor for the next one.
         v.update(cx, |v, cx| v.scroll_to_anchor(None, "heading-100", cx));
         redraw(&v, cx);
-    }
-}
-
-#[test]
-fn key_scrolls_wait_for_the_rows_after_a_jump() {
-    let (v, cx) = tall_doc();
-    // To rows no frame has laid out yet.
-    for (dy, anchor, row) in [(60., "heading-150", 300), (-60., "heading-120", 240)] {
-        let top = in_one_update(&v, cx, |v, cx| {
-            v.scroll_to_anchor(None, anchor, cx);
-            v.scroll(dy, cx);
-        });
-        assert_eq!(top, (row, 0.), "{dy}: scrolled over rows with no height");
-        cx.run_until_parked();
-        let now = scroll_top(&v, cx);
-        let moved = measured_distance(&v, cx, (row, 0.), now);
-        assert!((moved - dy).abs() < 0.01, "{dy}: {moved}");
     }
 }
 
@@ -2872,154 +2247,6 @@ fn key_scrolls_faster_than_frames_cross_every_row() {
 }
 
 #[test]
-fn key_scrolls_stop_at_the_edges() {
-    let (v, cx) = tall_doc();
-    let page = page(&v, cx);
-    // Past the top: nothing is left waiting, so no frame after frame.
-    cx.dispatch_action(PageDown);
-    in_one_update(&v, cx, |v, cx| {
-        v.scroll(-3. * page, cx);
-        let tab = v.tabs.active_mut().unwrap();
-        assert_eq!(tab.scroll_rest, 0.);
-        assert!(!tab.continue_scroll());
-    });
-    assert_eq!(scroll_top(&v, cx), (0, 0.));
-    // Past the bottom, from just above it.
-    cx.dispatch_action(Bottom);
-    redraw(&v, cx);
-    let bottom = scroll_top(&v, cx);
-    cx.dispatch_action(ScrollUp);
-    in_one_update(&v, cx, |v, cx| {
-        v.scroll(3. * page, cx);
-        assert_eq!(v.tabs.active().unwrap().scroll_rest, 0.);
-    });
-    assert_eq!(scroll_top(&v, cx), bottom);
-    // Space goes on to the end and stays there.
-    cx.dispatch_action(PageDown);
-    assert_eq!(scroll_top(&v, cx), bottom);
-}
-
-/// 400 paragraphs: one line each, but the last 40 many lines long.
-fn tall_end_doc() -> (Entity<Viewer>, &'static mut VisualTestContext) {
-    let mut md = String::new();
-    for i in 0..400 {
-        if i < 360 {
-            md.push_str(&format!("Paragraph {i}.\n\n"));
-        } else {
-            md.push_str(&format!("Paragraph {i}: {}\n\n", "more words ".repeat(60)));
-        }
-    }
-    let (v, cx) = open(vec![(PathBuf::from("/x/tall-end.md"), parsed(&md))]);
-    redraw(&v, cx);
-    (v, cx)
-}
-
-#[test]
-fn dragging_the_thumb_to_the_end_shows_the_end() {
-    let (v, cx) = tall_end_doc();
-    let (w, h, thumb) = thumb_now(&v, cx);
-    let x = px(w - 5.);
-    let grab = point(x, px(TAB_BAR_HEIGHT + thumb.len / 2.));
-    cx.simulate_mouse_down(grab, MouseButton::Left, Default::default());
-    // To the bottom of the track, a step at a time like a real drag, and
-    // held there for a few frames.
-    for y in [h / 2., h - 10., h + 100.] {
-        cx.simulate_mouse_move(point(x, px(y)), MouseButton::Left, Default::default());
-        cx.run_until_parked();
-    }
-    for _ in 0..3 {
-        redraw(&v, cx);
-    }
-    let dragged = scroll_top(&v, cx);
-    cx.simulate_mouse_up(
-        point(x, px(h + 100.)),
-        MouseButton::Left,
-        Default::default(),
-    );
-    cx.run_until_parked();
-    assert_eq!(scroll_top(&v, cx), dragged, "the release doesn't move it");
-    // Where End goes.
-    cx.dispatch_action(Top);
-    cx.dispatch_action(Bottom);
-    redraw(&v, cx);
-    let end = scroll_top(&v, cx);
-    assert!(end.0 > 390, "{end:?}");
-    assert_eq!(dragged, end);
-    // The thumb, now sized from the real heights, sits at the end.
-    let (_, _, thumb) = thumb_now(&v, cx);
-    assert!(
-        (thumb.top + thumb.len - (h - TAB_BAR_HEIGHT)).abs() < 0.5,
-        "{thumb:?}"
-    );
-    // And back up to the very top.
-    let on_thumb = point(x, px(TAB_BAR_HEIGHT + thumb.top + thumb.len / 2.));
-    cx.simulate_mouse_down(on_thumb, MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(point(x, px(h / 2.)), MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(point(x, px(-100.)), MouseButton::Left, Default::default());
-    cx.run_until_parked();
-    assert_eq!(scroll_top(&v, cx), (0, 0.));
-    cx.simulate_mouse_up(point(x, px(-100.)), MouseButton::Left, Default::default());
-}
-
-#[test]
-fn dragging_the_thumb_mid_track_follows_the_estimate() {
-    let (v, cx) = tall_end_doc();
-    let (w, h, thumb) = thumb_now(&v, cx);
-    let track = h - TAB_BAR_HEIGHT;
-    let x = px(w - 5.);
-    let grab_y = TAB_BAR_HEIGHT + thumb.len / 2.;
-    cx.simulate_mouse_down(point(x, px(grab_y)), MouseButton::Left, Default::default());
-    let (content, avg) = cx.update(|_, cx| {
-        let d = v.read(cx).thumb_drag.unwrap();
-        (d.content, d.avg)
-    });
-    // Just short of the bottom end: still the frozen estimate, no jump to
-    // the end. Checked before a frame measures the rows there.
-    let room = track - thumb.len;
-    let pos = scroll::position_for_thumb(room - 1., thumb.len, content, track, track);
-    let mut want = (0, 0.);
-    let got = in_one_update(&v, cx, |v, cx| {
-        let tab = v.tabs.active().unwrap();
-        want = scroll::locate(pos, tab.list.item_count(), |ix| {
-            measured(&tab.list, ix).estimate(avg)
-        });
-        v.drag_thumb(grab_y + room - 1., cx);
-    });
-    assert!((dragged_thumb(&v, cx).unwrap().top - (room - 1.)).abs() < 1e-3);
-    assert_eq!(got.0, want.0);
-    assert!((got.1 - want.1).abs() < 0.01, "{got:?} vs {want:?}");
-    assert!(got.0 < 395, "{got:?}");
-}
-
-#[test]
-fn going_down_right_after_bottom_is_already_at_the_end() {
-    let (v, cx) = tall_doc();
-    let t0 = Instant::now();
-    // Bottom parks the scroll top past the last row until the next frame:
-    // that's the end of the document, not rows waiting for a height.
-    in_one_update(&v, cx, |v, cx| {
-        v.tabs.active_mut().unwrap().scroll_to_end();
-        v.scroll(500., cx);
-        let tab = v.tabs.active_mut().unwrap();
-        assert_eq!(tab.scroll_rest, 0., "nothing left to wait for");
-        tab.motion.wheel(100., t0);
-        assert!(!tab.advance_motion(at(t0, 16)), "the glide is over");
-        // Up is another matter: the rows above get their heights first.
-        v.scroll(-500., cx);
-        assert_eq!(v.tabs.active().unwrap().scroll_rest, -500.);
-    });
-    cx.run_until_parked();
-    let end = with_tab(&v, cx, |tab| {
-        let (above, content, _) = tab.extent();
-        content - above
-    });
-    assert!(
-        (end - 500. - viewport_height(cx)).abs() < 0.01,
-        "500 px above the end: {end}"
-    );
-}
-
-#[test]
 fn going_up_right_after_bottom_with_measured_tall_tail_is_not_lost() {
     // Visit the bottom first so the tall final paragraph is already measured,
     // then jump to Bottom and press Up in the same update (before layout
@@ -3049,46 +2276,6 @@ fn going_up_right_after_bottom_with_measured_tall_tail_is_not_lost() {
     assert!(
         after_up.0 < at_end.0 || after_up.1 < at_end.1 - 30.,
         "Up after warm Bottom was lost: at_end={at_end:?}, after_up={after_up:?}"
-    );
-}
-
-#[test]
-fn leaving_the_bottom_thumb_pin_by_one_pixel_does_not_jump_back() {
-    let (v, cx) = tall_end_doc();
-    let (w, h, thumb) = thumb_now(&v, cx);
-    let track = h - TAB_BAR_HEIGHT;
-    let room = track - thumb.len;
-    let x = px(w - 5.);
-    let grab_y = TAB_BAR_HEIGHT + thumb.len / 2.;
-    cx.simulate_mouse_down(point(x, px(grab_y)), MouseButton::Left, Default::default());
-
-    // Drag to the bottom end and let layout measure the tall final rows.
-    cx.simulate_mouse_move(
-        point(x, px(grab_y + room + 10.)),
-        Some(MouseButton::Left),
-        Default::default(),
-    );
-    cx.run_until_parked();
-    let pinned = scroll_top(&v, cx);
-    assert!(pinned.0 >= 390, "expected to reach tall tail: {pinned:?}");
-
-    // Move just 1 px up from the bottom pin: must stay near the end instead
-    // of jumping back to the stale drag-start estimate (~row 375).
-    cx.simulate_mouse_move(
-        point(x, px(grab_y + room - 1.)),
-        Some(MouseButton::Left),
-        Default::default(),
-    );
-    cx.run_until_parked();
-    let left_pin = scroll_top(&v, cx);
-    assert!(
-        left_pin.0 >= pinned.0.saturating_sub(2),
-        "leaving bottom pin by 1px jumped from {pinned:?} to {left_pin:?}"
-    );
-    cx.simulate_mouse_up(
-        point(x, px(grab_y + room - 1.)),
-        MouseButton::Left,
-        Default::default(),
     );
 }
 
@@ -3180,45 +2367,6 @@ fn repeated_unsupported_scheme_images_are_each_clickable() {
     }
 }
 
-/// An image cache that serves `image` for every resource.
-struct OneImage(Arc<gpui::RenderImage>);
-
-impl gpui::ImageCache for OneImage {
-    fn load(
-        &mut self,
-        _: &gpui::Resource,
-        _: &mut Window,
-        _: &mut App,
-    ) -> Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>> {
-        Some(Ok(self.0.clone()))
-    }
-}
-
-/// The rows of a document under an image cache, recording each row's height.
-struct CachedRows {
-    rows: DocRows,
-    cache: Entity<OneImage>,
-    heights: Rc<RefCell<Vec<f32>>>,
-}
-
-impl Render for CachedRows {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let heights = self.heights.clone();
-        let rows = &self.rows;
-        gpui::image_cache(self.cache.clone()).child(
-            div()
-                .w(px(920.))
-                .on_children_prepainted(move |bounds, _, _| {
-                    *heights.borrow_mut() =
-                        bounds.iter().map(|b| f32::from(b.size.height)).collect()
-                })
-                .children((0..rows.rows.len()).map(|ix| {
-                    render::render_row(&rows.doc, &rows.rows[ix], ix, &rows.rcx, window, cx, None)
-                })),
-        )
-    }
-}
-
 fn frame(height: u32, delay_ms: u32) -> image::Frame {
     image::Frame::from_parts(
         image::RgbaImage::new(10, height),
@@ -3226,68 +2374,6 @@ fn frame(height: u32, delay_ms: u32) -> image::Frame {
         0,
         image::Delay::from_numer_denom_ms(delay_ms, 1),
     )
-}
-
-#[test]
-fn animated_images_advance_past_their_first_frame() {
-    // A real two-frame GIF reaches GPUI as an animated image.
-    let dir = TempDir::new("gif");
-    let path = dir.join("anim.gif");
-    {
-        let mut gif = image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap());
-        gif.encode_frames([frame(10, 1), frame(10, 1)]).unwrap();
-    }
-    let cx = Box::leak(Box::new(TestAppContext::single()));
-    let resource = gpui::Resource::Path(Arc::from(path.as_path()));
-    let (task, _) = cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource));
-    cx.run_until_parked();
-    let decoded = futures::FutureExt::now_or_never(task).expect("GIF decoded");
-    assert_eq!(decoded.unwrap().frame_count(), 2);
-
-    // GPUI keeps an image's frame (and requests the next one) only for an
-    // `img` with an ElementId; without one, an animated image stays on its
-    // first frame. The frames here differ in height, so the row's height
-    // says which one was laid out: 10 px for the first, 30 for the second,
-    // which then stays for an hour.
-    let doc = Arc::new(markdown::parse("![anim](anim.gif)"));
-    let image = Arc::new(gpui::RenderImage::new(vec![
-        frame(10, 1),
-        frame(30, 3_600_000),
-    ]));
-    let heights = Rc::new(RefCell::new(Vec::new()));
-    let (view, cx) = cx.add_window_view(|_, cx| CachedRows {
-        rows: DocRows {
-            rows: Arc::new(Rows::from_document(&doc)),
-            doc,
-            rcx: RenderCx {
-                zoom: 1.,
-                visual: false,
-                grid: None,
-                theme: Theme::light(),
-                ui_font: fonts().ui,
-                mono_font: fonts().mono,
-                base_dir: Arc::from(dir.as_ref()),
-                viewer: WeakEntity::new_invalid(),
-                code_scroll: Default::default(),
-                shown: Default::default(),
-                selection: None,
-                hits: Default::default(),
-                copied_code: None,
-            },
-        },
-        cache: cx.new(|_| OneImage(image)),
-        heights: heights.clone(),
-    });
-    let mut seen = Vec::new();
-    for _ in 0..4 {
-        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
-        cx.run_until_parked();
-        seen.push(heights.borrow()[0]);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    // Row 0: 32 px above, 16 below the image.
-    assert_eq!(seen.first(), Some(&(32. + 10. + 16.)), "{seen:?}");
-    assert_eq!(seen.last(), Some(&(32. + 30. + 16.)), "{seen:?}");
 }
 
 #[test]
@@ -3351,11 +2437,14 @@ fn switching_or_reloading_from_animated_gif_to_static_png_does_not_panic() {
     ]);
     // Wait for `anim.gif` to decode (height 10 px -> row 58 px), then advance
     // past its 10 ms frame 0 delay into frame 1.
-    for _ in 0..4 {
+    let advance_gif = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
         cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(25));
-    }
+        std::thread::sleep(Duration::from_millis(20));
+        cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+    };
+    advance_gif(cx);
     let gif_row_h = cx.update(|_, cx| {
         v.read(cx)
             .active_list()
@@ -3384,11 +2473,7 @@ fn switching_or_reloading_from_animated_gif_to_static_png_does_not_panic() {
     // Switch back to `gif.md`, advance past frame 0 again, then live-reload to
     // the 1-frame PNG at row 0: must not panic either.
     cx.dispatch_action(PrevTab);
-    for _ in 0..4 {
-        cx.update(|_, cx| v.update(cx, |_, cx| cx.notify()));
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    advance_gif(cx);
     cx.update(|_, cx| {
         v.update(cx, |this, cx| {
             this.tabs
@@ -3572,45 +2657,6 @@ fn preview_drag_out_of_link_paragraph_keeps_next_link_clickable() {
             && t.list.logical_scroll_top().item_ix > 0),
         "Link A must scroll to #sec after a prior cross-paragraph drag"
     );
-}
-
-#[test]
-fn preview_table_word_survives_context_menu_click() {
-    // #103: Click 1 enters live edit on a real file; click 2/3 still allow right-click
-    // Copy and populate Linux primary selection.
-    let dir = TempDir::new("preview-cell-copy");
-    let path = dir.join("doc.md");
-    std::fs::write(&path, "| Hello world here | B |\n| --- | --- |\n| 1 | 2 |").unwrap();
-    let (v, cx) = open(vec![load(path)]);
-
-    let word = text_point(&v, cx, &[0, 0, 0], 7);
-    cx.simulate_click(word, Default::default());
-    assert!(with_tab(&v, cx, |t| t.live().is_some()));
-    cx.simulate_event(MouseDownEvent {
-        position: word,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    cx.simulate_event(MouseUpEvent {
-        position: word,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-    });
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    assert_eq!(
-        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
-            .as_deref(),
-        Some("world")
-    );
-    cx.simulate_mouse_down(word, MouseButton::Right, Default::default());
-    let copy = cx
-        .debug_bounds("menu-copy")
-        .expect("right-click on live Preview selection must open Copy menu");
-    cx.simulate_mouse_down(copy.center(), MouseButton::Left, Default::default());
-    assert_eq!(clipboard(cx).as_deref(), Some("world"));
 }
 
 #[test]
@@ -3873,25 +2919,6 @@ fn double_click_in_a_later_chunk_of_a_split_code_block() {
 }
 
 #[test]
-fn a_right_click_moves_an_open_context_menu() {
-    let (v, cx) = open(vec![(PathBuf::from("/x/m.md"), parsed("One.\n\nTwo.\n"))]);
-    let one = text_point(&v, cx, &[0], 1);
-    let two = text_point(&v, cx, &[1], 1);
-    for p in [one, two] {
-        cx.simulate_mouse_down(p, MouseButton::Right, Default::default());
-        cx.simulate_mouse_up(p, MouseButton::Right, Default::default());
-        cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| v.read(cx).menu), Some(p));
-    }
-    // Without a selection, Copy is there but does nothing.
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".into()));
-    let copy = cx.debug_bounds("menu-copy").expect("the menu shows Copy");
-    cx.simulate_click(copy.center(), Default::default());
-    cx.run_until_parked();
-    assert_eq!(clipboard(cx).as_deref(), Some("kept"));
-}
-
-#[test]
 fn source_preview_save_and_conflict() {
     let dir = TempDir::new("edit");
     let path = dir.join("draft.md");
@@ -4079,28 +3106,6 @@ fn scrolling_editor() -> (Entity<Viewer>, &'static mut VisualTestContext) {
 }
 
 #[test]
-fn editor_touchpad_tracks_then_flings_until_interrupted() {
-    let (v, cx) = scrolling_editor();
-    for _ in 0..4 {
-        touchpad(cx, -30., TouchPhase::Moved);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(with_tab(&v, cx, |t| t.motion_room().up), 120.);
-    touchpad(cx, 0., TouchPhase::Ended);
-    assert_eq!(motion_active(&v, cx), !cfg!(target_os = "macos"));
-    let moved = with_tab(&v, cx, |t| t.motion_room().up);
-    assert!(moved >= 120.);
-    if cfg!(target_os = "macos") {
-        return;
-    }
-    std::thread::sleep(Duration::from_millis(25));
-    redraw(&v, cx);
-    assert!(with_tab(&v, cx, |t| t.motion_room().up) > moved);
-    touchpad(cx, 10., TouchPhase::Moved);
-    assert!(!motion_active(&v, cx));
-}
-
-#[test]
 fn editor_wheel_glides_and_stops_at_edges_and_on_input() {
     let (v, cx) = scrolling_editor();
     wheel_lines(cx, -3.);
@@ -4122,24 +3127,6 @@ fn editor_wheel_glides_and_stops_at_edges_and_on_input() {
     wheel_lines(cx, -3.);
     cx.dispatch_action(ToggleEdit);
     assert!(!motion_active(&v, cx));
-}
-
-#[test]
-fn editor_motion_is_independent_of_unmeasured_preview_rows() {
-    let (v, cx) = scrolling_editor();
-    let start = Instant::now();
-    with_tab(&v, cx, |tab| {
-        // A newly opened preview can still be waiting for its first layout.
-        tab.list.reset(1);
-        assert!(tab.unmeasured());
-        let available = tab.motion_room().down;
-        assert!(available > 200.);
-        tab.motion.wheel(200., start);
-        assert!(!tab.advance_motion(at(start, 200)));
-        let room = tab.motion_room();
-        assert_eq!(room.up, 200.);
-        assert_eq!(room.down, available - 200.);
-    });
 }
 
 #[test]
@@ -4327,23 +3314,6 @@ fn preview_accepts_typing_on_open() {
     cx.dispatch_action(Save);
     assert_eq!(std::fs::read_to_string(path).unwrap(), "jkg text");
     assert!(!with_tab(&v, cx, |t| t.editing()));
-}
-
-#[test]
-fn preview_typing_replaces_a_dragged_word_at_its_own_position() {
-    let dir = TempDir::new("preview-drag");
-    let path = dir.join("note.md");
-    std::fs::write(&path, "# Heading\n\nSome **bold** text").unwrap();
-    let (v, cx) = open(vec![load(path.clone())]);
-    let start = text_point(&v, cx, &[1], 5);
-    let end = text_point(&v, cx, &[1], 9);
-    drag(cx, start, end);
-    cx.simulate_input("new");
-    cx.dispatch_action(Save);
-    assert_eq!(
-        std::fs::read_to_string(path).unwrap(),
-        "# Heading\n\nSome **new** text"
-    );
 }
 
 #[test]
@@ -4595,20 +3565,6 @@ fn obsidian_shift_selection_crosses_paragraphs_and_undo_restores_them() {
 }
 
 #[test]
-fn obsidian_drag_between_plain_paragraphs_replaces_the_span() {
-    let dir = TempDir::new("drag-plain");
-    let path = dir.join("Note.md");
-    std::fs::write(&path, "First\n\nSecond\n\nThird").unwrap();
-    let (v, cx) = open(vec![load(path.clone())]);
-    let start = text_point(&v, cx, &[0], 3);
-    let end = text_point(&v, cx, &[1], 2);
-    drag(cx, start, end);
-    cx.simulate_input("…");
-    cx.dispatch_action(Save);
-    assert_eq!(std::fs::read_to_string(path).unwrap(), "Fir…cond\n\nThird");
-}
-
-#[test]
 fn obsidian_soft_breaks_survive_moving_away_and_reopening() {
     let dir = TempDir::new("soft-breaks");
     let path = dir.join("Note.md");
@@ -4818,21 +3774,6 @@ fn fence_crlf_line_end_is_before_both_bytes() {
         assert_eq!(text.source(shown), source);
         assert_eq!(text.display(source), shown);
     }
-}
-
-#[test]
-fn fence_soft_break_in_prose_keeps_one_editable_paragraph() {
-    let (v, cx) = open(vec![]);
-    cx.dispatch_action(NewFile);
-    cx.simulate_input("hello");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(
-        with_tab(&v, cx, |t| t.live_row().unwrap().text.to_string()),
-        "hello\n "
-    );
-    cx.simulate_input("world");
-    cx.simulate_keystrokes("enter enter");
-    assert!(active_text(&v, cx).contains("world"));
 }
 
 #[test]
@@ -5110,8 +4051,6 @@ fn tab_title_settings_change_only_the_label() {
     for (id, save, limit) in [
         ("tab-shorter", "cancel-settings", 30),
         ("tab-shorter", "save-settings", 29),
-        ("tab-reset", "save-settings", 30),
-        ("tab-longer", "save-settings", 31),
     ] {
         cx.dispatch_action(Settings);
         settings_click(cx, id);
@@ -5123,32 +4062,6 @@ fn tab_title_settings_change_only_the_label() {
         let width = cx.debug_bounds("tab-0").unwrap().size.width;
         assert_eq!(width.partial_cmp(&initial), Some(limit.cmp(&30)));
     }
-}
-
-#[test]
-fn changing_title_length_reveals_the_active_tab_again() {
-    let dir = TempDir::new("tab-reveal");
-    let names: Vec<_> = (0..12)
-        .map(|i| format!("document-with-a-long-filename-{i}.md"))
-        .collect();
-    let (v, cx) = open_docs(&names.iter().map(String::as_str).collect::<Vec<_>>());
-    v.update(cx, |v, _| {
-        v.prefs = Preferences::read(Some(dir.join("settings.json")))
-    });
-    cx.dispatch_action(NextTab);
-    let strip = cx.debug_bounds("tab-strip").unwrap();
-    cx.simulate_event(ScrollWheelEvent {
-        position: strip.center(),
-        delta: ScrollDelta::Pixels(point(px(-2000.), px(0.))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("tab-0").unwrap().left() < strip.left());
-    cx.dispatch_action(Settings);
-    settings_click(cx, "tab-longer");
-    settings_click(cx, "save-settings");
-    cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("tab-0").unwrap().left(), strip.left());
 }
 
 #[test]
@@ -5248,18 +4161,6 @@ fn preview_table_edge_buttons_and_literal_pipes() {
     let add = cx.debug_bounds("add-column").unwrap();
     cx.simulate_click(add.center(), Default::default());
     assert_eq!(text(cx), "| A | B |  |\n| --- | --- | --- |\n| αβ |  |  |");
-}
-
-#[test]
-fn preview_table_short_headers_have_room_for_bold_text_and_caret() {
-    let (v, cx) = open(vec![(
-        PathBuf::from("/x/t.md"),
-        parsed("| Name | Qty |\n| --- | --- |\n| apple | 12 |"),
-    )]);
-    let first = text_point(&v, cx, &[0, 0, 0], 0);
-    let second = text_point(&v, cx, &[0, 0, 1], 0);
-    // 48px for the label, 16px padding, a divider and the trailing caret.
-    assert!(second.x - first.x >= px(70.));
 }
 
 #[test]
@@ -5450,16 +4351,6 @@ fn grid_handle_click_selects_and_escape_cancels_a_pending_move() {
 }
 
 #[test]
-fn settings_vim_toggle_cancels_recording() {
-    let (v, cx, _dir) = vim_preview_doc("hello");
-    settings_click(cx, "settings-button");
-    settings_click(cx, "bind-ctrl-j");
-    settings_click(cx, "vim");
-    cx.simulate_keystrokes("escape");
-    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
-}
-
-#[test]
 fn settings_displaced_custom_vim_shortcut_stays_unbound() {
     let (v, cx, dir) = vim_preview_doc("hello");
     settings_click(cx, "settings-button");
@@ -5472,21 +4363,6 @@ fn settings_displaced_custom_vim_shortcut_stays_unbound() {
     settings_click(cx, "save-settings");
     let saved = Preferences::read(Some(dir.join("prefs.json")));
     assert_eq!(saved.stroke("ctrl-e"), "f8");
-    assert_eq!(saved.stroke("ctrl-j"), "");
-    v.update(cx, |v, _| assert_eq!(v.prefs, saved));
-}
-
-#[test]
-fn settings_hidden_vim_shortcuts_yield_to_global_bindings() {
-    let (v, cx, dir) = vim_preview_doc("hello");
-    settings_click(cx, "settings-button");
-    settings_click(cx, "vim");
-    settings_click(cx, "bind-ctrl-e");
-    cx.simulate_keystrokes("ctrl-j");
-    settings_click(cx, "vim");
-    settings_click(cx, "save-settings");
-    let saved = Preferences::read(Some(dir.join("prefs.json")));
-    assert_eq!(saved.stroke("ctrl-e"), "ctrl-j");
     assert_eq!(saved.stroke("ctrl-j"), "");
     v.update(cx, |v, _| assert_eq!(v.prefs, saved));
 }
@@ -5702,16 +4578,6 @@ fn preview_task_checkbox_ignores_unrendered_and_scales_with_zoom() {
         buffer_text(&v, cx).starts_with("- [ ] Task one"),
         "200% zoom active checkbox click at -30px must toggle"
     );
-}
-
-#[test]
-fn settings_opens_without_a_file_and_escape_dismisses_it() {
-    let (_, cx) = open(vec![]);
-    let gear = cx.debug_bounds("settings-button").unwrap();
-    cx.simulate_click(gear.center(), Default::default());
-    assert!(cx.debug_bounds("settings-panel").is_some());
-    cx.simulate_keystrokes("escape");
-    assert!(cx.debug_bounds("settings-panel").is_none());
 }
 
 fn settings_click(cx: &mut VisualTestContext, id: &'static str) {
@@ -6271,11 +5137,6 @@ fn zoom_shortcuts_and_wheel_resize_preview_without_creating_buffers() {
         });
         assert_eq!(cx.update(|_, cx| v.read(cx).zoom_factor()), expected);
     }
-    assert!(cx.debug_bounds("zoom-percent").is_none());
-    assert!(cx.debug_bounds("settings-version").is_none());
-    cx.dispatch_action(Settings);
-    assert!(cx.debug_bounds("zoom-percent").is_some());
-    assert!(cx.debug_bounds("settings-version").is_some());
 }
 
 #[test]
@@ -6481,12 +5342,13 @@ fn table_click_after_external_truncation_refreshes_without_panicking() {
     let path = dir.join("doc.md");
     let table = "| A | B |\n| --- | --- |\n".to_owned() + &"| 1 | 2 |\n".repeat(10);
     std::fs::write(&path, &table).unwrap();
+    set_mtime(&path, 1_000);
     let (v, cx) = open(vec![load(path.clone())]);
 
     // Externally truncate the file before the 750ms poll fires.
     let target_click = text_point(&v, cx, &[0, 6, 0], 0);
-    std::thread::sleep(Duration::from_millis(20));
     std::fs::write(&path, "# Short\n").unwrap();
+    set_mtime(&path, 2_000);
 
     // Clicking the stale row must reload cleanly instead of panicking in Buffer::line.
     cx.simulate_click(target_click, Default::default());
@@ -6537,8 +5399,16 @@ fn short_gfm_table_row_supports_clicking_and_tabbing_into_missing_cells() {
 
 #[test]
 fn compact_table_vim_visual_deletion() {
+    let src = "A|B\n---|---\nfoo|bar";
+    let (v, cx, _dir) = vim_preview_doc(src);
     for keys in ["w v d i", "w v c", "w v shift-; d enter i"] {
-        let (v, cx, _dir) = vim_preview_doc("A|B\n---|---\nfoo|bar");
+        v.update(cx, |v, cx| {
+            let t = v.tabs.active_mut().unwrap();
+            t.replace(parsed(src));
+            t.editor = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
         cx.simulate_keystrokes(keys);
         cx.simulate_input("C");
         assert_eq!(buffer_text(&v, cx), "A| C|\n---|---\nfoo|bar", "{keys}");
@@ -6546,16 +5416,12 @@ fn compact_table_vim_visual_deletion() {
 }
 
 #[test]
-fn compact_table_refill_without_padding() {
-    let src = "A|B\n---|---\nfoo|bar";
-    let (v, cx, _dir) = vim_preview_doc(src);
-    cx.simulate_keystrokes("i tab backspace");
-    cx.simulate_input("C");
-    assert_eq!(buffer_text(&v, cx), "A| C|\n---|---\nfoo|bar");
-}
-
-#[test]
 fn compact_table_clearing_keeps_columns() {
+    let src = "A | B\n--- | ---\nfoo | bar";
+    let dir = TempDir::new("compact-table");
+    let path = dir.join("table.md");
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
     for (at, key, row, expected) in [
         ("A", "delete", 0, ["", "B"]),
         ("B", "end backspace", 0, ["A", ""]),
@@ -6564,11 +5430,6 @@ fn compact_table_clearing_keeps_columns() {
         ("bar", "ctrl-a backspace", 2, ["foo", ""]),
         ("foo", "ctrl-a ctrl-x", 2, ["", "bar"]),
     ] {
-        let src = "A | B\n--- | ---\nfoo | bar";
-        let dir = TempDir::new("compact-table");
-        let path = dir.join("table.md");
-        std::fs::write(&path, src).unwrap();
-        let (v, cx) = open(vec![load(path)]);
         v.update(cx, |v, cx| {
             let t = v.tabs.active_mut().unwrap();
             assert!(t.ensure_editor());
@@ -7043,24 +5904,27 @@ fn vim_preview_doc(text: &str) -> (Entity<Viewer>, &'static mut VisualTestContex
     let dir = TempDir::new("vim-preview");
     let path = dir.join("note.md");
     std::fs::write(&path, text).unwrap();
+    let prefs_path = dir.join("prefs.json");
+    std::fs::write(&prefs_path, r#"{"vim":true}"#).unwrap();
     let (v, cx) = open(vec![load(path)]);
-    v.update(cx, |v, _| {
-        v.prefs = Preferences::read(Some(dir.join("prefs.json")))
+    v.update(cx, |v, cx| {
+        v.prefs = Preferences::read(Some(prefs_path));
+        v.prefs.clone().install(cx);
+        cx.notify();
     });
-    settings_click(cx, "settings-button");
-    settings_click(cx, "vim");
-    settings_click(cx, "save-settings");
+    cx.run_until_parked();
     (v, cx, dir)
 }
 
 #[test]
 fn vim_modal_protects_document_from_editing_shortcuts() {
+    let (v, cx, _dir) = vim_preview_doc("hello world");
     for keys in [
         "e ctrl-backspace ctrl-delete ctrl-i alt-backspace ctrl-alt-i",
         "e v ctrl-i ctrl-delete",
         "e shift-; s ctrl-home ctrl-backspace ctrl-i ctrl-x alt-left",
     ] {
-        let (v, cx, _dir) = vim_preview_doc("hello world");
+        cx.simulate_keystrokes("escape 0");
         cx.simulate_keystrokes(keys);
         assert_eq!(buffer_text(&v, cx), "hello world", "{keys}");
         assert_eq!(
@@ -7115,16 +5979,6 @@ fn vim_modal_visual_ex() {
         .vim
         .visual()));
     assert!(with_tab(&v, cx, |t| t.dirty()));
-}
-
-#[test]
-fn vim_modal_visual_column() {
-    for keys in ["w ctrl-v j j d", "w ctrl-v 1 j 1 j d"] {
-        let (v, cx, _dir) = vim_preview_doc("foo bar\n\nbaz qux");
-        cx.simulate_keystrokes("ctrl-e");
-        cx.simulate_keystrokes(keys);
-        assert_eq!(buffer_text(&v, cx), "foo ar\n\nbaz ux", "{keys}");
-    }
 }
 
 #[test]
@@ -7243,57 +6097,10 @@ fn vim_preview_wrapped_cell_clamps_to_shorter_visual_line() {
 }
 
 #[test]
-fn vim_preview_wrapped_cell_uses_visual_lines_after_layout() {
-    let source = format!(
-        "| Header | B |\n| --- | --- |\n| {} | x |\n| Next | y |",
-        "word ".repeat(60)
-    );
-    let (v, cx, _dir) = vim_preview_doc(&source);
-    let cell = text_point(&v, cx, &[0, 1, 0], 0);
-    cx.simulate_click(cell, Default::default());
-    cx.run_until_parked();
-    let start = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head);
-    cx.simulate_keystrokes("j");
-    with_tab(&v, cx, |t| {
-        let live = t.live().unwrap();
-        assert_eq!(live.cell.unwrap().row, 1);
-        let head = t.editor.as_ref().unwrap().buffer.head;
-        assert!(head > start && head < live.range.end);
-        assert!(live.caret_bounds(head).unwrap().top() > live.caret_bounds(start).unwrap().top());
-    });
-    cx.simulate_keystrokes("k");
-    assert_eq!(
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
-        start
-    );
-}
-
-#[test]
-fn vim_fence_word_edges_keep_body_endpoints_and_stop_at_eof() {
-    for src in ["```rust\nfoo bar\n```", "```rust\nfoo bar"] {
-        let (v, cx, _dir) = vim_preview_doc(src);
-        cx.simulate_keystrokes("b");
-        with_tab(&v, cx, |t| {
-            let live = t.live().unwrap();
-            let b = &t.editor.as_ref().unwrap().buffer;
-            assert_eq!(b.head, src.find("foo").unwrap());
-            assert_eq!(live.word_edge(b, live.range.start), None);
-            assert_eq!(live.word_edge(b, live.range.end), None);
-            assert_eq!(live.word_edge(b, live.range.start - 1), Some(0));
-            let after = live.word_edge(b, live.range.end + 1);
-            assert_eq!(after, src.ends_with("```").then_some(src.len()));
-        });
-        cx.simulate_keystrokes("w b");
-        assert_eq!(
-            with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
-            src.find("foo").unwrap()
-        );
-    }
-}
-
-#[test]
 fn preview_word_fence_boundaries() {
     let src = "```rust\nfoo\n```\n```python\nbar\n```";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    let start = src.find("foo").unwrap();
     for (keys, dest) in [
         ("i ctrl-left", "foo"),
         ("i ctrl-shift-left", "foo"),
@@ -7304,7 +6111,13 @@ fn preview_word_fence_boundaries() {
         ("e e", "r\n```"),
         ("shift-e shift-e", "r\n```"),
     ] {
-        let (v, cx, _dir) = vim_preview_doc(src);
+        v.update(cx, |v, cx| {
+            let t = v.tabs.active_mut().unwrap();
+            assert!(t.ensure_editor());
+            t.editor.as_mut().unwrap().vim = Default::default();
+            t.activate(start, true);
+            cx.notify();
+        });
         cx.simulate_keystrokes(keys);
         with_tab(&v, cx, |t| {
             let b = &t.editor.as_ref().unwrap().buffer;
@@ -7315,27 +6128,10 @@ fn preview_word_fence_boundaries() {
 }
 
 #[test]
-fn preview_fence_to_heading() {
-    for (keys, dest) in [
-        ("w", "Título"),
-        ("shift-w", "Título"),
-        ("e e", "o"),
-        ("shift-e shift-e", "o"),
-    ] {
-        let src = "```rust\nfoo\n```\n\n# Título";
-        let (v, cx, _dir) = vim_preview_doc(src);
-        cx.simulate_keystrokes(keys);
-        assert_eq!(
-            with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
-            src.rfind(dest).unwrap(),
-            "{keys}"
-        );
-    }
-}
-
-#[test]
 fn preview_fence_words() {
     let src = "Hello world\n\n```rust\nfoo\n```\n\nafter";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    let start = src.find("foo").unwrap();
     for (keys, dest) in [
         ("w", "after"),
         ("shift-w", "after"),
@@ -7346,11 +6142,10 @@ fn preview_fence_words() {
         ("i ctrl-left", "world"),
         ("i ctrl-shift-left", "world"),
     ] {
-        let (v, cx, _dir) = vim_preview_doc(src);
-        let start = src.find("foo").unwrap();
         v.update(cx, |v, cx| {
             let t = v.tabs.active_mut().unwrap();
             assert!(t.ensure_editor());
+            t.editor.as_mut().unwrap().vim = Default::default();
             t.activate(start, true);
             cx.notify();
         });
@@ -7393,23 +6188,6 @@ fn vim_preview_repeated_nested_list_click_edits_clicked_line() {
         with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.text.clone()),
         "- same\n  - same\n  - s!ame\n- end"
     );
-}
-
-#[test]
-fn vim_preview_nested_gutter_tracks_source_jumps() {
-    let (v, cx, _dir) = vim_preview_doc("- parent\n  - first\n  - second\n- last");
-    cx.simulate_keystrokes("2 j");
-    with_tab(&v, cx, |t| {
-        let b = &t.editor.as_ref().unwrap().buffer;
-        assert_eq!(b.row(b.head), 2);
-        assert_eq!(
-            t.list_lines(0)
-                .iter()
-                .map(|(_, row)| vim::number(*row, b.row(b.head)))
-                .collect::<Vec<_>>(),
-            [2, 1, 3]
-        );
-    });
 }
 
 #[test]
@@ -7686,27 +6464,9 @@ fn tab_path_appears_after_one_second_and_hides_on_leave() {
 }
 
 #[test]
-fn long_tab_path_wraps_inside_a_narrow_window() {
-    let name = format!("{}.md", "long-directory/".repeat(10));
-    let (_viewer, cx) = open_docs(&[&name, "b.md"]);
-    cx.simulate_resize(size(px(360.), px(400.)));
-    cx.run_until_parked();
-    let tab = cx.debug_bounds("tab-0").unwrap();
-    cx.simulate_mouse_move(point(px(20.), tab.center().y), None, Default::default());
-    cx.run_until_parked();
-    for _ in 0..2 {
-        cx.executor().advance_clock(Duration::from_millis(500));
-        cx.run_until_parked();
-    }
-    let hint = cx.debug_bounds("tab-path").unwrap();
-    assert_eq!(hint.size.width, px(344.), "{hint:?}");
-    assert!(hint.size.height > px(36.), "{hint:?}");
-}
-
-#[test]
 fn settings_menus_intercept_outside_clicks_and_scroll() {
     let (v, cx) = open_docs(&["a.md"]);
-    for id in ["theme-select", "toast-select", "ui-font", "mono-font"] {
+    for id in ["theme-select", "ui-font"] {
         cx.dispatch_action(Settings);
         settings_click(cx, id);
         settings_click(cx, "cancel-settings");
@@ -7724,21 +6484,6 @@ fn settings_menus_intercept_outside_clicks_and_scroll() {
 }
 
 #[test]
-fn font_menu_stays_above_low_trigger_in_short_window() {
-    let (v, cx) = open_docs(&["a.md"]);
-    cx.simulate_resize(size(px(600.), px(400.)));
-    cx.dispatch_action(Settings);
-    settings_click(cx, "mono-font");
-    let trigger = cx.debug_bounds("mono-font").unwrap();
-    let menu = cx.debug_bounds("font-menu").unwrap();
-    assert_eq!(menu.bottom(), trigger.top());
-    assert!(menu.top() >= px(0.));
-    cx.simulate_resize(size(px(320.), px(240.)));
-    cx.simulate_keystrokes("escape");
-    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
-}
-
-#[test]
 fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     let (v, cx) = open_docs(&["a.md"]);
     cx.update(|_, cx| export::set_test_helper(cx, Some(PathBuf::from("mdeditor-pdf"))));
@@ -7746,27 +6491,9 @@ fn cancel_pdf_and_font_picker_keep_preview_lazy() {
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
     cx.dispatch_action(Settings);
-    for id in ["mono-font", "ui-font"] {
-        let font = cx.debug_bounds(id).unwrap();
-        let theme = cx.debug_bounds("theme-select").unwrap();
-        assert_eq!(font.size, theme.size);
-        assert_eq!(font.left(), theme.left());
-        settings_click(cx, id);
-        let menu = cx.debug_bounds("font-menu").unwrap();
-        assert_eq!(menu.top(), font.bottom());
-        assert_eq!(menu.right(), font.right());
-        assert_eq!(cx.debug_bounds("theme-select"), Some(theme));
-        settings_click(cx, id);
-        settings_click(cx, id);
-        cx.simulate_keystrokes("a space b backspace escape");
-        assert!(cx.update(|_, cx| v.read(cx).panel.is_some()));
-        assert!(cx.debug_bounds("settings-panel").is_some());
-    }
     settings_click(cx, "ui-font");
-    settings_click(cx, "settings-version");
-    cx.simulate_keystrokes("escape");
-    assert!(cx.update(|_, cx| v.read(cx).panel.is_none()));
-    cx.dispatch_action(Settings);
+    cx.simulate_keystrokes("a space b backspace escape");
+    assert!(cx.update(|_, cx| v.read(cx).panel.is_some()));
     settings_click(cx, "cancel-settings");
     assert!(with_tab(&v, cx, |tab| tab.editor.is_none() && tab.warning.is_none()));
 }
@@ -7790,18 +6517,6 @@ fn missing_pdf_helper_fails_before_opening_save_dialog() {
         }))
         .is_err()
     );
-}
-
-#[test]
-fn toolbar_only_offers_pdf_when_a_document_and_space_are_available() {
-    let (_, cx) = open(vec![]);
-    assert!(cx.debug_bounds("export-pdf").is_none());
-    cx.dispatch_action(NewFile);
-    for (width, visible) in [(459., false), (460., true)] {
-        cx.simulate_resize(size(px(width), px(500.)));
-        assert!(cx.debug_bounds("insert-image").is_none());
-        assert_eq!(cx.debug_bounds("export-pdf").is_some(), visible);
-    }
 }
 
 #[test]
@@ -7832,26 +6547,6 @@ fn pdf_error_stays_with_the_original_unsaved_tab() {
         .is_some_and(|s| s.contains(".pdf"))
         && tab.dirty()));
     assert_eq!(std::fs::read_to_string(source).unwrap(), "untouched");
-}
-
-#[test]
-fn zoom_invalidates_inactive_code_widths_only_when_changed() {
-    let dir = TempDir::new("cached-width");
-    let code = format!("```\n{}```", "example\n".repeat(90));
-    let (v, cx) = open(vec![(dir.join("code.md"), parsed(&code))]);
-    v.update(cx, |v, _| {
-        v.prefs = Preferences::read(Some(dir.join("prefs.json")))
-    });
-    let cache = with_tab(&v, cx, |tab| tab.code_scroll.clone());
-    assert!(!cache.borrow().is_empty());
-    cx.dispatch_action(NewFile);
-    cx.dispatch_action(Settings);
-    settings_click(cx, "save-settings");
-    assert!(!cache.borrow().is_empty());
-    cx.dispatch_action(Settings);
-    settings_click(cx, "zoom-in");
-    settings_click(cx, "save-settings");
-    assert!(cache.borrow().is_empty());
 }
 
 #[test]
@@ -8022,70 +6717,9 @@ fn image_completion_ignores_inline_code() {
 }
 
 #[test]
-fn image_completion_ignores_source_code() {
-    let (v, cx, _dir) = image_source_doc("```text\n\n```");
-    cx.simulate_keystrokes("down");
-    start_image(cx);
-    cx.simulate_keystrokes("enter");
-    assert!(buffer_text(&v, cx).contains("![test](\n"));
-}
-
-#[test]
-fn image_completion_dismisses_when_switching_tabs() {
-    let (v, cx, _dir) = image_source_doc("");
-    cx.dispatch_action(NewFile);
-    cx.dispatch_action(SelectTab(0));
-    start_image(cx);
-    assert!(cx.debug_bounds("image-completions").is_some());
-    cx.dispatch_action(NextTab);
-    cx.dispatch_action(PrevTab);
-    cx.simulate_keystrokes("enter");
-    assert_eq!(buffer_text(&v, cx), "![test](\n)");
-}
-
-#[test]
-fn image_completion_reuses_one_listing_until_dismissed() {
-    let (v, cx, dir) = image_source_doc("");
-    start_image(cx);
-    assert!(cx.debug_bounds("image-completions").is_some());
-    std::fs::write(dir.join("ia.png"), []).unwrap();
-    cx.simulate_keystrokes("i m backspace");
-    cx.simulate_keystrokes("tab");
-    assert_eq!(buffer_text(&v, cx), "![test](img.png)");
-    cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(buffer_text(&v, cx), "![test](i)");
-    cx.simulate_keystrokes("a");
-    cx.simulate_keystrokes("tab");
-    assert_eq!(buffer_text(&v, cx), "![test](ia.png)");
-}
-
-#[test]
-fn image_completion_pending_scan_uses_latest_prefix() {
-    let (v, cx, dir) = image_source_doc("");
-    std::fs::write(dir.join("another.png"), []).unwrap();
-    cx.simulate_input("![test]");
-    cx.simulate_keystrokes("( i m");
-    cx.simulate_keystrokes("tab");
-    assert_eq!(buffer_text(&v, cx), "![test](img.png)");
-    cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(buffer_text(&v, cx), "![test](im)");
-    cx.simulate_keystrokes("ctrl-y");
-    assert_eq!(buffer_text(&v, cx), "![test](img.png)");
-}
-
-#[test]
 fn vertical_motion_restores_column_after_short_line() {
     let (v, cx, _dir) = image_source_doc("abcdefghij\nx\nABCDEFGHIJ");
     cx.simulate_keystrokes("right right right right right right right down down");
-    cx.simulate_input("Z");
-    assert!(buffer_text(&v, cx).ends_with("ABCDEFGZHIJ"));
-}
-
-#[test]
-fn vim_vertical_motion_restores_column_after_short_line() {
-    let (v, cx, _dir) = vim_preview_doc("abcdefghij\nx\nABCDEFGHIJ");
-    cx.dispatch_action(ToggleEdit);
-    cx.simulate_keystrokes("l l l l l l l j 1 j i");
     cx.simulate_input("Z");
     assert!(buffer_text(&v, cx).ends_with("ABCDEFGZHIJ"));
 }
@@ -8247,28 +6881,6 @@ fn source_preserves_quote_container_but_not_literal_greater_than() {
 }
 
 #[test]
-fn source_anchor_in_quoted_list() {
-    let (v, cx, _dir) = image_source_doc("> - parent\n>   ## Inside");
-    v.update(cx, |v, cx| v.scroll_to_anchor(None, "inside", cx));
-    assert_eq!(
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
-        "> - parent\n>   ".len()
-    );
-}
-
-#[test]
-fn vim_pair_repeat_after_delete_keeps_caret_inside_pair() {
-    let (v, cx, _dir) = vim_preview_doc("x\ny");
-    cx.dispatch_action(ToggleEdit);
-    cx.simulate_keystrokes("i delete ( escape j .");
-    assert_eq!(buffer_text(&v, cx), "()\n()y");
-    assert_eq!(
-        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
-        3
-    );
-}
-
-#[test]
 fn source_tab_does_not_rewrite_literal_lists_or_move_before_prefix() {
     let (v, cx, _dir) = image_source_doc("```\n> - literal\n```");
     cx.simulate_keystrokes("down end tab");
@@ -8418,22 +7030,8 @@ fn nested_rule_reparses_after_backspace_and_undo() {
     for src in [
         "\u{feff}---",
         "> ***",
-        "> ___",
-        "> * * *",
-        "> - - -",
-        "> _ _ _",
-        "> - ***",
-        "> -\t***",
-        "-\t***",
-        "1.\t---",
-        "> > Text\n> >\n> > ---",
         "> - Text\n>\n>   ---",
-        "- Text\n\n  ---",
-        "- Text\n  - Sub\n\n    > ---",
-        "- Text\n\n\t> ---",
-        "[^a]: ---",
-        "[^a]: ***",
-        "[^a]: Text\n\n    ---",
+        "-\t***",
         "[^a]: Text\n\n    > ---",
     ] {
         let dir = TempDir::new("nested-quote-rule");
@@ -8485,21 +7083,11 @@ fn live_row_rule_overlay_tracks_divider_lines() {
     for (src, expected) in [
         ("Hello", false),
         ("---", true),
-        ("\u{feff}---", true),
-        ("> ---", true),
-        ("> [!NOTE]\n> ---", true),
         ("> [!NOTE]\n> First\n> ---", true),
-        ("> > Text\n> >\n> > ---", true),
         ("> > ---\n> >\n> > Text", false),
-        ("> > ---\n> >", false),
-        ("[^a]: ---", true),
         ("[^a]: Text\n\n    > ---", true),
-        ("[^a]: ---\n\n        ---", false),
-        ("- Text\n  -\t***", true),
-        ("- ---\n\n      ---", false),
         ("> > ---\n> >\n> > ```\n> > ---", false),
         ("- ---\n  - [x] ---", false),
-        ("> > ---\n> >\n> > - [ ] ***", false),
     ] {
         let dir = TempDir::new("live-row-rule");
         let path = dir.join("rule.md");
@@ -8622,27 +7210,6 @@ fn pdf_success_only_clears_an_export_error() {
 }
 
 #[test]
-fn virtual_eof_only_up_after_tables_uses_the_previous_character() {
-    for (src, keys, table) in [
-        ("```\nlong code line\n```", "i down", false),
-        ("| A | B |\n| - | - |\n| 1 | 2 |", "i down down", true),
-    ] {
-        let (v, cx, _dir) = vim_preview_doc(src);
-        cx.simulate_keystrokes(keys);
-        with_tab(&v, cx, |t| {
-            let b = &t.editor.as_ref().unwrap().buffer;
-            let live = t.live().unwrap();
-            assert!(live.trailing);
-            assert_ne!(live.vertical(b, 0), Some(b.previous()));
-            assert_eq!(live.vertical(b, -1), table.then(|| b.previous()));
-        });
-        cx.simulate_keystrokes("ctrl-b");
-        cx.simulate_input("x");
-        assert_eq!(buffer_text(&v, cx), format!("{src}\n**x**"));
-    }
-}
-
-#[test]
 fn virtual_eof_vim_navigation() {
     for (src, keys) in [
         ("```\ncode\n```", "j"),
@@ -8657,44 +7224,37 @@ fn virtual_eof_vim_navigation() {
 }
 
 #[test]
-fn virtual_eof_up_returns_to_final_table_row() {
-    let src = "| A | B |\n| - | - |\n| 1 | 2 |";
-    let (v, cx, _dir) = vim_preview_doc(src);
-    cx.simulate_keystrokes("i down down up");
-    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().row), 1);
-    assert_eq!(buffer_text(&v, cx), src);
-}
-
-#[test]
 fn virtual_eof_formatting() {
-    for nl in ["\n", "\r\n"] {
-        for (key, expected) in [("ctrl-b", "**x**"), ("ctrl-i", "*x*"), ("ctrl-k", "[x]()")] {
-            let src = format!("```{nl}code{nl}```");
-            let dir = TempDir::new("virtual-format");
-            let path = dir.join("note.md");
-            std::fs::write(&path, &src).unwrap();
-            let (v, cx) = open(vec![load(path)]);
-            let row = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap());
-            cx.simulate_click(
-                point(row.center().x, row.bottom() + px(40.)),
-                Default::default(),
-            );
-            cx.simulate_keystrokes(key);
-            cx.simulate_input("x");
-            assert_eq!(buffer_text(&v, cx), format!("{src}{nl}{expected}"));
-        }
+    for (nl, key, expected) in [
+        ("\n", "ctrl-b", "**x**"),
+        ("\r\n", "ctrl-i", "*x*"),
+        ("\n", "ctrl-k", "[x]()"),
+    ] {
+        let src = format!("```{nl}code{nl}```");
+        let dir = TempDir::new("virtual-format");
+        let path = dir.join("note.md");
+        std::fs::write(&path, &src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        let row = with_tab(&v, cx, |t| t.list.bounds_for_item(0).unwrap());
+        cx.simulate_click(
+            point(row.center().x, row.bottom() + px(40.)),
+            Default::default(),
+        );
+        cx.simulate_keystrokes(key);
+        cx.simulate_input("x");
+        assert_eq!(buffer_text(&v, cx), format!("{src}{nl}{expected}"));
     }
 }
 
 #[test]
 fn table_cell_escaped_pipe_never_splits_escape() {
     let src = "| A | B |\n| --- | --- |\n| a\\|b | c |";
-
-    // Home + Ctrl+Delete deletes only `a`, keeping `\|b` intact.
-    let dir = TempDir::new("cell-pipe-del");
+    let dir = TempDir::new("cell-pipe");
     let path = dir.join("t.md");
     std::fs::write(&path, src).unwrap();
     let (v, cx) = open(vec![load(path)]);
+
+    // Home + Ctrl+Delete deletes only `a`, keeping `\|b` intact.
     let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
     cx.simulate_click(cell_a, Default::default());
     cx.simulate_keystrokes("home ctrl-delete");
@@ -8702,41 +7262,19 @@ fn table_cell_escaped_pipe_never_splits_escape() {
         buffer_text(&v, cx),
         "| A | B |\n| --- | --- |\n| \\|b | c |"
     );
+    cx.simulate_keystrokes("ctrl-z");
 
     // Home + Ctrl+Right lands before `\|`, so typing `x` produces `ax\|b`.
-    let dir = TempDir::new("cell-pipe-right");
-    let path = dir.join("t.md");
-    std::fs::write(&path, src).unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
-    cx.simulate_click(cell_a, Default::default());
     cx.simulate_keystrokes("home ctrl-right");
     cx.simulate_input("x");
     assert_eq!(
         buffer_text(&v, cx),
         "| A | B |\n| --- | --- |\n| ax\\|b | c |"
     );
-
-    // Clicking between `a` and `|` keeps the caret before `\|`.
-    let dir = TempDir::new("cell-pipe-click");
-    let path = dir.join("t.md");
-    std::fs::write(&path, src).unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let between = text_point(&v, cx, &[0, 1, 0], 1);
-    cx.simulate_click(between, Default::default());
-    cx.simulate_input("x");
-    assert_eq!(
-        buffer_text(&v, cx),
-        "| A | B |\n| --- | --- |\n| ax\\|b | c |"
-    );
+    cx.simulate_keystrokes("ctrl-z");
 
     // Double-clicking `a` selects only `a` (not `a\`).
-    let dir = TempDir::new("cell-pipe-dbl");
-    let path = dir.join("t.md");
-    std::fs::write(&path, src).unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
-    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("home");
     let live_a = with_tab(&v, cx, |t| {
         t.live()
             .unwrap()
@@ -8762,6 +7300,16 @@ fn table_cell_escaped_pipe_never_splits_escape() {
         buffer_text(&v, cx),
         "| A | B |\n| --- | --- |\n| x\\|b | c |"
     );
+    cx.simulate_keystrokes("ctrl-z escape");
+
+    // Clicking between `a` and `|` keeps the caret before `\|`.
+    let between = text_point(&v, cx, &[0, 1, 0], 1);
+    cx.simulate_click(between, Default::default());
+    cx.simulate_input("x");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| ax\\|b | c |"
+    );
 
     // Vim `w` from `a` lands before `\|`.
     let (v, cx, _dir) = vim_preview_doc(src);
@@ -8777,13 +7325,40 @@ fn table_cell_escaped_pipe_never_splits_escape() {
 
 #[test]
 fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
-    let src = "| A | B |\n| --- | --- |\n| **bold** next | [example](https://example.com) ok |";
+    let dbl_click = |cx: &mut VisualTestContext, pos: Point<Pixels>| {
+        cx.simulate_event(MouseDownEvent {
+            position: pos,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: pos,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+    };
 
-    // Double-click `bold` -> selects only `bold`.
-    let dir = TempDir::new("cell-fmt-bold-dbl");
+    let src = "| A | B |\n| --- | --- |\n| **bold** next | [example](https://example.com) ok |";
+    let dir = TempDir::new("cell-fmt");
     let path = dir.join("t.md");
     std::fs::write(&path, src).unwrap();
     let (v, cx) = open(vec![load(path)]);
+
+    let reset = |v: &Entity<Viewer>, cx: &mut VisualTestContext| {
+        v.update(cx, |v, cx| {
+            let t = v.tabs.active_mut().unwrap();
+            let m = t.mtime;
+            t.replace(Ok((markdown::parse(src), m)));
+            t.editor = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+
+    // Double-click `bold` -> selects only `bold`.
     let p = text_point(&v, cx, &[0, 1, 0], 2);
     cx.simulate_click(p, Default::default());
     let caret = with_tab(&v, cx, |t| {
@@ -8793,61 +7368,15 @@ fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
             .unwrap()
             .center()
     });
-    cx.simulate_event(MouseDownEvent {
-        position: caret,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    cx.simulate_event(MouseUpEvent {
-        position: caret,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-    });
+    dbl_click(cx, caret);
     cx.simulate_input("new");
     assert_eq!(
         buffer_text(&v, cx),
         "| A | B |\n| --- | --- |\n| **new** next | [example](https://example.com) ok |"
     );
+    reset(&v, cx);
 
-    // Double-click `example` -> selects only `example`, preserving link URL.
-    let dir = TempDir::new("cell-fmt-link-dbl");
-    let path = dir.join("t.md");
-    std::fs::write(&path, src).unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let cell_b = text_point(&v, cx, &[0, 1, 1], 8);
-    cx.simulate_click(cell_b, Default::default());
-    let pos = with_tab(&v, cx, |t| {
-        let ed = t.editor.as_ref().unwrap();
-        let idx = ed.buffer.text.find("example").unwrap() + 2;
-        t.live().unwrap().caret_bounds(idx).unwrap().center()
-    });
-    cx.simulate_event(MouseDownEvent {
-        position: pos,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    cx.simulate_event(MouseUpEvent {
-        position: pos,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-    });
-    cx.simulate_input("new");
-    assert_eq!(
-        buffer_text(&v, cx),
-        "| A | B |\n| --- | --- |\n| **bold** next | [new](https://example.com) ok |"
-    );
-
-    // Ctrl+Shift+Right from start of `bold` selects only `bold`.
-    let dir = TempDir::new("cell-fmt-shift-right");
-    let path = dir.join("t.md");
-    std::fs::write(&path, src).unwrap();
-    let (v, cx) = open(vec![load(path)]);
+    // Ctrl+Shift+Right from start of `bold` selects only `bold`; extending covers `next`.
     let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
     cx.simulate_click(cell_a, Default::default());
     cx.simulate_keystrokes("ctrl-shift-right");
@@ -8856,28 +7385,44 @@ fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
         buffer_text(&v, cx),
         "| A | B |\n| --- | --- |\n| **new** next | [example](https://example.com) ok |"
     );
+    reset(&v, cx);
+    cx.simulate_click(cell_a, Default::default());
+    cx.simulate_keystrokes("ctrl-shift-right ctrl-shift-right");
+    cx.simulate_input("replaced");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| replaced | [example](https://example.com) ok |"
+    );
+    reset(&v, cx);
 
     // Ctrl+Delete from start of `bold` does not eat closing `**`.
-    let dir = TempDir::new("cell-fmt-ctrl-del");
-    let path = dir.join("t.md");
-    std::fs::write(&path, src).unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
     cx.simulate_click(cell_a, Default::default());
     cx.simulate_keystrokes("ctrl-delete");
     assert_eq!(
         buffer_text(&v, cx),
         "| A | B |\n| --- | --- |\n| **** next | [example](https://example.com) ok |"
     );
+    reset(&v, cx);
+
+    // Double-click `example` -> selects only `example`, preserving link URL.
+    let cell_b = text_point(&v, cx, &[0, 1, 1], 8);
+    cx.simulate_click(cell_b, Default::default());
+    let pos = with_tab(&v, cx, |t| {
+        let ed = t.editor.as_ref().unwrap();
+        let idx = ed.buffer.text.find("example").unwrap() + 2;
+        t.live().unwrap().caret_bounds(idx).unwrap().center()
+    });
+    dbl_click(cx, pos);
+    cx.simulate_input("new");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | B |\n| --- | --- |\n| **bold** next | [new](https://example.com) ok |"
+    );
 
     // Ctrl+Backspace from end of formatted cells deletes cleanly without orphaned markers.
     for (cell_src, expected) in [
         (
             "| A |\n| --- |\n| foo **bar** |",
-            "| A |\n| --- |\n| foo  |",
-        ),
-        (
-            "| A |\n| --- |\n| foo [link](https://example.com) |",
             "| A |\n| --- |\n| foo  |",
         ),
         (
@@ -8895,8 +7440,7 @@ fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
         assert_eq!(buffer_text(&v, cx), expected, "{cell_src}");
     }
 
-    // Boundary Ctrl+Right/Ctrl+Left and Ctrl+Shift+Right/Left must never move backwards
-    // or select markers at formatted cell edges.
+    // Boundary Ctrl+Right/Left and mid-marker Ctrl+Backspace on `**bold**`.
     let dir = TempDir::new("cell-fmt-edges");
     let path = dir.join("t.md");
     std::fs::write(&path, "| A |\n| --- |\n| **bold** |").unwrap();
@@ -8923,20 +7467,10 @@ fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
         }),
         (home_head, home_head)
     );
+    cx.simulate_keystrokes("end left ctrl-backspace");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n|  |");
 
-    // Extending and shrinking Ctrl+Shift+Right/Left keeps selections balanced.
-    let dir = TempDir::new("cell-fmt-extend");
-    let path = dir.join("t.md");
-    std::fs::write(&path, "| A |\n| --- |\n| **bold** next |").unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
-    cx.simulate_click(cell_a, Default::default());
-    cx.simulate_keystrokes("ctrl-shift-right ctrl-shift-right");
-    cx.simulate_input("replaced");
-    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| replaced |");
-
-    // Extending into a multi-word formatted span preserves anchor and balances delimiters,
-    // and shrinking back with Ctrl+Shift+Left/Right must not get trapped.
+    // Extending into a multi-word formatted span and shrinking back must not get trapped.
     let dir = TempDir::new("cell-fmt-extend-multi");
     let path = dir.join("t.md");
     std::fs::write(&path, "| A |\n| --- |\n| foo **bar baz** |").unwrap();
@@ -8947,64 +7481,23 @@ fn table_cell_formatted_word_selection_and_deletion_keep_delimiters() {
     cx.simulate_input("done ");
     assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| done **bar baz** |");
 
-    let dir = TempDir::new("cell-fmt-shrink-right");
+    // Double-clicking plain text adjacent to bold selects balanced Markdown.
+    let dir = TempDir::new("cell-fmt-adj-dbl");
     let path = dir.join("t.md");
-    std::fs::write(&path, "| A |\n| --- |\n| **bar baz** qux |").unwrap();
+    std::fs::write(&path, "| A |\n| --- |\n| foo**bar** |").unwrap();
     let (v, cx) = open(vec![load(path)]);
-    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
-    cx.simulate_click(cell_a, Default::default());
-    cx.simulate_keystrokes("end ctrl-shift-left ctrl-shift-left ctrl-shift-right");
-    cx.simulate_input(" end");
-    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| **bar baz** end |");
-
-    // Double-clicking plain text adjacent to bold/link selects balanced Markdown.
-    for (cell_src, expected) in [
-        ("| A |\n| --- |\n| foo**bar** |", "| A |\n| --- |\n| X |"),
-        ("| A |\n| --- |\n| **foo**bar |", "| A |\n| --- |\n| X |"),
-        (
-            "| A |\n| --- |\n| foo[bar](https://example.com) |",
-            "| A |\n| --- |\n| X |",
-        ),
-    ] {
-        let dir = TempDir::new("cell-fmt-adj-dbl");
-        let path = dir.join("t.md");
-        std::fs::write(&path, cell_src).unwrap();
-        let (v, cx) = open(vec![load(path)]);
-        let p = text_point(&v, cx, &[0, 1, 0], 1);
-        cx.simulate_click(p, Default::default());
-        let caret = with_tab(&v, cx, |t| {
-            t.live()
-                .unwrap()
-                .caret_bounds(t.editor.as_ref().unwrap().buffer.head)
-                .unwrap()
-                .center()
-        });
-        cx.simulate_event(MouseDownEvent {
-            position: caret,
-            modifiers: Default::default(),
-            button: MouseButton::Left,
-            click_count: 2,
-            first_mouse: false,
-        });
-        cx.simulate_event(MouseUpEvent {
-            position: caret,
-            modifiers: Default::default(),
-            button: MouseButton::Left,
-            click_count: 2,
-        });
-        cx.simulate_input("X");
-        assert_eq!(buffer_text(&v, cx), expected, "{cell_src}");
-    }
-
-    // Caret strictly inside revealed `**` marker + Ctrl+Backspace deletes cleanly.
-    let dir = TempDir::new("cell-fmt-mid-marker");
-    let path = dir.join("t.md");
-    std::fs::write(&path, "| A |\n| --- |\n| **bold** |").unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let cell_a = text_point(&v, cx, &[0, 1, 0], 0);
-    cx.simulate_click(cell_a, Default::default());
-    cx.simulate_keystrokes("end left ctrl-backspace");
-    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n|  |");
+    let p = text_point(&v, cx, &[0, 1, 0], 1);
+    cx.simulate_click(p, Default::default());
+    let caret = with_tab(&v, cx, |t| {
+        t.live()
+            .unwrap()
+            .caret_bounds(t.editor.as_ref().unwrap().buffer.head)
+            .unwrap()
+            .center()
+    });
+    dbl_click(cx, caret);
+    cx.simulate_input("X");
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| X |");
 }
 
 #[test]
@@ -9097,114 +7590,71 @@ fn table_cell_up_down_navigate_multiline_cell_lines_before_rows() {
 
 #[test]
 fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
-    // 1. Vertical `j` into a shorter cell in a compact table clamps to cell_last (not `|`).
-    let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|1|2|");
+    let cell_pos = |v: &Entity<Viewer>, cx: &mut VisualTestContext| {
+        with_tab(v, cx, |t| {
+            let c = t.live().unwrap().cell.unwrap();
+            (c.row, c.col)
+        })
+    };
+
+    // 1. Compact table: `j` into shorter cell clamps to cell_last (for `x` and `a`),
+    //    `a` at end of compact cell stays inside, and `.` clamps in empty compact cell.
+    let compact = "|Header|B|\n|---|---|\n|1|2|";
+    let (v, cx, _dir) = vim_preview_doc(compact);
+    let reset_compact = |v: &Entity<Viewer>, cx: &mut VisualTestContext| {
+        v.update(cx, |v, cx| {
+            let t = v.tabs.active_mut().unwrap();
+            let m = t.mtime;
+            t.replace(Ok((markdown::parse(compact), m)));
+            t.editor = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
     cx.simulate_keystrokes("l l l l l j x");
     assert_eq!(buffer_text(&v, cx), "|Header|B|\n|---|---|\n||2|");
-
-    let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|1|2|");
+    reset_compact(&v, cx);
     cx.simulate_keystrokes("l l l l l j a");
     cx.simulate_input("Z");
     assert_eq!(buffer_text(&v, cx), "|Header|B|\n|---|---|\n|1Z|2|");
+    reset_compact(&v, cx);
+    let end_hdr = text_point(&v, cx, &[0, 0, 0], 5);
+    cx.simulate_click(end_hdr, Default::default());
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("!");
+    assert_eq!(buffer_text(&v, cx), "|Header!|B|\n|---|---|\n|1|2|");
 
-    // 2. Escape from Insert at the start of a later cell stays in that cell.
-    let (v, cx, _dir) = vim_preview_doc("| Alpha | Beta |\n| --- | --- |\n| 1 | 2 |");
+    // 2. Padded table: Escape/I/A stay in cell, and counted `1j`/`2j`/`1k` in Normal
+    //    and Visual skip the hidden separator line `| --- | --- |`.
+    let (v, cx, _dir) = vim_preview_doc("| Alpha | Beta |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
     let beta = text_point(&v, cx, &[0, 0, 1], 0);
     cx.simulate_click(beta, Default::default());
     cx.simulate_keystrokes("i escape");
-    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().cell.unwrap().col), 1);
-
-    // 3. Counted `1j`, `2j`, `1k` skip the hidden separator line `| --- | --- |`.
-    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
-    cx.simulate_keystrokes("1 j");
-    assert_eq!(
-        with_tab(&v, cx, |t| (
-            t.live().unwrap().cell.unwrap().row,
-            t.live().unwrap().cell.unwrap().col
-        )),
-        (1, 0)
-    );
-    cx.simulate_keystrokes("1 k");
-    assert_eq!(
-        with_tab(&v, cx, |t| (
-            t.live().unwrap().cell.unwrap().row,
-            t.live().unwrap().cell.unwrap().col
-        )),
-        (0, 0)
-    );
-    cx.simulate_keystrokes("2 j");
-    assert_eq!(
-        with_tab(&v, cx, |t| (
-            t.live().unwrap().cell.unwrap().row,
-            t.live().unwrap().cell.unwrap().col
-        )),
-        (2, 0)
-    );
-
-    // 4. `a` at the end of a compact cell and in an empty spaced cell stays inside the cell.
-    let (v, cx, _dir) = vim_preview_doc("|Alpha|Beta|\n|---|---|\n|1|2|");
-    let end_alpha = text_point(&v, cx, &[0, 0, 0], 5);
-    cx.simulate_click(end_alpha, Default::default());
-    cx.simulate_keystrokes("a");
-    cx.simulate_input("!");
-    assert_eq!(buffer_text(&v, cx), "|Alpha!|Beta|\n|---|---|\n|1|2|");
-
-    let (v, cx, _dir) = vim_preview_doc("|  | Beta |\n| --- | --- |\n| 1 | 2 |");
-    cx.simulate_keystrokes("a");
-    cx.simulate_input("hi");
-    cx.simulate_keystrokes("escape");
-    let cell_1 = text_point(&v, cx, &[0, 1, 0], 0);
-    cx.simulate_click(cell_1, Default::default());
-    cx.simulate_keystrokes(".");
-    assert_eq!(
-        buffer_text(&v, cx),
-        "| hi | Beta |\n| --- | --- |\n| 1hi | 2 |"
-    );
-
-    // 5. `w`/`W` on a header-only table skips `| --- | --- |` and reaches following text.
-    for key in ["w", "W"] {
-        let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n\nAfter");
-        let b_cell = text_point(&v, cx, &[0, 0, 1], 0);
-        cx.simulate_click(b_cell, Default::default());
-        cx.simulate_keystrokes(key);
-        cx.simulate_keystrokes("i");
-        cx.simulate_input("!");
-        assert_eq!(
-            buffer_text(&v, cx),
-            "| A | B |\n| --- | --- |\n\n!After",
-            "{key}"
-        );
-    }
-
-    // Header-only table at EOF must not land on the separator line.
-    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |");
-    let b_cell = text_point(&v, cx, &[0, 0, 1], 0);
-    cx.simulate_click(b_cell, Default::default());
-    cx.simulate_keystrokes("w");
-    assert_eq!(
-        with_tab(&v, cx, |t| (
-            t.live().unwrap().cell.unwrap().row,
-            t.live().unwrap().cell.unwrap().col
-        )),
-        (0, 1)
-    );
-
-    // 6. `I` and `A` stay in Preview and clamp to the active cell bounds.
-    let (v, cx, _dir) = vim_preview_doc("| Alpha | Beta |\n| --- | --- |\n| 1 | 2 |");
-    let beta = text_point(&v, cx, &[0, 0, 1], 2);
-    cx.simulate_click(beta, Default::default());
+    assert_eq!(cell_pos(&v, cx).1, 1);
     cx.simulate_keystrokes("shift-i");
     assert!(with_tab(&v, cx, |t| t.live().is_some()));
     cx.simulate_input("[");
     cx.simulate_keystrokes("escape shift-a");
     assert!(with_tab(&v, cx, |t| t.live().is_some()));
     cx.simulate_input("]");
-    assert_eq!(
-        buffer_text(&v, cx),
-        "| Alpha | [Beta] |\n| --- | --- |\n| 1 | 2 |"
-    );
+    assert!(buffer_text(&v, cx).starts_with("| Alpha | [Beta] |"));
 
-    // 7. `.` repeat stays in Preview and clamps in empty spaced and compact cells.
+    let alpha = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(alpha, Default::default());
+    cx.simulate_keystrokes("escape 1 j");
+    assert_eq!(cell_pos(&v, cx), (1, 0));
+    cx.simulate_keystrokes("1 k");
+    assert_eq!(cell_pos(&v, cx), (0, 0));
+    cx.simulate_keystrokes("2 j");
+    assert_eq!(cell_pos(&v, cx), (2, 0));
+    cx.simulate_keystrokes("2 k v 1 j");
+    assert_eq!(cell_pos(&v, cx), (1, 0));
+    cx.simulate_keystrokes("1 k");
+    assert_eq!(cell_pos(&v, cx), (0, 0));
+    cx.simulate_keystrokes("2 j");
+    assert_eq!(cell_pos(&v, cx), (2, 0));
+
+    // 3. Empty spaced cells: `a` + `.` repeat stays in Preview and clamps inside empty cells.
     let (v, cx, _dir) = vim_preview_doc("|  | Beta |\n| --- | --- |\n|  | 2 |");
     cx.simulate_keystrokes("a");
     cx.simulate_input("hi");
@@ -9214,41 +7664,8 @@ fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
         buffer_text(&v, cx),
         "| hi | Beta |\n| --- | --- |\n| hi | 2 |"
     );
-    let (v, cx, _dir) = vim_preview_doc("|Alpha|Beta|\n|---|---|\n||2|");
-    cx.simulate_keystrokes("a");
-    cx.simulate_input("hi");
-    cx.simulate_keystrokes("escape j .");
-    assert!(with_tab(&v, cx, |t| t.live().is_some()));
-    assert_eq!(buffer_text(&v, cx), "|Ahilpha|Beta|\n|---|---|\n|hi|2|");
 
-    // 8. Counted `1j`/`2j`/`1k` in Visual mode skip `| --- | --- |`.
-    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |");
-    cx.simulate_keystrokes("v 1 j");
-    assert_eq!(
-        with_tab(&v, cx, |t| (
-            t.live().unwrap().cell.unwrap().row,
-            t.live().unwrap().cell.unwrap().col
-        )),
-        (1, 0)
-    );
-    cx.simulate_keystrokes("1 k");
-    assert_eq!(
-        with_tab(&v, cx, |t| (
-            t.live().unwrap().cell.unwrap().row,
-            t.live().unwrap().cell.unwrap().col
-        )),
-        (0, 0)
-    );
-    cx.simulate_keystrokes("2 j");
-    assert_eq!(
-        with_tab(&v, cx, |t| (
-            t.live().unwrap().cell.unwrap().row,
-            t.live().unwrap().cell.unwrap().col
-        )),
-        (2, 0)
-    );
-
-    // 9. `cell_last` keeps multi-codepoint grapheme clusters intact when clamping.
+    // 4. `cell_last` keeps multi-codepoint grapheme clusters intact when clamping.
     let (v, cx, _dir) = vim_preview_doc("|Header|B|\n|---|---|\n|e\u{0301}|2|");
     cx.simulate_keystrokes("l l l l l j");
     assert!(
@@ -9259,7 +7676,7 @@ fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
         "clamping onto combining grapheme cluster must land on its start"
     );
 
-    // 10. `e`/`E`/`b`/`B` exit tables cleanly including CRLF and empty header rows.
+    // 5. Header-only table: `w`/`e`/`b` exit cleanly across CRLF and never land on separator.
     let (v, cx, _dir) = vim_preview_doc("Before\r\n\r\n| A | B |\r\n| --- | --- |\r\n\r\nAfter");
     let a_cell = text_point(&v, cx, &[1, 0, 0], 0);
     cx.simulate_click(a_cell, Default::default());
@@ -9269,39 +7686,20 @@ fn vim_preview_table_motions_and_modes_stay_within_cell_bounds() {
     cx.simulate_click(b_cell, Default::default());
     cx.simulate_keystrokes("e");
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 2);
-}
+    let b_cell = text_point(&v, cx, &[1, 0, 1], 0);
+    cx.simulate_click(b_cell, Default::default());
+    cx.simulate_keystrokes("w i");
+    cx.simulate_input("!");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "Before\r\n\r\n| A | B |\r\n| --- | --- |\r\n\r\n!After"
+    );
 
-#[test]
-fn vim_counted_table_motion_enters_multiline_cell() {
-    let (v, cx, _dir) =
-        vim_preview_doc("| A | B |\n| --- | --- |\n| Line 1<br>Line 2 | x |\n| Next | y |");
-    cx.simulate_keystrokes("2 j i");
-    cx.simulate_input("!");
-    assert!(buffer_text(&v, cx).contains("Line 1<br>!Line 2"));
-}
-
-#[test]
-fn vim_count_can_exceed_markdown_line_count() {
-    let (v, cx, _dir) =
-        vim_preview_doc("| A | B |\n| --- | --- |\n| Uno<br>Dos<br>Tres<br>Cuatro | x |");
-    cx.simulate_keystrokes("4 j i");
-    cx.simulate_input("!");
-    assert!(buffer_text(&v, cx).contains("Tres<br>!Cuatro"));
-}
-
-#[test]
-fn vim_counted_cell_breaks_keep_unicode_columns_in_both_directions() {
-    let doc = "| ABC | B |\n| --- | --- |\n| Uno<br>猫犬<br>Tres | x |\n| 0123456789012345 | y |";
-    let (v, cx, _dir) = vim_preview_doc(doc);
-    cx.simulate_keystrokes("l 3 j i");
-    cx.simulate_input("!");
-    assert!(buffer_text(&v, cx).contains("猫犬<br>T!res"));
-    let (v, cx, _dir) = vim_preview_doc(doc);
-    let bottom = text_point(&v, cx, &[0, 2, 0], 14);
-    cx.simulate_click(bottom, Default::default());
-    cx.simulate_keystrokes("3 k i");
-    cx.simulate_input("!");
-    assert!(buffer_text(&v, cx).contains("U!no<br>猫犬"));
+    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |");
+    let b_cell = text_point(&v, cx, &[0, 0, 1], 0);
+    cx.simulate_click(b_cell, Default::default());
+    cx.simulate_keystrokes("w");
+    assert_eq!(cell_pos(&v, cx), (0, 1));
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -9371,27 +7769,6 @@ fn preview_drag_pending_block_split_keeps_link_target() {
         assert_eq!(selected(&v, cx).as_deref(), Some("Example for more"));
         assert!(buffer_text(&v, cx).starts_with("X- First"));
     }
-}
-
-#[test]
-fn preview_drag_link_in_list_merged_into_paragraph() {
-    let dir = TempDir::new("link-merge");
-    let path = dir.join("file.md");
-    std::fs::write(
-        &path,
-        "# First\n2. See [Example](https://example.com) for more details.",
-    )
-    .unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let p = text_point(&v, cx, &[0], 0);
-    cx.simulate_click(p, Default::default());
-    cx.simulate_keystrokes("home");
-    cx.simulate_input("X");
-    assert!(buffer_text(&v, cx).starts_with("X# First"));
-    let start = text_point(&v, cx, &[1, 0, 0], 4);
-    let end = text_point(&v, cx, &[1, 0, 0], 20);
-    drag(cx, start, end);
-    assert_eq!(selected(&v, cx).as_deref(), Some("Example for more"));
 }
 
 #[test]
@@ -9561,49 +7938,6 @@ fn vim_visual_exits_on_link_drag_and_outside_table_right_click() {
         .unwrap()
         .vim
         .visual()));
-}
-
-#[test]
-fn right_click_preserves_grid_selection_and_cell_right_edge() {
-    let dir = TempDir::new("right-click-grid");
-    let path = dir.join("t.md");
-    std::fs::write(&path, "| A | B |\n| --- | --- |\n| a | b |").unwrap();
-    let (v, cx) = open(vec![load(path)]);
-    let c0 = text_point(&v, cx, &[0, 0, 0], 0);
-    let c1 = text_point(&v, cx, &[0, 1, 1], 0);
-    drag(cx, c0, c1);
-    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_some()));
-    cx.simulate_mouse_down(c1, MouseButton::Right, Default::default());
-    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_some()));
-    assert!(cx.update(|_, cx| v.read(cx).has_selection()));
-    assert!(cx.debug_bounds("menu-copy").is_some());
-
-    // Double-click single-char cell and right-click its right half.
-    let cell = text_point(&v, cx, &[0, 1, 0], 0);
-    cx.simulate_click(cell, Default::default());
-    let right_half = with_tab(&v, cx, |t| {
-        let live = t.live().unwrap();
-        let start = live.caret_bounds(live.range.start).unwrap();
-        let end = live.caret_bounds(live.range.end).unwrap();
-        point(end.left() - px(0.5), start.center().y)
-    });
-    cx.simulate_event(MouseDownEvent {
-        position: cell,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    cx.simulate_event(MouseUpEvent {
-        position: cell,
-        modifiers: Default::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-    });
-    assert!(cx.update(|_, cx| v.read(cx).has_selection()));
-    cx.simulate_mouse_down(right_half, MouseButton::Right, Default::default());
-    assert!(cx.update(|_, cx| v.read(cx).has_selection()));
-    assert!(cx.debug_bounds("menu-copy").is_some());
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

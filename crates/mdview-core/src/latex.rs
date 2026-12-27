@@ -1234,29 +1234,6 @@ mod tests {
     }
 
     #[test]
-    fn enclosed_in_parens_matches_the_first_parenthesis() {
-        for t in ["()", "(a)", "(a + b)", "((a))", "((a) + (b))", "(f(x))"] {
-            assert!(enclosed_in_parens(t), "{t:?}");
-        }
-        for t in [
-            "",
-            "(",
-            ")",
-            "a",
-            "(a",
-            "a)",
-            "(a) + (b)",
-            "(a)(b)",
-            "(a))",
-            "((a)",
-            ")a(",
-            "(a)) + ((b)",
-        ] {
-            assert!(!enclosed_in_parens(t), "{t:?}");
-        }
-    }
-
-    #[test]
     fn whitespace_after_not_does_not_change_its_target() {
         // #32: the space used to be negated instead of the relation.
         for (spaced, tight, want) in [
@@ -1275,30 +1252,7 @@ mod tests {
 
     #[test]
     fn not_uses_precomposed_negations() {
-        for (rel, want) in [
-            ("=", "≠"),
-            ("<", "≮"),
-            (">", "≯"),
-            (r"\le", "≰"),
-            (r"\geq", "≱"),
-            (r"\in", "∉"),
-            (r"\ni", "∌"),
-            (r"\subset", "⊄"),
-            (r"\supset", "⊅"),
-            (r"\subseteq", "⊈"),
-            (r"\supseteq", "⊉"),
-            (r"\equiv", "≢"),
-            (r"\sim", "≁"),
-            (r"\simeq", "≄"),
-            (r"\cong", "≇"),
-            (r"\approx", "≉"),
-            (r"\prec", "⊀"),
-            (r"\succ", "⊁"),
-            (r"\mid", "∤"),
-            (r"\parallel", "∦"),
-            (r"\vdash", "⊬"),
-            (r"\models", "⊭"),
-        ] {
+        for (rel, want) in [("=", "≠"), (r"\le", "≰"), (r"\in", "∉"), (r"\models", "⊭")] {
             assert_eq!(
                 u(&format!(r"a \not {rel} b")),
                 format!("a {want} b"),

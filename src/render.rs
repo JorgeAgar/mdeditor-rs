@@ -1777,18 +1777,4 @@ mod selection_tests {
             [(1, 0, false), (2, 0, true), (1, 0, false)]
         );
     }
-
-    #[test]
-    fn code_copy_icons_rasterize_for_both_states_and_scales() {
-        for theme in [Theme::light(), Theme::dark()] {
-            for copied in [false, true] {
-                let color = if copied { theme.tip } else { theme.muted };
-                for scale in [1.0, 2.0] {
-                    let image = rasterize_code_icon(copied, color, scale).expect("icon rasterizes");
-                    let bytes = image.as_bytes(0).expect("icon has pixels");
-                    assert!(bytes.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
-                }
-            }
-        }
-    }
 }

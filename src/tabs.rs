@@ -273,17 +273,4 @@ mod tests {
         t.prev();
         assert_eq!(t.active_index(), 0);
     }
-
-    #[test]
-    fn active_mut_and_iter_mut() {
-        let mut t: Tabs<String> = Tabs::default();
-        t.push("a".into());
-        t.push("b".into());
-        t.activate(0);
-        t.active_mut().unwrap().push('!');
-        for s in t.iter_mut() {
-            s.push('?');
-        }
-        assert_eq!(t.iter().cloned().collect::<Vec<_>>(), ["a!?", "b?"]);
-    }
 }

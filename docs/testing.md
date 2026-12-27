@@ -19,11 +19,12 @@ scripts/install-hooks.sh    # install the pre-commit hook (runs check.sh --quick
 
 `scripts/check.sh` must pass before every commit. It stops at the first failing
 step and says how to fix it. It defaults to the `ci` cargo profile (unoptimized
-dependencies, no debug info, incremental locally) so local runs and worktrees
-stay fast and reuse a single `target/ci` tree; when working across multiple git
-worktrees, exporting a shared `CARGO_TARGET_DIR` avoids cold-recompiling GPUI
-and its dependencies in each worktree. CI (`.github/workflows/ci.yml`) runs the
-same script on every pull request with `CARGO_INCREMENTAL=0`.
+workspace crates and dependencies, no debug info, incremental locally) so local
+runs and worktrees stay fast and reuse a single `target/ci` tree; when working
+across multiple git worktrees, exporting a shared `CARGO_TARGET_DIR` avoids
+cold-recompiling GPUI and its dependencies in each worktree. CI
+(`.github/workflows/ci.yml`) runs the same script on every pull request with
+`CARGO_INCREMENTAL=0`.
 
 To exercise the editor with a real helper and an unsaved tab on Unix, run
 
@@ -78,8 +79,8 @@ flowchart TD
 | Settings | `src/viewer/settings.rs`, `src/viewer/app_tests.rs` | Preferences, theme previews, shortcut recording, numbered tabs with and without Vim, and Vim key routing in both views |
 | Vim | `src/viewer/vim.rs`, `src/viewer/vim/motion.rs` | Grapheme movement, line numbers, operators, repeat, visual ranges and commands |
 | Theme | `src/theme.rs` | Contrast of every color on its background in both themes (see [Theme contrast](#theme-contrast)) |
-| Graphics | `src/graphics/tests.rs`, `tests/golden/math/` | Display math against golden images; Mermaid diagrams render, aren't blank and stay under the size limit; bad input gives an error, not a panic |
-| Viewer | `src/viewer.rs`, `src/viewer/app_tests.rs` | Tabs, actions, live reload (on a fake clock) and what it keeps (the section in view, a shortened paragraph shown, local images read again), scrolling (key, touchpad and wheel scrolls never crossing unmeasured rows after a reload or jump, split code blocks scrolling sideways together, a vertical wheel over code, wheel glides and flings, dragging the scrollbar), anchors, link clicks, image clicks and animated images, and drawing every example document in light and dark |
+| Graphics | `src/graphics/tests.rs`, `tests/golden/math/` | Display math against golden images; SVG rasterization size caps and cache keys; bad math input gives an error, not a panic |
+| Viewer | `src/viewer.rs`, `src/viewer/app_tests.rs` | Tabs, actions, live reload (on a fake clock) and what it keeps (the section in view, a shortened paragraph shown, local images read again), scrolling (key, touchpad and wheel scrolls never crossing unmeasured rows after a reload or jump, split code blocks scrolling sideways together, a vertical wheel over code, deterministic wheel glides and flings, dragging the scrollbar), anchors, link clicks, image clicks and animated images, and drawing the stress document in light and dark |
 | Optional PDF | `crates/mdeditor-pdf/src/layout.rs`, `crates/mdeditor-pdf/tests/cli.rs`, `src/viewer/export.rs` | Real Typst exports, literal text, image sizing, CLI options, missing or failing helpers and atomic replacement |
 | Binary | `tests/cli.rs` | `--help`, the warm path (paths sent to a running instance), stale sockets; with `MDVIEW_E2E=1`, real windows for every example and odd inputs |
 | Docs | `tests/docs_sync.rs` | Key bindings missing from the README or `--help`, broken links and anchors, paths that no longer exist |
@@ -108,9 +109,9 @@ update them, then **read the diff**: a snapshot records what the code
   with the fix.
 - **New features come with tests.** New syntax gets a fixture in
   `crates/mdview-core/tests/fixtures/`. A new highlighter language gets a
-  sample in `code/` and an entry in `common/langs.rs` (a test fails
-  otherwise). New app logic goes in a pure function or type with unit tests,
-  as in `tabs.rs` or `links.rs`, not only inside a GPUI view.
+  sample in `code/` and an entry in `common/langs.rs`. New app logic goes in a
+  pure function or type with unit tests, as in `tabs.rs` or `links.rs`, not
+  only inside a GPUI view.
 - **Don't weaken a test to make it pass.** Don't delete a test, loosen an
   assertion, or bless a snapshot without explaining why in the commit message.
 - **Proptest failures are saved** in `props.proptest-regressions` next to
@@ -182,9 +183,10 @@ pasted into a commit message. See [startup.md](startup.md).
 
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. To
 keep Actions compute low, CI builds with the `ci` cargo profile (unoptimized
-dependencies, no debug info) and runs one Linux job (`test`) that reuses a
-single runner and build cache for formatting, guards, clippy and all headless
-tests:
+workspace crates and dependencies, no debug info) and runs one Linux job
+(`test`) that installs system libraries and the Rust toolchain in parallel and
+reuses a single runner and build cache for formatting, guards, clippy and all
+headless tests:
 
 - **test:** `scripts/check.sh --profile ci` (fmt, guards,
   `cargo clippy --workspace --all-targets -D warnings`, and every headless
@@ -218,7 +220,7 @@ CRLF fixture is exempt so newline handling remains tested without changing
 expected snapshots.
 
 Windows runs the full headless workspace suite and clippy, builds an optimized
-DirectX executable (`fast-release` with thin LTO in CI, full LTO `release` on
+DirectX executable (`fast-release` without LTO in CI, full LTO `release` on
 release tags) and smoke-tests the actual installer (install, upgrade,
 installed help, uninstall). `tests/windows_cli.rs` tests binary handoff to a
 real named pipe; transport tests cover malformed frames and UTF-16 paths.
@@ -243,9 +245,8 @@ launches against one stale socket and expect exactly one server, check that
 `cleanup()` leaves a socket it didn't bind, that the fallback directory is
 0700 and the socket 0600, that symlinked, foreign-owned or group/other
 accessible directories are refused, and that stalled, trickling and oversized
-clients neither hang nor block the listener. Tests that change the
-environment re-run the test binary on a single test, so they can't race the
-others.
+clients neither hang nor block the listener. Tests that change the environment re-run
+the test binary on a single test, so they can't race the others.
 The Unix transport has a GUI-free stale-socket replacement test on Linux and
 macOS. The binary test expecting startup to fail without DISPLAY is Linux-only:
 macOS has native windowing and does not use DISPLAY. IPC integration tests use
@@ -253,8 +254,7 @@ subprocess and channel deadlines, avoiding macOS socket-timeout errors when an
 empty client has already disconnected.
 
 The documentation checker represents repository paths with `/` on every OS,
-so Rust filename/suffix checks match Markdown references on Windows too. Its
-regression test still distinguishes existing source paths from missing ones.
+so Rust filename/suffix checks match Markdown references on Windows too.
 
 ## Native validation evidence
 
@@ -266,8 +266,6 @@ the GUI check fails. A runner without usable graphics or screen access fails
 validation; that is not treated as a successful or skipped desktop test.
 Screenshots need visual inspection before claiming rendering quality.
 
-Headless window-contract tests guard native chrome, window placement, desktop
-grouping, minimum usable dimensions and explicit opaque startup decorations.
 Event-registration hooks exercise the same Finder/Dock registration and
 delivery closures as production without requiring an OS event loop. These
 checks complement real native events; they do not claim to test LaunchServices

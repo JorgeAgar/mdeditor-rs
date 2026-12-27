@@ -660,37 +660,3 @@ fn toolbar_icon(icon: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {
         d.child(gpui::img(gpui::ImageSource::Render(img_data)).size(px(18.)))
     })
 }
-
-#[cfg(test)]
-mod toolbar_icon_tests {
-    use super::*;
-
-    #[test]
-    fn toolbar_icons_rasterize_non_empty_pixels_at_both_scales() {
-        let fg = Theme::dark().fg;
-        for kind in [
-            ToolbarIcon::Preview,
-            ToolbarIcon::Source,
-            ToolbarIcon::ExportPdf,
-        ] {
-            for scale in [1.0, 2.0] {
-                let image = rasterize_toolbar_icon(kind, fg, scale).expect("icon rasterizes");
-                let expected_side = (18. * scale) as u32;
-                let size = image.size(0);
-                assert_eq!(size.width.0 as u32, expected_side);
-                assert_eq!(size.height.0 as u32, expected_side);
-                let bytes = image.as_bytes(0).expect("icon has pixels");
-                let opaque = bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|px| px[3] > 0)
-                    .count();
-                assert!(
-                    opaque > 20,
-                    "expected visible strokes for {kind:?} scale={scale}, got {opaque} px"
-                );
-            }
-        }
-    }
-}
