@@ -154,19 +154,21 @@ cargo build --locked --release -p mdeditor-pdf
 cargo install --locked --path crates/mdeditor-pdf
 ```
 
-The helper includes Typst. No separate Typst or LibreOffice installation
-is needed. Export includes unsaved edits, uses the selected fonts where
-available and lays out numbered A4 pages with 20 mm margins. The helper checks bundled fonts before scanning system fonts.
-Local images in their own paragraphs, display math and Mermaid are supported. Remote
-and unreadable images become text placeholders. Inline images use the
-preview's text representation. Mermaid measures labels with the print
-font and keeps flowchart titles clear of arrows. Long unbroken words can
-wrap in prose and table cells. Long code lines wrap without adding invisible
-characters. Linked images and links to document headings remain clickable.
-PDF links accept any capitalization of HTTP, HTTPS and mailto. Local SVG
-images can use installed system fonts even in ASCII-only documents.
-Install system fonts for scripts outside the
-bundled fonts' coverage. The print layout can differ from the screen.
+The helper renders PDFs directly with `krilla` and bundled compressed
+Libertinus Serif and DejaVu Sans Mono fonts. No separate Typst or LibreOffice
+installation is needed. Export includes unsaved edits, uses the selected fonts
+where available and lays out numbered A4 pages with 20 mm margins. The helper
+checks bundled fonts before scanning system fonts. Local images in their own
+paragraphs, display math and Mermaid are supported. Remote and unreadable
+images become text placeholders. Inline images use the preview's text
+representation. Mermaid measures labels with the print font and keeps flowchart
+titles clear of arrows. Long unbroken words can wrap in prose and table cells
+without adding invisible characters. Long code lines wrap without adding
+invisible characters. Linked images and links to document headings remain
+clickable. PDF links accept any capitalization of HTTP, HTTPS and mailto.
+Local SVG images can use installed system fonts even in ASCII-only documents.
+Install system fonts for scripts outside the bundled fonts' coverage. The print
+layout can differ from the screen.
 
 The helper also works without the editor. A file defaults to a sibling
 `.pdf`. Use `-` for stdin or stdout and `--base-dir` for relative images.
@@ -379,7 +381,7 @@ crates/mdview-core/  the GUI-free core (no GPUI dependency, fast tests):
   src/highlight.rs  syntax highlighting for code blocks (built-in lexers)
   src/latex.rs      inline math -> Unicode text
 crates/mdeditor-graphics/  shared SVG generation for math and Mermaid
-crates/mdeditor-pdf/  optional Typst exporter and CLI
+crates/mdeditor-pdf/  optional standalone PDF exporter and CLI
 crates/gpui/     vendored GPUI 0.2.2 with startup fixes (see MDVIEW.md)
 patches/         those fixes as a diff against upstream gpui 0.2.2
 tests/           end-to-end tests of the binary, docs checks, guard snapshots
