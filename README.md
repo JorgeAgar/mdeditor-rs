@@ -216,6 +216,7 @@ The Settings header shows the app version on release builds and `preview build`
 otherwise. Use the **Theme** and **PDF notification** dropdowns to preview a
 theme and choose a notification corner. Esc, clicking outside or scrolling
 outside closes the menu without activating another setting.
+Light mode uses higher contrast for links and highlighted code.
 Choose **Save** to keep changes
 across launches. **Cancel** restores the previous theme. Click a keybind and
 press a new shortcut to reassign it. Esc cancels recording and **Reset all**
