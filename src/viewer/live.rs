@@ -894,7 +894,7 @@ pub(super) struct LiveRow {
     pub trailing: bool,
     code: Option<code::Code>,
     pub(super) heading: Option<u8>,
-    rule: bool,
+    pub(super) rule: bool,
     display: Rc<DisplayText>,
     compact: bool,
     marker: Option<(String, Option<bool>, usize)>,

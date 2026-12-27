@@ -8472,6 +8472,34 @@ fn preview_editing_quoted_dividers_refreshes_single_rows_and_callouts() {
 }
 
 #[test]
+fn live_row_rule_overlay_tracks_divider_lines() {
+    for (src, expected) in [
+        ("Hello", false),
+        ("---", true),
+        ("> ---", true),
+        ("> > Text\n> >\n> > ---", true),
+        ("> > ---\n> >\n> > Text", false),
+        ("> [!NOTE]\n> First\n> ---", true),
+    ] {
+        let dir = TempDir::new("live-row-rule");
+        let path = dir.join("rule.md");
+        std::fs::write(&path, src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        v.update(cx, |v, cx| {
+            let tab = v.tabs.active_mut().unwrap();
+            assert!(tab.ensure_editor());
+            tab.activate(src.len(), false);
+            cx.notify();
+        });
+        assert_eq!(
+            with_tab(&v, cx, |t| t.live_row().unwrap().rule),
+            expected,
+            "unexpected rule overlay flag for {src:?}"
+        );
+    }
+}
+
+#[test]
 fn preview_quoted_dash_rule_and_inline_math_live_editing() {
     // #110: Typing `---` directly below prose inside a blockquote splits into a Rule.
     let dir = TempDir::new("quote-rule-live");
