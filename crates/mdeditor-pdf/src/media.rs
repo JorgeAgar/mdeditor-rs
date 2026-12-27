@@ -104,7 +104,17 @@ pub fn local(base: &Path, url: &str) -> Option<Picture> {
     {
         return svg(std::fs::read(path).ok()?);
     }
-    let raw = std::fs::read(path).ok()?;
+    let mut raw = std::fs::read(path).ok()?;
+    if matches!(raw.get(4..12), Some(b"ftypmif1" | b"ftypavis")) {
+        let end = u32::from_be_bytes(raw[..4].try_into().ok()?) as usize;
+        let (brands, _) = raw.get(16..end)?.as_chunks::<4>();
+        if brands.contains(b"avif") {
+            raw[8..12].copy_from_slice(b"avif");
+        }
+    }
+    if raw.get(4..12) == Some(b"ftypavif") {
+        return as_png(decode_avif(&raw)?);
+    }
     let reader = image::ImageReader::new(Cursor::new(&raw))
         .with_guessed_format()
         .ok()?;
@@ -137,7 +147,10 @@ pub fn local(base: &Path, url: &str) -> Option<Picture> {
         pic.to_krilla_image()?;
         return Some(pic);
     }
-    let img = image::load_from_memory(&raw).ok()?;
+    as_png(image::load_from_memory(&raw).ok()?)
+}
+
+fn as_png(img: image::DynamicImage) -> Option<Picture> {
     let img = if img.width() > 1200 || img.height() > 1600 {
         img.thumbnail(1200, 1600)
     } else {
@@ -155,6 +168,34 @@ pub fn local(base: &Path, url: &str) -> Option<Picture> {
     };
     pic.to_krilla_image()?;
     Some(pic)
+}
+
+// Match the editor's AVIF still conversion without depending on GPUI.
+fn decode_avif(bytes: &[u8]) -> Option<image::DynamicImage> {
+    use avif_decode::{Decoder, Image};
+    use image::{ImageBuffer, Rgba};
+    let decoded = Decoder::from_avif(bytes).and_then(Decoder::to_image).ok()?;
+    macro_rules! convert {
+        ($img:expr, $p:ident, $channels:expr) => {
+            ImageBuffer::from_fn($img.width() as u32, $img.height() as u32, |x, y| {
+                let $p = $img[(x as usize, y as usize)];
+                Rgba($channels)
+            })
+        };
+    }
+    let high = |n: u16| (n >> 8) as u8;
+    Some(image::DynamicImage::ImageRgba8(match decoded {
+        Image::Rgb8(i) => convert!(i, p, [p.r, p.g, p.b, 255]),
+        Image::Rgba8(i) => convert!(i, p, [p.r, p.g, p.b, p.a]),
+        Image::Gray8(i) => convert!(i, p, [p.value(), p.value(), p.value(), 255]),
+        Image::Rgb16(i) => convert!(i, p, [high(p.r), high(p.g), high(p.b), 255]),
+        Image::Rgba16(i) => convert!(i, p, [high(p.r), high(p.g), high(p.b), high(p.a)]),
+        Image::Gray16(i) => convert!(
+            i,
+            p,
+            [high(p.value()), high(p.value()), high(p.value()), 255]
+        ),
+    }))
 }
 
 /// Computes the display width (in PDF points) retaining the preview's

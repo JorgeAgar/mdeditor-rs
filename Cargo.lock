@@ -3609,6 +3609,7 @@ dependencies = [
 name = "mdeditor-pdf"
 version = "0.5.3"
 dependencies = [
+ "avif-decode",
  "flate2",
  "fontdb 0.23.0",
  "image",
@@ -3621,6 +3622,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ttf-parser 0.25.1",
+ "unicase",
  "unicode-bidi",
  "unicode-segmentation",
  "usvg 0.45.1",

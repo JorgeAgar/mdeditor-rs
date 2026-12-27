@@ -358,14 +358,18 @@ or the default `bottom-right`).
 The helper calls `parse_editor` to reuse `mdview-core`'s built-in syntax
 highlighter, then `layout.rs` lays out blocks directly into pages and emits
 PDF through `krilla` and `krilla-svg`. Heading slugs become PDF named
-destinations and outline bookmarks. Only resolved fragments and supported
-external destinations become links, including on standalone images.
+destinations and outline bookmarks. Footnote links use a separate namespace
+with Unicode case folding. Resolved fragments and supported external links
+also work on standalone images. Tab expansion runs after syntax slicing
+at four-column stops. List markers wait for the first block to paginate.
+Oversized table headers use the same page slices as oversized body rows.
 Text is shaped with `rustybuzz` (with bidirectional reordering via
 `unicode-bidi`), and long unbroken words or code lines wrap at grapheme
 boundaries without inserting invisible characters.
 `media.rs` reads local images relative to the document and never downloads
 remote images. Valid PNG, JPEG, GIF and WebP images within 1200 × 1600 pixels
-keep their original encoding. Shared SVG generation handles display math and diagrams,
+keep their original encoding. AVIF stills use the same decoder as Preview
+and are converted to PNG for embedding. Shared SVG generation handles display math and diagrams,
 with source text as fallback. Both renderers reposition subgraph titles
 after layout. `fonts.rs` bundles zlib-compressed Libertinus Serif and
 DejaVu Sans Mono faces, decompressing each lazily on demand and scanning

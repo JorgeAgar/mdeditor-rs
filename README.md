@@ -168,7 +168,9 @@ images become text placeholders. Inline images use the preview's text
 representation. Mermaid measures labels with the print font and keeps flowchart
 titles clear of arrows. Long unbroken words can wrap in prose and table cells
 without adding invisible characters. Long code lines wrap without adding
-invisible characters. Linked images and links to document headings remain
+invisible characters. Code tabs advance to four-column stops. List markers follow the first item
+block across page breaks, and tall table headers flow across pages. Local
+AVIF stills are embedded. Footnotes, linked images and links to headings remain
 clickable. PDF links accept any capitalization of HTTP, HTTPS and mailto.
 Local SVG images can use installed system fonts even in ASCII-only documents.
 Install system fonts for scripts outside the bundled fonts' coverage. The print
