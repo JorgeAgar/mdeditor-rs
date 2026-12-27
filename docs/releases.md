@@ -66,7 +66,7 @@ version and optionally add notes named after the tag, following
 from the changes since the previous release.
 The release workflow rejects tags that do not match the `mdview` and `mdeditor-pdf` package versions.
 It runs formatting, guards, clippy and the full headless workspace test suite
-using the CI profile, then builds the Linux release binaries (`mdeditor` and `mdeditor-pdf`), packages them,
+using the CI profile, then builds the Linux release binaries (`mdeditor` and `mdeditor-pdf`), packages them with gzip level 9,
 checks both extracted binaries' help output, PDF smoke export and shared libraries, and uploads the verified tarball. A final job collects all enabled platform
 artifacts and publishes one GitHub Release with checksums and notes. There is no draft stage. A failed test or build does
 not publish a release; fix the cause before rerunning the workflow.
@@ -77,7 +77,7 @@ flowchart LR
     tag --> version["Verify package versions"]
     version --> tests["Full headless tests and checks"]
     tests --> build["Build native Linux binaries"]
-    build --> package["Package and smoke test tarball"]
+    build --> package["Compress with gzip -9 and smoke test tarball"]
     tag --> windows["Build and test Windows installer"] --> collect
     package --> collect["Collect Linux and Windows builds + checksums"]
     collect --> publish["Publish GitHub Release once"]

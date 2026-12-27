@@ -490,7 +490,7 @@ sequenceDiagram
         C-->>R: image + size (remembered in the tab's Shown)
     else not rendered yet
         C->>C: slot = Pending
-        C-)BG: RaTeX or merman → SVG → resvg → BGRA pixels
+        C-)BG: RaTeX or merman → SVG → fit raster to column → resvg → BGRA pixels
         C-->>R: the block's previous image if still cached, else a placeholder
         Note over BG: Align titles and match subgraph fills before rasterizing
         BG-->>C: finish(): store image, evict LRU over 128 MB
@@ -501,9 +501,16 @@ sequenceDiagram
 Display math and Mermaid diagrams scale with the document zoom after
 fitting the column. Wide graphics scroll horizontally with Shift+wheel.
 The cache uses the window scale multiplied by the zoom above
-100% for sharper images, capped at 4096 px per side. Smaller sizes reuse
-the original raster. Mermaid's `fontdb` database and UI font
-metrics are shared across concurrent Mermaid renders and released once no
+100% for sharper images. Each side is capped at 4096 device pixels. Width
+is also bounded by the maximum column width (880 logical pixels) times
+that scale. Layout retains the same logical size and aspect ratio, including
+rounding at the original scale. Narrowing a window or zooming below 100%
+reuses the bitmap. For example, an 8192 × 4096 SVG at 1× needs an 880 × 440
+bitmap (1.48 MiB) in place of a 4096 × 2048 bitmap (32 MiB).
+
+The first Mermaid worker builds the font database and UI font metrics while
+holding the font cache lock. Other workers share the result and can lay out
+diagrams in parallel. The database and metrics are released once no
 Mermaid jobs remain pending, then freed allocator pages are trimmed back to
 the OS on Linux/glibc.
 

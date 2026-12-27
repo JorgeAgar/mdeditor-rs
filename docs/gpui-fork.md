@@ -3,7 +3,7 @@
 mdview uses its own copy of [GPUI](https://crates.io/crates/gpui) 0.2.2. The
 copy lives in `crates/gpui` and replaces the crates.io version through
 `[patch.crates-io]` in the root `Cargo.toml`. It's identical to upstream
-except for three startup fixes and ten follow-up patches.
+except for three startup fixes and eleven follow-up patches.
 
 - Every change is marked in the code with a `// mdview:` comment.
 - `patches/gpui-0.2.2-startup.patch` holds the full diff against upstream.
@@ -49,6 +49,25 @@ flowchart TB
 | 11 | An X11 appearance callback can redraw a window and borrow the client again to set the cursor. | Collect the window handles first and release the client borrow before invoking callbacks. | `platform/linux/x11/client.rs` |
 | 12 | The image crate's AVIF encoder cannot decode Preview images. | Decode still images with avif-decode on the existing background loader and convert them to the usual BGRA frames. | `Cargo.toml`, `elements/img.rs` |
 | 13 | Drag-selecting out of a paragraph containing a link leaves `InteractiveText`'s `mouse_down_index` stuck because `MouseUpEvent` only cleared it while `hitbox.is_hovered(window)` was true. | Always clear `mouse_down` and refresh on `MouseUpEvent` in `DispatchPhase::Bubble`, gating only `click_listener` on `hitbox.is_hovered(window)`. | `elements/text.rs` |
+| 14 | A 1024 × 1024 color atlas costs four times as much as the glyph atlas, even for a few icons. | Start color pages at 512 × 512, extending each dimension to fit the requested image. | `platform/blade/blade_atlas.rs` |
+
+## Vulkan allocations
+
+Blade 0.7.1 chooses `gpu_alloc::Config::i_am_prototyping()` internally.
+Each memory type gets its own pool on first use. An 8 MiB minimum per pool
+is expensive for a text editor with small frame and upload buffers.
+The workspace patches the same gpu-alloc 0.6.2 release in
+[crates/gpu-alloc](../crates/gpu-alloc/MDVIEW.md). Small requests share
+pools starting at 256 KiB. Requests of 1 MiB and above get their own
+allocation, avoiding power-of-two rounding and a spare block of the same size.
+The allocator still checks the device's memory types and allocation limits.
+
+On Linux, run `scripts/memory-bench.sh OLD_BIN NEW_BIN examples/demo.md`
+and repeat with `docs/architecture.md` for a large diagram. Process RSS
+includes shared libraries. On integrated GPUs, the kernel can charge the
+app for driver buffers outside RSS. The benchmark reports those counters
+separately. See [Preview memory on Linux](testing.md#preview-memory-on-linux)
+for the measurement setup and results.
 
 ## Changing the vendored crate
 

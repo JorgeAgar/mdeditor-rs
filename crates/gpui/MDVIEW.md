@@ -191,3 +191,13 @@ that contains a link therefore left `mouse_down_index` stuck at the old drag
 start, breaking the next link click in that paragraph. `MouseUpEvent` now
 always clears `mouse_down` and refreshes during `DispatchPhase::Bubble`, while
 still invoking `click_listener` only when `hitbox.is_hovered(window)` is true.
+
+## 14. Fit color atlas pages to small images
+
+`platform/blade/blade_atlas.rs`
+
+Both atlas formats now start at 1 MiB of pixel data per page. Glyphs keep
+1024 × 1024 single-channel pages. Color images use at least 512 × 512
+four-channel pixels. Larger images expand either dimension as needed,
+and the shader reads the actual texture dimensions. Tile resolution,
+upload data and the glyph batching capacity stay unchanged.

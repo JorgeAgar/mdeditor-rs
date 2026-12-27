@@ -378,6 +378,36 @@ fn example_documents_render() {
 }
 
 #[test]
+fn wide_graphics_fit_the_largest_preview_column_without_changing_layout() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="4096">
+        <rect width="8192" height="4096" fill="red"/></svg>"#;
+    for (scale, width) in [(1., 880), (1.5, 1320), (2., 1760), (5., 4096)] {
+        let g = raster(svg, scale).unwrap();
+        assert_eq!(pixel_size(&g), (width, width / 2));
+        assert_eq!(g.size, size(px(8192.), px(4096.)));
+        assert_eq!(
+            rgba(&g).get_pixel(width - 1, width / 2 - 1).0,
+            [255, 0, 0, 255]
+        );
+    }
+}
+
+#[test]
+fn huge_diagrams_fit_the_column_and_respect_max_side() {
+    let chain: String = (0..120)
+        .map(|i| format!("  N{i} --> N{}\n", i + 1))
+        .collect();
+    let src = format!("flowchart LR\n{chain}");
+    for (scale, expected) in [(100, 880), (200, 1760), (500, 4096)] {
+        let g = render_mermaid(&src, false, scale).unwrap();
+        let (w, _) = pixel_size(&g);
+        assert_eq!(w, expected, "scale {scale}");
+        // The logical size is still the diagram's natural size.
+        assert!(f32::from(g.size.width) > MAX_SIDE);
+    }
+}
+
+#[test]
 fn mermaid_config_uses_the_theme() {
     for dark in [false, true] {
         let t = theme(dark);
@@ -450,14 +480,19 @@ fn rasterize_caps_the_size() {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}"/></svg>"#
         );
-        for scale in [1., 2.] {
+        for scale in [1., 2., 5.] {
             let g = raster(&svg, scale).unwrap();
             let (pw, ph) = pixel_size(&g);
             assert!(
                 pw as f32 <= MAX_SIDE && ph as f32 <= MAX_SIDE,
                 "{w}×{h} @{scale}: {pw}×{ph}"
             );
-            assert_eq!(pw.max(ph) as f32, MAX_SIDE, "{w}×{h} @{scale}");
+            let limit = if w >= h {
+                (CONTENT_MAX_WIDTH * scale).min(MAX_SIDE)
+            } else {
+                MAX_SIDE
+            };
+            assert_eq!(pw.max(ph) as f32, limit, "{w}×{h} @{scale}");
             // Logical long side keeps the diagram's natural dimension.
             assert_eq!(
                 g.size.width.max(g.size.height),
@@ -511,6 +546,34 @@ fn graphic(w: u32, h: u32) -> Graphic {
         ))])),
         size: size(px(w as f32), px(h as f32)),
     }
+}
+
+#[test]
+fn icon_cache_separates_kinds_themes_and_scales_and_evicts_the_oldest() {
+    let cx = gpui::TestAppContext::single();
+    cx.update(|cx| {
+        let render = || Some(graphic(2, 2).image);
+        let toolbar = Icon::Toolbar(ToolbarIcon::Preview);
+        let first = cached_icon(toolbar, false, 1., render, cx).unwrap();
+        for (icon, dark, scale) in [
+            (Icon::CodeCopy { copied: false }, false, 1.),
+            (Icon::CodeCopy { copied: true }, false, 1.),
+            (toolbar, true, 1.),
+            (toolbar, false, 1.25),
+        ] {
+            let next = cached_icon(icon, dark, scale, render, cx).unwrap();
+            assert!(!Arc::ptr_eq(&first, &next));
+        }
+        assert_eq!(cx.global::<IconCache>().0.len(), 5);
+        for scale in 2..=12 {
+            cached_icon(toolbar, false, scale as f32, render, cx).unwrap();
+        }
+        let hit = cached_icon(toolbar, false, 1., || None, cx).unwrap();
+        assert!(Arc::ptr_eq(&first, &hit));
+        cached_icon(toolbar, false, 13., render, cx).unwrap();
+        assert_eq!(cx.global::<IconCache>().0.len(), 16);
+        assert!(cached_icon(toolbar, false, 1., || None, cx).is_none());
+    });
 }
 
 fn k(name: &str) -> Key {
@@ -1498,6 +1561,24 @@ fn mermaid_fonts_are_shared_while_cached_and_releasable() {
     assert!(Arc::ptr_eq(&first, &second));
     assert!(take_mermaid_fonts_in(&slot).is_some());
     assert!(take_mermaid_fonts_in(&slot).is_none());
+}
+
+#[test]
+fn concurrent_mermaid_workers_share_fonts_until_the_family_changes() {
+    let slot = Mutex::new(None);
+    let (first, second) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| mermaid_fonts_in(&slot, "Sans"));
+        let other = mermaid_fonts_in(&slot, "Sans");
+        (worker.join().unwrap(), other)
+    });
+    assert!(Arc::ptr_eq(&first, &second));
+    let changed = mermaid_fonts_in(&slot, "Serif");
+    assert_eq!(changed.ui_font, "Serif");
+    assert_eq!(first.ui_font, "Sans");
+    assert!(Arc::ptr_eq(
+        &take_mermaid_fonts_in(&slot).unwrap(),
+        &changed
+    ));
 }
 
 #[test]

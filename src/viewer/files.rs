@@ -1,4 +1,5 @@
 use super::*;
+use crate::graphics::{Icon, ToolbarIcon};
 use gpui::AppContext;
 
 impl Tab {
@@ -566,33 +567,16 @@ impl Render for ToolbarHint {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ToolbarIcon {
-    Preview,
-    Source,
-    ExportPdf,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ToolbarIconKey {
-    kind: ToolbarIcon,
-    dark: bool,
-    scale: u32,
-}
-
 fn toolbar_icon_image(
     kind: ToolbarIcon,
     theme: Theme,
     scale_factor: f32,
     cx: &mut App,
 ) -> Option<Arc<gpui::RenderImage>> {
-    let key = ToolbarIconKey {
-        kind,
-        dark: theme.dark,
-        scale: (scale_factor * 100.).round() as u32,
-    };
     crate::graphics::cached_icon(
-        key,
+        Icon::Toolbar(kind),
+        theme.dark,
+        scale_factor,
         || rasterize_toolbar_icon(kind, theme.fg, scale_factor),
         cx,
     )
@@ -659,4 +643,43 @@ fn toolbar_icon(icon: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {
     div().size(px(18.)).when_some(icon, |d, img_data| {
         d.child(gpui::img(gpui::ImageSource::Render(img_data)).size(px(18.)))
     })
+}
+
+#[cfg(test)]
+mod toolbar_icon_tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_icons_rasterize_non_empty_pixels_at_both_scales() {
+        let cx = gpui::TestAppContext::single();
+        let fg = Theme::dark().fg;
+        for kind in [
+            ToolbarIcon::Preview,
+            ToolbarIcon::Source,
+            ToolbarIcon::ExportPdf,
+        ] {
+            for scale in [1.0, 2.0] {
+                let image = rasterize_toolbar_icon(kind, fg, scale).expect("icon rasterizes");
+                let cached = cx
+                    .update(|cx| toolbar_icon_image(kind, Theme::dark(), scale, cx))
+                    .unwrap();
+                assert_eq!(cached.as_bytes(0), image.as_bytes(0));
+                let expected_side = (18. * scale) as u32;
+                let size = image.size(0);
+                assert_eq!(size.width.0 as u32, expected_side);
+                assert_eq!(size.height.0 as u32, expected_side);
+                let bytes = image.as_bytes(0).expect("icon has pixels");
+                let opaque = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|px| px[3] > 0)
+                    .count();
+                assert!(
+                    opaque > 20,
+                    "expected visible strokes for {kind:?} scale={scale}, got {opaque} px"
+                );
+            }
+        }
+    }
 }

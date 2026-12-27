@@ -179,6 +179,41 @@ worktree outside the repo and compares it with `./target/release/mdeditor`.
 `scripts/startup-bench.sh OLD NEW` compares two binaries. The output can be
 pasted into a commit message. See [startup.md](startup.md).
 
+## Preview memory on Linux
+
+Compare two release binaries in a graphical session with a systemd user
+manager and cgroup v2. Keep the window size, display scale, zoom and fonts
+the same for both builds.
+
+```sh
+scripts/memory-bench.sh OLD_BIN NEW_BIN examples/demo.md
+scripts/memory-bench.sh OLD_BIN NEW_BIN docs/architecture.md
+```
+
+The script warms up each binary once, alternates launch order and reports
+medians in KiB. It samples each fresh instance one second after launch.
+Increase `SETTLE` (seconds) if diagrams are still rendering, or set `RUNS`
+to collect more than five samples per build.
+
+Use the **cgroup** column for the total memory charged to each instance.
+On integrated GPUs this can include driver buffers outside the process's
+resident set (**RSS**). **PSS** divides shared pages among processes.
+The columns overlap, so adding them would double-count memory.
+
+These five-run medians compare `774507a` with `02360db` on Intel i915
+under Wayland at 945 × 1025. The results depend on the GPU and window size.
+
+| Document | Cgroup before | Cgroup after | RSS before | RSS after |
+| --- | ---: | ---: | ---: | ---: |
+| Short note | 90.6 MiB | 57.0 MiB | 39.2 MiB | 39.0 MiB |
+| `examples/demo.md` | 99.7 MiB | 65.3 MiB | 43.8 MiB | 43.8 MiB |
+| `README.md` | 99.5 MiB | 69.6 MiB | 42.1 MiB | 41.9 MiB |
+| `docs/architecture.md` | 233.9 MiB | 81.0 MiB | 87.9 MiB | 57.5 MiB |
+
+The [smaller Vulkan pools](gpui-fork.md#vulkan-allocations) account for
+most of the savings on ordinary files. The architecture document also
+benefits from smaller diagram bitmaps, which reduce RSS.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. To

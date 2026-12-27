@@ -11,7 +11,7 @@ default-members = ["."]
 # The vendored GPUI is a patch, not part of mdview's own code: keep it out of
 # workspace-wide fmt, clippy and tests. fuzz/ needs libFuzzer and its own
 # build flags (see fuzz/README.md).
-exclude = ["crates/gpui", "fuzz"]
+exclude = ["crates/gpui", "crates/gpu-alloc", "fuzz"]
 
 [[bin]]
 name = "mdeditor"
@@ -100,3 +100,5 @@ opt-level = 0
 # Vendored GPUI 0.2.2 with mdview's startup fixes (see crates/gpui/MDVIEW.md).
 [patch.crates-io]
 gpui = { path = "crates/gpui" }
+# Blade hardcodes the prototyping preset. Tune its pool sizes for a 2D editor.
+gpu-alloc = { path = "crates/gpu-alloc" }
