@@ -1774,11 +1774,16 @@ mod selection_tests {
 
     #[test]
     fn code_copy_icons_rasterize_for_both_states_and_scales() {
+        let cx = gpui::TestAppContext::single();
         for theme in [Theme::light(), Theme::dark()] {
             for copied in [false, true] {
                 let color = if copied { theme.tip } else { theme.muted };
                 for scale in [1.0, 2.0] {
                     let image = rasterize_code_icon(copied, color, scale).expect("icon rasterizes");
+                    let cached = cx
+                        .update(|cx| code_copy_icon(copied, theme, scale, cx))
+                        .unwrap();
+                    assert_eq!(cached.as_bytes(0), image.as_bytes(0));
                     let bytes = image.as_bytes(0).expect("icon has pixels");
                     assert!(bytes.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
                 }

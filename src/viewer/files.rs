@@ -651,6 +651,7 @@ mod toolbar_icon_tests {
 
     #[test]
     fn toolbar_icons_rasterize_non_empty_pixels_at_both_scales() {
+        let cx = gpui::TestAppContext::single();
         let fg = Theme::dark().fg;
         for kind in [
             ToolbarIcon::Preview,
@@ -659,6 +660,10 @@ mod toolbar_icon_tests {
         ] {
             for scale in [1.0, 2.0] {
                 let image = rasterize_toolbar_icon(kind, fg, scale).expect("icon rasterizes");
+                let cached = cx
+                    .update(|cx| toolbar_icon_image(kind, Theme::dark(), scale, cx))
+                    .unwrap();
+                assert_eq!(cached.as_bytes(0), image.as_bytes(0));
                 let expected_side = (18. * scale) as u32;
                 let size = image.size(0);
                 assert_eq!(size.width.0 as u32, expected_side);
