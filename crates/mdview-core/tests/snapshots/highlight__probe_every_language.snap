@@ -175,8 +175,8 @@ expression: out
 |⟦str|"dq"⟧ x
 |⟦attr|'sq'⟧ x
 |`bt` x
-|⟦str|"""tdq⟧
-|⟦str|""" x⟧
+|⟦str|"""tdq
+|"""⟧ x
 |⟦str|''⟧⟦attr|'tsq⟧⟦str|''⟧⟦attr|'⟧ x
 |@attr @a.b-c x
 |$var ${braced} $(paren) $

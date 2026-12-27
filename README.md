@@ -282,6 +282,8 @@ Code blocks are syntax highlighted (hover a block to copy its contents from the
 top-right corner), and ```` ```mermaid ```` blocks are drawn as diagrams. Math
 is supported: inline `$…$` becomes Unicode text (`x²`, `α ≤ β`), while `$$…$$`
 and ```` ```math ```` blocks are typeset like KaTeX.
+When editing, underscores inside inline math stay literal. A line of three
+or more dashes below quoted prose separates paragraphs, including in callouts.
 
 In Mermaid flowcharts, subgraph titles sit at the top left of the group
 with space above the first node so incoming arrows stay clear of the text.

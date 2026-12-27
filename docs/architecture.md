@@ -230,6 +230,11 @@ lists, large code blocks and multi-block quotes are split into multiple rows
 so virtualization keeps scrolling smooth. Blocks nested inside a list item or
 quote child are drawn as part of their parent's row.
 
+The editor parser recognizes dash rules inside quotes and callouts. Inline
+edit spans use the same math parsing as Preview so math delimiters protect
+emphasis characters. Highlighting tracks multiline Rust strings, Go raw
+strings, C++ digit separators and escaped quotes in shell words.
+
 ## Runtime state
 
 The tab strip scrolls horizontally within the space left by the fixed

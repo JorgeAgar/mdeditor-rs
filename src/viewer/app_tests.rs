@@ -8125,6 +8125,55 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
 }
 
 #[test]
+fn preview_quoted_dash_rule_and_inline_math_live_editing() {
+    // #110: Typing `---` directly below prose inside a blockquote splits into a Rule.
+    let dir = TempDir::new("quote-rule-live");
+    let path = dir.join("q.md");
+    std::fs::write(&path, "> First line").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("end enter");
+    cx.simulate_input("---");
+    assert_eq!(buffer_text(&v, cx), "> First line\n> ---");
+    assert!(
+        with_tab(&v, cx, |t| matches!(
+            t.doc.blocks.as_slice(),
+            [markdown::Block::Quote { blocks, .. }]
+                if matches!(blocks.as_slice(), [markdown::Block::Paragraph(_), markdown::Block::Rule])
+        )),
+        "live-typed `> ---` must split into Paragraph + Rule inside blockquote"
+    );
+
+    // #111: Live-editing a paragraph with inline math keeps `*` and `~` visible.
+    let dir = TempDir::new("inline-math-live");
+    let path = dir.join("m.md");
+    let src = r"Compute $2*x + 3*y$ and $\text{Fig.}~1~$ here.";
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            t.live()
+                .unwrap()
+                .word_display(&t.editor.as_ref().unwrap().buffer)
+                .text
+        }),
+        src,
+        "inline math must keep `*` and `~` visible in live edit"
+    );
+    assert!(
+        with_tab(&v, cx, |t| t
+            .live_row()
+            .unwrap()
+            .highlights(Theme::dark())
+            .is_empty()),
+        "inline math must not emit emphasis/strikethrough highlights in live edit"
+    );
+}
+
+#[test]
 fn pdf_success_only_clears_an_export_error() {
     let (v, cx) = open_docs(&["one", "two"]);
     v.update(cx, |v, cx| {
