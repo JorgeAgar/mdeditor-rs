@@ -1,76 +1,80 @@
-//! Only fixed templates are executable. Quote every user string with Typst's Repr.
-use crate::Options;
-use mdview_core::markdown::{Align, BOLD, Block, CODE, Document, ITALIC, Link, RichText, STRIKE};
-use std::{
-    collections::HashMap,
-    fmt::Write,
-    io::Cursor,
-    path::{Path, PathBuf},
+//! Direct Markdown-to-PDF layout and rendering engine built on krilla.
+use crate::{
+    Options,
+    fonts::{DiagramFont, FontCatalog, FontStyle},
+    media::{self, Picture, PictureKind},
 };
-use typst::{
-    foundations::{Bytes, Repr},
-    syntax::{FileId, VirtualPath},
-    visualize::{ExchangeFormat, RasterImage, SvgImage},
+use krilla::{
+    Document as KrillaDocument, SerializeSettings,
+    action::{Action, LinkAction},
+    annotation::{Annotation, LinkAnnotation, Target},
+    color::rgb,
+    destination::{Destination, NamedDestination, XyzDestination},
+    geom::{PathBuilder, Point, Quadrilateral, Rect, Size, Transform},
+    outline::{Outline, OutlineNode},
+    page::PageSettings,
+    paint::{Fill, Stroke},
+    surface::Surface,
+    text::KrillaGlyph,
 };
+use krilla_svg::{SurfaceExt, SvgSettings};
+use mdview_core::{
+    highlight::{Highlight, Tok},
+    markdown::{Align, BOLD, Block, CODE, Document, ITALIC, Link, RichText, STRIKE},
+};
+use std::collections::{HashMap, HashSet};
+use unicode_bidi::{BidiClass, BidiInfo, bidi_class};
+use unicode_segmentation::UnicodeSegmentation;
 
-pub struct FontSet {
-    pub fonts: typst_kit::fonts::Fonts,
-    pub includes_system: bool,
+const COLOR_TEXT: [u8; 3] = [0x22, 0x2b, 0x38];
+const COLOR_HEADING: [u8; 3] = [0x16, 0x38, 0x5b];
+const COLOR_LINK: [u8; 3] = [0x16, 0x5f, 0xa3];
+const COLOR_TABLE_STROKE: [u8; 3] = [0xc7, 0xd0, 0xdb];
+const COLOR_QUOTE_BORDER: [u8; 3] = [0x80, 0x80, 0x80];
+const COLOR_RULE: [u8; 3] = [0x22, 0x2b, 0x38];
+
+const BODY_SIZE: f32 = 11.0;
+const CODE_SIZE: f32 = 9.0;
+const FOOTNOTE_LABEL_SIZE: f32 = 7.5;
+const FOOTNOTE_LABEL_RAISE: f32 = 3.5;
+
+const BODY_LINE_HEIGHT: f32 = 15.2;
+const CODE_LINE_HEIGHT: f32 = 12.2;
+const BLOCK_GAP: f32 = 8.0;
+const LIST_ITEM_GAP: f32 = 3.0;
+const LIST_INDENT: f32 = 14.0;
+const QUOTE_INSET: f32 = 12.0;
+const TABLE_INSET: f32 = 5.0;
+
+fn token_color(tok: Tok) -> [u8; 3] {
+    match tok {
+        Tok::Keyword => [0xa4, 0x49, 0xab],
+        Tok::Type => [0x38, 0x82, 0xb7],
+        Tok::Function => [0x5b, 0x79, 0xe3],
+        Tok::String => [0x64, 0x9f, 0x57],
+        Tok::Number => [0xad, 0x6e, 0x25],
+        Tok::Comment => [0x8c, 0x8e, 0x94],
+        Tok::Constant => [0xc1, 0x84, 0x01],
+        Tok::Attr | Tok::Tag => [0x5c, 0x78, 0xe2],
+        Tok::Variable | Tok::Property | Tok::Deleted => [0xd3, 0x60, 0x4f],
+        Tok::Inserted => [0x66, 0x9f, 0x59],
+        Tok::Meta => [0x7e, 0x80, 0x87],
+    }
 }
 
-#[derive(Default)]
-pub struct Page {
-    pub source: String,
-    pub font: String,
-    pub mono: String,
-    pub images: HashMap<FileId, Bytes>,
-    pub has_local_svg: bool,
-    pub fonts: std::sync::OnceLock<FontSet>,
-    diagram: std::sync::OnceLock<DiagramFont>,
+fn rgb_color([r, g, b]: [u8; 3]) -> rgb::Color {
+    rgb::Color::new(r, g, b)
 }
 
-pub fn document(doc: &Document, opts: &Options) -> Page {
-    let mut page = Page {
-        font: opts.font.clone(),
-        mono: opts.mono.clone(),
-        ..Default::default()
-    };
-    writeln!(
-        page.source,
-        r##"#set page(paper: "{}", margin: {}mm, numbering: "1")
-#set text(font: ({}, "Libertinus Serif"), size: 11pt, fill: rgb("#222b38"))
-#set par(leading: 0.65em)
-#set heading(numbering: none)
-#show heading: set text(fill: rgb("#16385b"))
-#show link: set text(fill: rgb("#165fa3"))
-#show raw: set text(font: ({}, "DejaVu Sans Mono"), size: 9pt)
-// Boxes allow wrapping without putting invisible characters in copied code.
-#show raw.line: it => {{
-  let parts = it.text.matches(regex("\\S+|\\s+"))
-  if not parts.any(p => p.text.clusters().len() > 24) {{ return it.body }}
-  // One long run may span several syntax tokens.
-  for part in parts {{
-    let glyphs = part.text.clusters()
-    if glyphs.len() <= 24 {{ text(part.text) }} else {{
-      for chunk in glyphs.chunks(12) {{ box(text(chunk.join())) }}
-    }}
-  }}
-}}
-#set table(stroke: 0.5pt + rgb("#c7d0db"), inset: 5pt)
-"##,
-        opts.paper,
-        opts.margin,
-        opts.font.repr(),
-        opts.mono.repr()
-    )
-    .unwrap();
-    let mut headings = std::collections::HashSet::new();
-    collect_headings(&doc.blocks, &mut headings);
-    page.blocks(&doc.blocks, opts, &headings);
-    page
+fn page_dimensions(paper: &str) -> (f32, f32) {
+    if paper == "a4" {
+        (210.0 * 72.0 / 25.4, 297.0 * 72.0 / 25.4)
+    } else {
+        (612.0, 792.0)
+    }
 }
 
-type Headings<'a> = std::collections::HashSet<&'a str>;
+type Headings<'a> = HashSet<&'a str>;
 
 fn collect_headings<'a>(blocks: &'a [Block], headings: &mut Headings<'a>) {
     for block in blocks {
@@ -79,7 +83,7 @@ fn collect_headings<'a>(blocks: &'a [Block], headings: &mut Headings<'a>) {
                 headings.insert(slug);
             }
             Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
-                collect_headings(blocks, headings)
+                collect_headings(blocks, headings);
             }
             Block::List { items, .. } => {
                 for item in items {
@@ -91,7 +95,13 @@ fn collect_headings<'a>(blocks: &'a [Block], headings: &mut Headings<'a>) {
     }
 }
 
-fn target(url: &str, headings: &Headings) -> Option<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkDest {
+    Url(String),
+    Anchor(String),
+}
+
+fn target(url: &str, headings: &Headings<'_>) -> Option<LinkDest> {
     if let Some(anchor) = url.strip_prefix('#').filter(|s| !s.is_empty()) {
         let id = percent_encoding::percent_decode_str(anchor)
             .decode_utf8()
@@ -99,7 +109,7 @@ fn target(url: &str, headings: &Headings) -> Option<String> {
             .to_lowercase();
         return headings
             .contains(id.as_str())
-            .then(|| format!("label({})", id.repr()));
+            .then_some(LinkDest::Anchor(id));
     }
     ["https://", "http://", "mailto:"]
         .iter()
@@ -107,461 +117,1675 @@ fn target(url: &str, headings: &Headings) -> Option<String> {
             url.get(..p.len())
                 .is_some_and(|s| s.eq_ignore_ascii_case(p))
         })
-        .then(|| url.repr().to_string())
+        .then(|| LinkDest::Url(url.to_owned()))
 }
 
-fn rich(text: &RichText, headings: &Headings) -> String {
-    let mut out = String::new();
-    for span in &text.spans {
-        let value = &text.text[span.range.clone()];
-        let mut expr = if span.style & CODE != 0 {
-            format!("raw({})", value.repr())
-        } else {
-            format!("text({})", wrap_long_words(value).repr())
-        };
-        for (style, func) in [(BOLD, "strong"), (ITALIC, "emph"), (STRIKE, "strike")] {
-            if span.style & style != 0 {
-                expr = format!("{func}({expr})");
-            }
-        }
-        if let Some(Link::Url(url)) = span.link.and_then(|i| text.links.get(i as usize))
-            && let Some(dest) = target(url, headings)
-        {
-            expr = format!("link({dest}, {expr})");
-        }
-        write!(out, "#{expr}").unwrap();
-    }
-    out
+#[derive(Clone)]
+struct InlineSegment {
+    text: String,
+    style: FontStyle,
+    size: f32,
+    color: [u8; 3],
+    strike: bool,
+    y_offset: f32,
+    link: Option<(usize, LinkDest)>,
 }
 
-struct Picture {
-    bytes: Bytes,
-    ext: &'static str,
-    width: f64,
-    height: f64,
+#[derive(Clone)]
+struct GlyphRun {
+    x_offset: f32,
+    y_offset: f32,
+    face_id: usize,
+    size: f32,
+    color: [u8; 3],
+    text: String,
+    glyphs: Vec<KrillaGlyph>,
 }
 
-fn svg(bytes: Vec<u8>) -> Option<Picture> {
-    let bytes = Bytes::new(bytes);
-    let img = SvgImage::new(bytes.clone()).ok()?;
-    Some(Picture {
-        bytes,
-        ext: "svg",
-        width: img.width(),
-        height: img.height(),
-    })
+#[derive(Clone)]
+struct StrikeSpan {
+    x0: f32,
+    x1: f32,
+    y_above_baseline: f32,
+    thickness: f32,
+    color: [u8; 3],
 }
 
-fn has_authority_scheme(url: &str) -> bool {
-    let Some((scheme, _)) = url.split_once("://") else {
-        return false;
-    };
-    let mut bytes = scheme.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+#[derive(Clone)]
+struct LineLinkSpan {
+    link_id: usize,
+    dest: LinkDest,
+    x0: f32,
+    x1: f32,
 }
 
-fn local_path(base: &Path, url: &str) -> Option<PathBuf> {
-    if has_authority_scheme(url)
-        || (url.len() >= 5 && url.as_bytes()[..5].eq_ignore_ascii_case(b"data:"))
-    {
-        return None;
-    }
-    let name = url.split(['?', '#']).next()?;
-    let decoded = percent_encoding::percent_decode_str(name)
-        .decode_utf8()
-        .ok()?;
-    if decoded.starts_with("//") || decoded.starts_with(r"\\") {
-        return None;
-    }
-    Some(base.join(decoded.as_ref()))
+struct WrappedLine {
+    runs: Vec<GlyphRun>,
+    strikes: Vec<StrikeSpan>,
+    links: Vec<LineLinkSpan>,
+    width: f32,
+    ascent: f32,
+    height: f32,
 }
 
-fn local(base: &Path, url: &str) -> Option<Picture> {
-    let path = local_path(base, url)?;
-    if !path.is_file() {
-        return None;
-    }
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
-    {
-        return svg(std::fs::read(path).ok()?);
-    }
-    let raw = std::fs::read(path).ok()?;
-    let reader = image::ImageReader::new(Cursor::new(&raw))
-        .with_guessed_format()
-        .ok()?;
-    let format = reader.format()?;
-    let (w, h) = reader.into_dimensions().ok()?;
-    if w <= 1200
-        && h <= 1600
-        && let Some((exchange, ext)) = match format {
-            image::ImageFormat::Png => Some((ExchangeFormat::Png, "png")),
-            image::ImageFormat::Jpeg => Some((ExchangeFormat::Jpg, "jpg")),
-            image::ImageFormat::Gif => Some((ExchangeFormat::Gif, "gif")),
-            image::ImageFormat::WebP => Some((ExchangeFormat::Webp, "webp")),
-            _ => None,
-        }
-    {
-        let bytes = Bytes::new(raw);
-        let raster = RasterImage::plain(bytes.clone(), exchange).ok()?;
-        return Some(Picture {
-            bytes,
-            ext,
-            width: raster.width().into(),
-            height: raster.height().into(),
+enum DrawItem {
+    Glyphs {
+        x: f32,
+        baseline_y: f32,
+        face_id: usize,
+        size: f32,
+        color: [u8; 3],
+        text: String,
+        glyphs: Vec<KrillaGlyph>,
+    },
+    Line {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        width: f32,
+        color: [u8; 3],
+    },
+    Picture {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        picture: Picture,
+        local_svg: bool,
+    },
+}
+
+struct PageLinkRect {
+    link_id: usize,
+    dest: LinkDest,
+    rect: [f32; 4],
+}
+
+#[derive(Default)]
+struct PageContent {
+    items: Vec<DrawItem>,
+    links: Vec<PageLinkRect>,
+}
+
+struct QuoteBar {
+    x: f32,
+    start_y: f32,
+}
+
+pub struct RenderedDocument {
+    pages: Vec<PageContent>,
+    destinations: HashMap<String, XyzDestination>,
+    outline: Vec<(u8, String, XyzDestination)>,
+    page_w: f32,
+    page_h: f32,
+    margin_pt: f32,
+    catalog: FontCatalog,
+    #[cfg(test)]
+    emitted_pictures: Vec<(f64, Picture)>,
+    #[cfg(test)]
+    emitted_links: Vec<LinkDest>,
+    #[cfg(test)]
+    emitted_texts: Vec<String>,
+}
+
+impl RenderedDocument {
+    pub fn into_pdf(mut self) -> Result<Vec<u8>, String> {
+        let mut doc = KrillaDocument::new_with(SerializeSettings {
+            render_svg_glyph_fn: krilla_svg::render_svg_glyph,
+            ..Default::default()
         });
-    }
-    let img = image::load_from_memory(&raw).ok()?;
-    let img = if img.width() > 1200 || img.height() > 1600 {
-        img.thumbnail(1200, 1600)
-    } else {
-        img
-    };
-    let mut png = Cursor::new(Vec::new());
-    img.write_to(&mut png, image::ImageFormat::Png).ok()?;
-    Some(Picture {
-        bytes: Bytes::new(png.into_inner()),
-        ext: "png",
-        width: img.width().into(),
-        height: img.height().into(),
-    })
-}
+        let page_settings = PageSettings::from_wh(self.page_w, self.page_h)
+            .ok_or_else(|| "Invalid page size".to_owned())?;
 
-// Give Typst soft break opportunities in long tokens. Keep link targets
-// untouched and never break combining marks or emoji sequences apart.
-fn wrap_long_words(text: &str) -> std::borrow::Cow<'_, str> {
-    use unicode_segmentation::UnicodeSegmentation;
-    if !text
-        .split_whitespace()
-        .any(|word| word.chars().count() > 48)
-    {
-        return text.into();
-    }
-    let mut result = String::new();
-    for word in text.split_inclusive(char::is_whitespace) {
-        if word.trim_end().chars().count() > 48 {
-            for (i, g) in word.graphemes(true).enumerate() {
-                if i != 0 && i % 16 == 0 && !g.trim().is_empty() {
-                    result.push('\u{200b}');
+        // Build page-number font once.
+        let num_face_id = self.catalog.primary_face(FontStyle {
+            mono: false,
+            bold: false,
+            italic: false,
+        });
+
+        for (page_idx, content) in self.pages.iter().enumerate() {
+            let mut page = doc.start_page_with(page_settings.clone());
+
+            // Group link rectangles by logical link_id so wrapped links emit
+            // a single clickable PDF link annotation.
+            let mut grouped: Vec<(usize, LinkDest, Vec<[f32; 4]>)> = Vec::new();
+            let mut group_idx: HashMap<usize, usize> = HashMap::new();
+            for l in &content.links {
+                if let Some(&idx) = group_idx.get(&l.link_id) {
+                    grouped[idx].2.push(l.rect);
+                } else {
+                    let idx = grouped.len();
+                    group_idx.insert(l.link_id, idx);
+                    grouped.push((l.link_id, l.dest.clone(), vec![l.rect]));
                 }
-                result.push_str(g);
             }
-        } else {
-            result.push_str(word);
-        }
-    }
-    result.into()
-}
-
-// Merman clips labels to their measured width. Use the same font files
-// Typst will use to shape SVG text, including the bundled fallback.
-struct DiagramFont {
-    family: String,
-    measure: Option<mdeditor_graphics::NativeFontContext>,
-}
-
-impl DiagramFont {
-    fn new(fonts: &typst_kit::fonts::Fonts, requested: &str) -> Self {
-        use typst::text::{FontVariant, FontWeight};
-        let family = if fonts.book.contains_family(&requested.to_lowercase()) {
-            requested
-        } else {
-            "Libertinus Serif"
-        };
-        let key = family.to_lowercase();
-        let faces = [FontWeight::REGULAR, FontWeight::BOLD]
-            .into_iter()
-            .filter_map(|weight| {
-                let id = fonts.book.select(
-                    &key,
-                    FontVariant {
-                        weight,
-                        ..Default::default()
-                    },
-                )?;
-                Some(fonts.fonts.get(id)?.get()?.data().to_vec())
-            });
-        let measure = mdeditor_graphics::native_font_context(faces);
-        Self {
-            family: family.to_owned(),
-            measure,
-        }
-    }
-
-    fn render(&self, source: &str) -> Result<String, String> {
-        let background = "#ffffde";
-        let config = serde_json::json!({
-            "theme":"default", "fontFamily":self.family,
-            "themeVariables":{
-                "fontFamily":self.family,
-                "clusterBkg":background,
-                "actorLineColor":"#bdc6d1"
-            }
-        });
-        mdeditor_graphics::mermaid_svg_with_titles(
-            source,
-            config,
-            self.measure.as_ref(),
-            background,
-        )
-    }
-}
-
-impl Page {
-    fn diagram_font(&self, requested: &str) -> &DiagramFont {
-        self.diagram.get_or_init(|| {
-            let set = self.fonts.get_or_init(|| {
-                let embedded = typst_kit::fonts::Fonts::searcher()
-                    .include_system_fonts(false)
-                    .search();
-                if embedded.book.contains_family(&requested.to_lowercase()) {
-                    FontSet {
-                        fonts: embedded,
-                        includes_system: false,
+            for (_, dest, rects) in grouped {
+                let target = match dest {
+                    LinkDest::Url(url) => Target::Action(Action::Link(LinkAction::new(url))),
+                    LinkDest::Anchor(slug) => {
+                        let Some(xyz) = self.destinations.get(&slug).cloned() else {
+                            continue;
+                        };
+                        Target::Destination(Destination::Named(NamedDestination::new(slug, xyz)))
+                    }
+                };
+                if rects.len() == 1 {
+                    let [x0, y0, x1, y1] = rects[0];
+                    if let Some(rect) = Rect::from_ltrb(x0, y0, x1, y1) {
+                        page.add_annotation(Annotation::from(LinkAnnotation::new(rect, target)));
                     }
                 } else {
-                    FontSet {
-                        fonts: typst_kit::fonts::Fonts::searcher().search(),
-                        includes_system: true,
+                    let quads: Vec<Quadrilateral> = rects
+                        .into_iter()
+                        .filter_map(|[x0, y0, x1, y1]| {
+                            let r = Rect::from_ltrb(x0, y0, x1, y1)?;
+                            Some(Quadrilateral([
+                                Point::from_xy(r.left(), r.top()),
+                                Point::from_xy(r.right(), r.top()),
+                                Point::from_xy(r.right(), r.bottom()),
+                                Point::from_xy(r.left(), r.bottom()),
+                            ]))
+                        })
+                        .collect();
+                    if !quads.is_empty() {
+                        page.add_annotation(Annotation::from(
+                            LinkAnnotation::new_with_quad_points(quads, target),
+                        ));
                     }
                 }
-            });
-            DiagramFont::new(&set.fonts, requested)
-        })
-    }
+            }
 
-    fn picture(&mut self, img: Picture, alt: &str, opts: &Options) {
-        let name = format!("image{}.{}", self.images.len(), img.ext);
-        self.images
-            .insert(FileId::new(None, VirtualPath::new(&name)), img.bytes);
-        // Retain the preview's 600 × 800 CSS pixel limit, and shrink
-        // further for large margins. Convert millimetres to PDF points.
-        let (w, h) = if opts.paper == "a4" {
-            (210., 297.)
-        } else {
-            (215.9, 279.4)
+            let mut surface = page.surface();
+            for item in &content.items {
+                match item {
+                    DrawItem::Glyphs {
+                        x,
+                        baseline_y,
+                        face_id,
+                        size,
+                        color,
+                        text,
+                        glyphs,
+                    } => {
+                        if glyphs.is_empty() {
+                            continue;
+                        }
+                        let font = self.catalog.font(*face_id).krilla.clone();
+                        surface.set_stroke(None);
+                        surface.set_fill(Some(Fill {
+                            paint: rgb_color(*color).into(),
+                            ..Default::default()
+                        }));
+                        surface.draw_glyphs(
+                            Point::from_xy(*x, *baseline_y),
+                            glyphs,
+                            font,
+                            text,
+                            *size,
+                            false,
+                        );
+                    }
+                    DrawItem::Line {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        width,
+                        color,
+                    } => {
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(*x0, *y0);
+                        pb.line_to(*x1, *y1);
+                        if let Some(path) = pb.finish() {
+                            surface.set_fill(None);
+                            surface.set_stroke(Some(Stroke {
+                                paint: rgb_color(*color).into(),
+                                width: *width,
+                                ..Default::default()
+                            }));
+                            surface.draw_path(&path);
+                        }
+                    }
+                    DrawItem::Picture {
+                        x,
+                        y,
+                        width,
+                        height,
+                        picture,
+                        local_svg,
+                    } => {
+                        let Some(size) = Size::from_wh(*width, *height) else {
+                            continue;
+                        };
+                        match &picture.kind {
+                            PictureKind::Raster { .. } => {
+                                if let Some(img) = picture.to_krilla_image() {
+                                    surface.push_transform(&Transform::from_translate(*x, *y));
+                                    surface.draw_image(img, size);
+                                    surface.pop();
+                                }
+                            }
+                            PictureKind::Svg(bytes) => {
+                                draw_svg(
+                                    &mut surface,
+                                    &mut self.catalog,
+                                    bytes,
+                                    *local_svg,
+                                    *x,
+                                    *y,
+                                    size,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Centered page number in bottom margin.
+            let num_text = (page_idx + 1).to_string();
+            let (num_glyphs, num_adv_em) = self.catalog.font(num_face_id).shape(&num_text, false);
+            if !num_glyphs.is_empty() {
+                let num_w = num_adv_em * BODY_SIZE;
+                let num_x = (self.page_w - num_w) * 0.5;
+                let num_y = (self.page_h - self.margin_pt * 0.5).min(self.page_h - 8.0);
+                let font = self.catalog.font(num_face_id).krilla.clone();
+                surface.set_stroke(None);
+                surface.set_fill(Some(Fill {
+                    paint: rgb_color(COLOR_TEXT).into(),
+                    ..Default::default()
+                }));
+                surface.draw_glyphs(
+                    Point::from_xy(num_x, num_y),
+                    &num_glyphs,
+                    font,
+                    &num_text,
+                    BODY_SIZE,
+                    false,
+                );
+            }
+
+            surface.finish();
+            page.finish();
+        }
+
+        if !self.outline.is_empty() {
+            doc.set_outline(build_outline(&self.outline));
+        }
+
+        doc.finish().map_err(|e| format!("{e:?}"))
+    }
+}
+
+fn draw_svg(
+    surface: &mut Surface<'_>,
+    catalog: &mut FontCatalog,
+    bytes: &[u8],
+    local_svg: bool,
+    x: f32,
+    y: f32,
+    size: Size,
+) {
+    let has_text = bytes.windows(5).any(|w| w == b"<text");
+    if local_svg {
+        // Local SVG text can request installed fonts absent from the Markdown markup.
+        catalog.ensure_system_fonts();
+    }
+    let opts = if has_text || local_svg {
+        usvg::Options {
+            font_family: catalog.body_family().to_owned(),
+            fontdb: catalog.svg_fontdb(),
+            ..Default::default()
+        }
+    } else {
+        usvg::Options::default()
+    };
+    let Ok(tree) = usvg::Tree::from_data(bytes, &opts) else {
+        return;
+    };
+    surface.push_transform(&Transform::from_translate(x, y));
+    surface.draw_svg(&tree, size, SvgSettings::default());
+    surface.pop();
+}
+
+fn build_outline(entries: &[(u8, String, XyzDestination)]) -> Outline {
+    let mut roots: Vec<(u8, OutlineNode)> = Vec::new();
+    let mut stack: Vec<(u8, OutlineNode)> = Vec::new();
+
+    let flush_to =
+        |stack: &mut Vec<(u8, OutlineNode)>, roots: &mut Vec<(u8, OutlineNode)>, level: u8| {
+            while stack.last().is_some_and(|(l, _)| *l >= level) {
+                let (l, node) = stack.pop().unwrap();
+                if let Some((_, parent)) = stack.last_mut() {
+                    parent.push_child(node);
+                } else {
+                    roots.push((l, node));
+                }
+            }
         };
-        let room = |mm: f64| (mm - 2. * f64::from(opts.margin)) * 72. / 25.4;
-        let width = (img.width * 0.75)
-            .min(450.)
-            .min(room(w))
-            .min(room(h).min(600.) * img.width / img.height);
-        write!(
-            self.source,
-            r#"#align(center, image("{name}", width: {width}pt, alt: {}))"#,
-            alt.repr()
-        )
-        .unwrap();
+
+    for (level, title, dest) in entries {
+        flush_to(&mut stack, &mut roots, *level);
+        stack.push((*level, OutlineNode::new(title.clone(), dest.clone())));
+    }
+    flush_to(&mut stack, &mut roots, 0);
+
+    let mut outline = Outline::new();
+    for (_, node) in roots {
+        outline.push_child(node);
+    }
+    outline
+}
+
+struct Layouter<'a> {
+    opts: &'a Options,
+    headings: Headings<'a>,
+    catalog: FontCatalog,
+    diagram: Option<DiagramFont>,
+    page_w: f32,
+    page_h: f32,
+    margin_pt: f32,
+    content_left: f32,
+    content_top: f32,
+    content_width: f32,
+    content_bottom: f32,
+    pages: Vec<PageContent>,
+    cur_y: f32,
+    at_top: bool,
+    quote_bars: Vec<QuoteBar>,
+    destinations: HashMap<String, XyzDestination>,
+    outline: Vec<(u8, String, XyzDestination)>,
+    next_link_id: usize,
+    #[cfg(test)]
+    emitted_pictures: Vec<(f64, Picture)>,
+    #[cfg(test)]
+    emitted_links: Vec<LinkDest>,
+    #[cfg(test)]
+    emitted_texts: Vec<String>,
+}
+
+impl<'a> Layouter<'a> {
+    fn new(doc: &'a Document, opts: &'a Options) -> Self {
+        let mut headings = Headings::new();
+        collect_headings(&doc.blocks, &mut headings);
+        let (page_w, page_h) = page_dimensions(opts.paper);
+        let margin_pt = f32::from(opts.margin) * 72.0 / 25.4;
+        let content_left = margin_pt;
+        let content_top = margin_pt;
+        let content_width = (page_w - 2.0 * margin_pt).max(1.0);
+        let content_bottom = (page_h - margin_pt).max(content_top + 1.0);
+
+        Self {
+            opts,
+            headings,
+            catalog: FontCatalog::new(opts.font.clone(), opts.mono.clone()),
+            diagram: None,
+            page_w,
+            page_h,
+            margin_pt,
+            content_left,
+            content_top,
+            content_width,
+            content_bottom,
+            pages: vec![PageContent::default()],
+            cur_y: content_top,
+            at_top: true,
+            quote_bars: Vec::new(),
+            destinations: HashMap::new(),
+            outline: Vec::new(),
+            next_link_id: 1,
+            #[cfg(test)]
+            emitted_pictures: Vec::new(),
+            #[cfg(test)]
+            emitted_links: Vec::new(),
+            #[cfg(test)]
+            emitted_texts: Vec::new(),
+        }
     }
 
-    fn blocks(&mut self, blocks: &[Block], opts: &Options, headings: &Headings) {
-        for block in blocks {
-            let out = &mut self.source;
+    fn alloc_link_id(&mut self) -> usize {
+        let id = self.next_link_id;
+        self.next_link_id += 1;
+        id
+    }
+
+    fn page_idx(&self) -> usize {
+        self.pages.len() - 1
+    }
+
+    fn page_mut(&mut self) -> &mut PageContent {
+        self.pages.last_mut().unwrap()
+    }
+
+    fn new_page(&mut self) {
+        let end_y = self.cur_y;
+        let bars: Vec<(f32, f32)> = self
+            .quote_bars
+            .iter()
+            .filter(|b| end_y > b.start_y)
+            .map(|b| (b.x, b.start_y))
+            .collect();
+        for (x, sy) in bars {
+            self.page_mut().items.push(DrawItem::Line {
+                x0: x,
+                y0: sy,
+                x1: x,
+                y1: end_y,
+                width: 2.0,
+                color: COLOR_QUOTE_BORDER,
+            });
+        }
+        self.pages.push(PageContent::default());
+        self.cur_y = self.content_top;
+        self.at_top = true;
+        for bar in &mut self.quote_bars {
+            bar.start_y = self.content_top;
+        }
+    }
+
+    fn add_gap(&mut self, gap: f32) {
+        if !self.at_top {
+            self.cur_y += gap;
+        }
+    }
+
+    fn ensure_space(&mut self, needed: f32) {
+        if !self.at_top && self.cur_y + needed > self.content_bottom {
+            self.new_page();
+        }
+    }
+
+    fn diagram_font(&mut self) -> &DiagramFont {
+        if self.diagram.is_none() {
+            self.diagram = Some(self.catalog.diagram_font());
+        }
+        self.diagram.as_ref().unwrap()
+    }
+
+    fn rich_segments(
+        &mut self,
+        text: &RichText,
+        base_size: f32,
+        base_color: [u8; 3],
+        base_bold: bool,
+    ) -> Vec<InlineSegment> {
+        let mut out = Vec::with_capacity(text.spans.len());
+        let mut link_ids: HashMap<u32, (usize, LinkDest)> = HashMap::new();
+        for span in &text.spans {
+            let value = &text.text[span.range.clone()];
+            if value.is_empty() {
+                continue;
+            }
+            let is_code = span.style & CODE != 0;
+            let bold = base_bold || (span.style & BOLD != 0);
+            let italic = span.style & ITALIC != 0;
+            let strike = span.style & STRIKE != 0;
+            let link = span.link.and_then(|idx| {
+                if let Some(existing) = link_ids.get(&idx) {
+                    return Some(existing.clone());
+                }
+                let Link::Url(url) = text.links.get(idx as usize)? else {
+                    return None;
+                };
+                let dest = target(url, &self.headings)?;
+                let id = self.alloc_link_id();
+                #[cfg(test)]
+                self.emitted_links.push(dest.clone());
+                let entry = (id, dest);
+                link_ids.insert(idx, entry.clone());
+                Some(entry)
+            });
+            let color = if link.is_some() {
+                COLOR_LINK
+            } else {
+                base_color
+            };
+            let size = if is_code {
+                CODE_SIZE * (base_size / BODY_SIZE)
+            } else {
+                base_size
+            };
+            out.push(InlineSegment {
+                text: value.to_owned(),
+                style: FontStyle {
+                    mono: is_code,
+                    bold,
+                    italic,
+                },
+                size,
+                color,
+                strike,
+                y_offset: 0.0,
+                link,
+            });
+        }
+        out
+    }
+
+    fn measure_piece(&mut self, style: FontStyle, size: f32, text: &str) -> f32 {
+        if text.is_ascii() {
+            let face_id = self.catalog.primary_face(style);
+            return self.catalog.font(face_id).measure_em(text) * size;
+        }
+        let mut width = 0.0f32;
+        for (face_id, chunk) in split_font_runs(&mut self.catalog, style, text) {
+            width += self.catalog.font(face_id).measure_em(&chunk) * size;
+        }
+        width
+    }
+
+    fn wrap_segments(
+        &mut self,
+        segments: &[InlineSegment],
+        max_width: f32,
+        base_line_height: f32,
+        preserve_spaces: bool,
+    ) -> Vec<WrappedLine> {
+        // Split into hard lines on '\n'.
+        let mut hard_lines: Vec<Vec<InlineSegment>> = vec![Vec::new()];
+        for seg in segments {
+            let mut parts = seg.text.split('\n').peekable();
+            while let Some(part) = parts.next() {
+                if !part.is_empty() {
+                    let mut s = seg.clone();
+                    s.text = part.to_owned();
+                    hard_lines.last_mut().unwrap().push(s);
+                }
+                if parts.peek().is_some() {
+                    hard_lines.push(Vec::new());
+                }
+            }
+        }
+
+        let mut visual_lines = Vec::new();
+        for hard_line in hard_lines {
+            if hard_line.is_empty() {
+                visual_lines.push(WrappedLine {
+                    runs: Vec::new(),
+                    strikes: Vec::new(),
+                    links: Vec::new(),
+                    width: 0.0,
+                    ascent: base_line_height * 0.72,
+                    height: base_line_height,
+                });
+                continue;
+            }
+            let mut current: Vec<InlineSegment> = Vec::new();
+            let mut cur_w = 0.0f32;
+
+            for seg in hard_line {
+                // Tokenize into alternating whitespace / non-whitespace chunks.
+                let tokens = split_tokens(&seg.text);
+                for (tok, is_ws) in tokens {
+                    let tok_w = self.measure_piece(seg.style, seg.size, tok);
+                    if !is_ws && cur_w > 0.0 && cur_w + tok_w > max_width {
+                        if !preserve_spaces {
+                            trim_trailing_spaces(&mut current);
+                        }
+                        if !current.is_empty() {
+                            visual_lines.push(self.build_visual_line(&current, base_line_height));
+                            current.clear();
+                            cur_w = 0.0;
+                        }
+                    }
+                    if is_ws && !preserve_spaces && current.is_empty() {
+                        continue;
+                    }
+                    if !is_ws && cur_w + tok_w > max_width {
+                        // Break oversized token at grapheme cluster boundaries.
+                        let mut piece = String::new();
+                        let mut piece_w = 0.0f32;
+                        for g in tok.graphemes(true) {
+                            let gw = self.measure_piece(seg.style, seg.size, g);
+                            if !piece.is_empty() && cur_w + piece_w + gw > max_width {
+                                let mut s = seg.clone();
+                                s.text = std::mem::take(&mut piece);
+                                current.push(s);
+                                visual_lines
+                                    .push(self.build_visual_line(&current, base_line_height));
+                                current.clear();
+                                cur_w = 0.0;
+                                piece_w = 0.0;
+                            }
+                            piece.push_str(g);
+                            piece_w += gw;
+                        }
+                        if !piece.is_empty() {
+                            let mut s = seg.clone();
+                            s.text = piece;
+                            current.push(s);
+                            cur_w += piece_w;
+                        }
+                    } else {
+                        if is_ws && preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
+                            visual_lines.push(self.build_visual_line(&current, base_line_height));
+                            current.clear();
+                            cur_w = 0.0;
+                        }
+                        let mut s = seg.clone();
+                        s.text = tok.to_owned();
+                        current.push(s);
+                        cur_w += tok_w;
+                    }
+                }
+            }
+            if !preserve_spaces {
+                trim_trailing_spaces(&mut current);
+            }
+            if !current.is_empty() || visual_lines.is_empty() {
+                visual_lines.push(self.build_visual_line(&current, base_line_height));
+            }
+        }
+        visual_lines
+    }
+
+    fn build_visual_line(
+        &mut self,
+        segments: &[InlineSegment],
+        base_line_height: f32,
+    ) -> WrappedLine {
+        // Coalesce adjacent segments with identical styling so shaping and PDF
+        // text objects stay contiguous across spaces.
+        let mut merged: Vec<InlineSegment> = Vec::with_capacity(segments.len());
+        for seg in segments {
+            if let Some(last) = merged.last_mut()
+                && last.style == seg.style
+                && (last.size - seg.size).abs() < 1e-4
+                && last.color == seg.color
+                && last.strike == seg.strike
+                && (last.y_offset - seg.y_offset).abs() < 1e-4
+                && last.link.as_ref().map(|l| l.0) == seg.link.as_ref().map(|l| l.0)
+            {
+                last.text.push_str(&seg.text);
+                continue;
+            }
+            merged.push(seg.clone());
+        }
+
+        // Handle RTL bidi reordering only if the line contains RTL characters.
+        let full_text: String = merged.iter().map(|s| s.text.as_str()).collect();
+        let has_rtl = full_text.chars().any(is_rtl_char);
+
+        let ordered_runs: Vec<(InlineSegment, bool)> = if has_rtl {
+            reorder_bidi_segments(&merged, &full_text)
+        } else {
+            merged.into_iter().map(|s| (s, false)).collect()
+        };
+
+        let mut runs = Vec::new();
+        let mut strikes = Vec::new();
+        let mut links = Vec::new();
+        let mut cur_x = 0.0f32;
+        let mut max_ascent = 0.0f32;
+        let mut max_descent = 0.0f32;
+
+        for (seg, rtl) in ordered_runs {
+            let seg_x0 = cur_x;
+            for (face_id, chunk) in split_font_runs(&mut self.catalog, seg.style, &seg.text) {
+                let font = self.catalog.font(face_id);
+                let (glyphs, adv_em) = font.shape(&chunk, rtl);
+                let width = adv_em * seg.size;
+                let asc = font.ascent_em * seg.size;
+                let desc = (-font.descent_em).max(0.0) * seg.size;
+                max_ascent = max_ascent.max(asc + seg.y_offset.max(0.0));
+                max_descent = max_descent.max(desc);
+                if seg.strike && width > 0.0 {
+                    strikes.push(StrikeSpan {
+                        x0: cur_x,
+                        x1: cur_x + width,
+                        y_above_baseline: font.strikeout_pos_em * seg.size + seg.y_offset,
+                        thickness: (font.strikeout_size_em * seg.size).max(0.5),
+                        color: seg.color,
+                    });
+                }
+                runs.push(GlyphRun {
+                    x_offset: cur_x,
+                    y_offset: seg.y_offset,
+                    face_id,
+                    size: seg.size,
+                    color: seg.color,
+                    text: chunk,
+                    glyphs,
+                });
+                cur_x += width;
+            }
+            if let Some((link_id, dest)) = seg.link
+                && cur_x > seg_x0
+            {
+                links.push(LineLinkSpan {
+                    link_id,
+                    dest,
+                    x0: seg_x0,
+                    x1: cur_x,
+                });
+            }
+        }
+
+        let natural_h = max_ascent + max_descent;
+        let height = base_line_height.max(natural_h + 2.0);
+        let ascent = if max_ascent > 0.0 {
+            max_ascent.max(height * 0.72)
+        } else {
+            height * 0.72
+        };
+
+        WrappedLine {
+            runs,
+            strikes,
+            links,
+            width: cur_x,
+            ascent,
+            height,
+        }
+    }
+
+    fn draw_wrapped_line(
+        &mut self,
+        line: &WrappedLine,
+        left_x: f32,
+        align_width: f32,
+        align: Align,
+    ) {
+        let shift = match align {
+            Align::Center => ((align_width - line.width) * 0.5).max(0.0),
+            Align::Right => (align_width - line.width).max(0.0),
+            _ => 0.0,
+        };
+        let x0 = left_x + shift;
+        let top_y = self.cur_y;
+        let baseline_y = top_y + line.ascent;
+
+        for run in &line.runs {
+            #[cfg(test)]
+            self.emitted_texts.push(run.text.clone());
+            self.page_mut().items.push(DrawItem::Glyphs {
+                x: x0 + run.x_offset,
+                baseline_y: baseline_y - run.y_offset,
+                face_id: run.face_id,
+                size: run.size,
+                color: run.color,
+                text: run.text.clone(),
+                glyphs: run.glyphs.clone(),
+            });
+        }
+        for s in &line.strikes {
+            let y = baseline_y - s.y_above_baseline;
+            self.page_mut().items.push(DrawItem::Line {
+                x0: x0 + s.x0,
+                y0: y,
+                x1: x0 + s.x1,
+                y1: y,
+                width: s.thickness,
+                color: s.color,
+            });
+        }
+        for l in &line.links {
+            self.page_mut().links.push(PageLinkRect {
+                link_id: l.link_id,
+                dest: l.dest.clone(),
+                rect: [x0 + l.x0, top_y, x0 + l.x1, top_y + line.height],
+            });
+        }
+    }
+
+    fn emit_wrapped_lines(
+        &mut self,
+        lines: &[WrappedLine],
+        left_x: f32,
+        avail_width: f32,
+        align: Align,
+    ) {
+        for line in lines {
+            self.ensure_space(line.height);
+            self.draw_wrapped_line(line, left_x, avail_width, align);
+            self.cur_y += line.height;
+            self.at_top = false;
+        }
+    }
+
+    fn emit_picture(
+        &mut self,
+        pic: Picture,
+        dest: Option<LinkDest>,
+        local_svg: bool,
+        left_x: f32,
+        avail_width: f32,
+    ) {
+        let width_f64 = media::display_width_pt(
+            &pic,
+            self.opts.paper,
+            self.opts.margin,
+            f64::from(avail_width),
+        );
+        let width = width_f64 as f32;
+        let height = (width_f64 * pic.height / pic.width) as f32;
+
+        #[cfg(test)]
+        self.emitted_pictures.push((width_f64, pic.clone()));
+
+        if local_svg {
+            // Local SVG text can request system fonts absent from the Markdown source.
+            self.catalog.ensure_system_fonts();
+        }
+
+        self.ensure_space(height);
+        let x = left_x + ((avail_width - width) * 0.5).max(0.0);
+        let y = self.cur_y;
+        self.page_mut().items.push(DrawItem::Picture {
+            x,
+            y,
+            width,
+            height,
+            picture: pic,
+            local_svg,
+        });
+        if let Some(d) = dest {
+            let link_id = self.alloc_link_id();
+            #[cfg(test)]
+            self.emitted_links.push(d.clone());
+            self.page_mut().links.push(PageLinkRect {
+                link_id,
+                dest: d,
+                rect: [x, y, x + width, y + height],
+            });
+        }
+        self.cur_y += height;
+        self.at_top = false;
+    }
+
+    fn emit_code(&mut self, code: &str, highlights: &[Highlight], left_x: f32, avail_width: f32) {
+        let trimmed = code.strip_suffix('\n').unwrap_or(code);
+        let mut line_start = 0usize;
+        let mut hl_idx = 0usize;
+
+        for raw_line in trimmed.split('\n') {
+            let line_end = line_start + raw_line.len();
+            while hl_idx < highlights.len() && highlights[hl_idx].range.end <= line_start {
+                hl_idx += 1;
+            }
+            let mut segs = Vec::new();
+            let mut pos = line_start;
+            let mut i = hl_idx;
+            while i < highlights.len() && highlights[i].range.start < line_end {
+                let h = &highlights[i];
+                let s = h.range.start.max(line_start);
+                let e = h.range.end.min(line_end);
+                if s > pos {
+                    segs.push(InlineSegment {
+                        text: trimmed[pos..s].to_owned(),
+                        style: FontStyle {
+                            mono: true,
+                            bold: false,
+                            italic: false,
+                        },
+                        size: CODE_SIZE,
+                        color: COLOR_TEXT,
+                        strike: false,
+                        y_offset: 0.0,
+                        link: None,
+                    });
+                }
+                if e > s {
+                    segs.push(InlineSegment {
+                        text: trimmed[s..e].to_owned(),
+                        style: FontStyle {
+                            mono: true,
+                            bold: false,
+                            italic: false,
+                        },
+                        size: CODE_SIZE,
+                        color: token_color(h.tok),
+                        strike: false,
+                        y_offset: 0.0,
+                        link: None,
+                    });
+                    pos = e;
+                }
+                i += 1;
+            }
+            if pos < line_end {
+                segs.push(InlineSegment {
+                    text: trimmed[pos..line_end].to_owned(),
+                    style: FontStyle {
+                        mono: true,
+                        bold: false,
+                        italic: false,
+                    },
+                    size: CODE_SIZE,
+                    color: COLOR_TEXT,
+                    strike: false,
+                    y_offset: 0.0,
+                    link: None,
+                });
+            }
+
+            let wrapped = if segs.is_empty() {
+                vec![WrappedLine {
+                    runs: Vec::new(),
+                    strikes: Vec::new(),
+                    links: Vec::new(),
+                    width: 0.0,
+                    ascent: CODE_LINE_HEIGHT * 0.75,
+                    height: CODE_LINE_HEIGHT,
+                }]
+            } else {
+                self.wrap_segments(&segs, avail_width, CODE_LINE_HEIGHT, true)
+            };
+            self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+            line_start = line_end + 1;
+        }
+    }
+
+    fn emit_table(
+        &mut self,
+        aligns: &[Align],
+        header: &[RichText],
+        rows: &[Vec<RichText>],
+        left_x: f32,
+        avail_width: f32,
+    ) {
+        let ncols = header
+            .len()
+            .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+        if ncols == 0 {
+            return;
+        }
+
+        // Build inline segments for every cell once.
+        let header_segs: Vec<Vec<InlineSegment>> = (0..ncols)
+            .map(|c| {
+                header
+                    .get(c)
+                    .map(|cell| self.rich_segments(cell, BODY_SIZE, COLOR_TEXT, true))
+                    .unwrap_or_default()
+            })
+            .collect();
+        let body_segs: Vec<Vec<Vec<InlineSegment>>> = rows
+            .iter()
+            .map(|row| {
+                (0..ncols)
+                    .map(|c| {
+                        row.get(c)
+                            .map(|cell| self.rich_segments(cell, BODY_SIZE, COLOR_TEXT, false))
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .collect();
+
+        // Measure intrinsic min and natural max column widths.
+        let mut max_w = vec![TABLE_INSET * 2.0 + 12.0; ncols];
+        let mut min_w = vec![TABLE_INSET * 2.0 + 12.0; ncols];
+        let mut measure_cell = |segs: &[InlineSegment], col: usize| {
+            let mut single_line = 0.0f32;
+            let mut cur_line = 0.0f32;
+            let mut longest_word = 0.0f32;
+            for seg in segs {
+                for (tok, is_ws) in split_tokens(&seg.text) {
+                    if tok == "\n" {
+                        single_line = single_line.max(cur_line);
+                        cur_line = 0.0;
+                        continue;
+                    }
+                    let w = self.measure_piece(seg.style, seg.size, tok);
+                    cur_line += w;
+                    if !is_ws {
+                        longest_word = longest_word.max(w);
+                    }
+                }
+            }
+            single_line = single_line.max(cur_line);
+            max_w[col] = max_w[col].max(single_line + TABLE_INSET * 2.0 + 1.0);
+            min_w[col] =
+                min_w[col].max(longest_word.min(avail_width / ncols as f32) + TABLE_INSET * 2.0);
+        };
+        for (c, segs) in header_segs.iter().enumerate() {
+            measure_cell(segs, c);
+        }
+        for row in &body_segs {
+            for (c, segs) in row.iter().enumerate() {
+                measure_cell(segs, c);
+            }
+        }
+
+        let col_widths = distribute_columns(&min_w, &max_w, avail_width);
+        let table_width: f32 = col_widths.iter().sum();
+
+        let wrap_row =
+            |this: &mut Self, row_segs: &[Vec<InlineSegment>]| -> (Vec<Vec<WrappedLine>>, f32) {
+                let mut cells = Vec::with_capacity(ncols);
+                let mut max_h = BODY_LINE_HEIGHT;
+                for (c, segs) in row_segs.iter().enumerate() {
+                    let inner_w = (col_widths[c] - TABLE_INSET * 2.0).max(4.0);
+                    let lines = if segs.is_empty() {
+                        Vec::new()
+                    } else {
+                        this.wrap_segments(segs, inner_w, BODY_LINE_HEIGHT, false)
+                    };
+                    let h: f32 = lines.iter().map(|l| l.height).sum();
+                    max_h = max_h.max(h);
+                    cells.push(lines);
+                }
+                (cells, max_h + TABLE_INSET * 2.0)
+            };
+
+        let (header_cells, header_h) = wrap_row(self, &header_segs);
+        let body_rows: Vec<(Vec<Vec<WrappedLine>>, f32)> =
+            body_segs.iter().map(|r| wrap_row(self, r)).collect();
+
+        let draw_row =
+            |this: &mut Self, cells: &[Vec<WrappedLine>], row_h: f32, draw_top_border: bool| {
+                let row_y = this.cur_y;
+                if draw_top_border {
+                    this.page_mut().items.push(DrawItem::Line {
+                        x0: left_x,
+                        y0: row_y,
+                        x1: left_x + table_width,
+                        y1: row_y,
+                        width: 0.5,
+                        color: COLOR_TABLE_STROKE,
+                    });
+                }
+                this.page_mut().items.push(DrawItem::Line {
+                    x0: left_x,
+                    y0: row_y + row_h,
+                    x1: left_x + table_width,
+                    y1: row_y + row_h,
+                    width: 0.5,
+                    color: COLOR_TABLE_STROKE,
+                });
+                let mut cx = left_x;
+                for c in 0..=ncols {
+                    this.page_mut().items.push(DrawItem::Line {
+                        x0: cx,
+                        y0: row_y,
+                        x1: cx,
+                        y1: row_y + row_h,
+                        width: 0.5,
+                        color: COLOR_TABLE_STROKE,
+                    });
+                    if c < ncols {
+                        let inner_w = (col_widths[c] - TABLE_INSET * 2.0).max(1.0);
+                        let align = aligns.get(c).copied().unwrap_or(Align::Left);
+                        let mut ly = row_y + TABLE_INSET;
+                        for line in &cells[c] {
+                            this.cur_y = ly;
+                            this.draw_wrapped_line(line, cx + TABLE_INSET, inner_w, align);
+                            ly += line.height;
+                        }
+                        cx += col_widths[c];
+                    }
+                }
+                this.cur_y = row_y + row_h;
+                this.at_top = false;
+            };
+
+        // Keep header together with at least the first body row if present.
+        let first_needed = header_h + body_rows.first().map_or(0.0, |(_, h)| *h);
+        if !self.at_top && self.cur_y + first_needed > self.content_bottom {
+            self.new_page();
+        }
+        draw_row(self, &header_cells, header_h, true);
+        for (cells, row_h) in &body_rows {
+            if !self.at_top && self.cur_y + *row_h > self.content_bottom {
+                self.new_page();
+                draw_row(self, &header_cells, header_h, true);
+            }
+            draw_row(self, cells, *row_h, false);
+        }
+    }
+
+    fn layout_blocks(
+        &mut self,
+        blocks: &[Block],
+        left_x: f32,
+        avail_width: f32,
+        list_depth: usize,
+        mut first_prefix: Option<Vec<InlineSegment>>,
+        compact_gap: Option<f32>,
+    ) {
+        let gap = compact_gap.unwrap_or(BLOCK_GAP);
+        let mut prev_heading = false;
+        for (idx, block) in blocks.iter().enumerate() {
+            if idx > 0 && !prev_heading {
+                self.add_gap(gap);
+            }
+            prev_heading = false;
             match block {
                 Block::Heading { level, text, slug } => {
-                    write!(out, "#heading(level: {level})[{}]", rich(text, headings)).unwrap();
+                    let (size, above, below) = match level {
+                        1 => (BODY_SIZE * 1.4, 14.0, 5.0),
+                        2 => (BODY_SIZE * 1.2, 12.0, 4.5),
+                        3 => (BODY_SIZE * 1.1, 10.0, 4.0),
+                        _ => (BODY_SIZE, 9.0, 3.5),
+                    };
+                    if !self.at_top {
+                        self.cur_y += (above - gap).max(0.0);
+                    }
+                    let mut segs = first_prefix.take().unwrap_or_default();
+                    segs.extend(self.rich_segments(text, size, COLOR_HEADING, true));
+                    let line_h = size * 1.3;
+                    let wrapped = self.wrap_segments(&segs, avail_width, line_h, false);
+                    let heading_h: f32 = wrapped.iter().map(|l| l.height).sum();
+                    // Keep heading with at least one line of following content.
+                    if !self.at_top
+                        && self.cur_y + heading_h + below + BODY_LINE_HEIGHT > self.content_bottom
+                    {
+                        self.new_page();
+                    }
+                    let dest =
+                        XyzDestination::new(self.page_idx(), Point::from_xy(left_x, self.cur_y));
                     if !slug.is_empty() {
-                        write!(out, "#label({})", slug.repr()).unwrap();
+                        self.destinations
+                            .entry(slug.clone())
+                            .or_insert_with(|| dest.clone());
                     }
+                    self.outline.push((*level, text.text.clone(), dest));
+                    self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                    self.cur_y += below;
+                    prev_heading = true;
                 }
-                Block::Paragraph(text) => out.push_str(&rich(text, headings)),
-                Block::Rule => out.push_str("#line(length: 100%)"),
-                Block::Code { lang, code, .. } => write!(
-                    out,
-                    "#raw({}, block: true, lang: {})",
-                    code.repr(),
-                    lang.repr()
-                )
-                .unwrap(),
-                Block::Quote { callout, blocks } => {
-                    out.push_str("#block(inset: (left: 12pt), stroke: (left: 2pt + gray))[");
-                    if let Some(kind) = callout {
-                        write!(out, "#strong[{:?}] ", kind).unwrap();
+                Block::Paragraph(text) => {
+                    let mut segs = first_prefix.take().unwrap_or_default();
+                    segs.extend(self.rich_segments(text, BODY_SIZE, COLOR_TEXT, false));
+                    let wrapped = self.wrap_segments(&segs, avail_width, BODY_LINE_HEIGHT, false);
+                    self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                }
+                Block::Rule => {
+                    if let Some(prefix) = first_prefix.take() {
+                        let wrapped =
+                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
                     }
-                    self.blocks(blocks, opts, headings);
-                    self.source.push(']');
+                    self.ensure_space(8.0);
+                    let y = self.cur_y + 4.0;
+                    self.page_mut().items.push(DrawItem::Line {
+                        x0: left_x,
+                        y0: y,
+                        x1: left_x + avail_width,
+                        y1: y,
+                        width: 0.75,
+                        color: COLOR_RULE,
+                    });
+                    self.cur_y += 8.0;
+                    self.at_top = false;
+                }
+                Block::Code {
+                    code, highlights, ..
+                } => {
+                    if let Some(prefix) = first_prefix.take() {
+                        let wrapped =
+                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                    }
+                    self.emit_code(code, highlights, left_x, avail_width);
+                }
+                Block::Quote { callout, blocks } => {
+                    let mut prefix = first_prefix.take().unwrap_or_default();
+                    if let Some(kind) = callout {
+                        prefix.push(InlineSegment {
+                            text: format!("{kind:?} "),
+                            style: FontStyle {
+                                mono: false,
+                                bold: true,
+                                italic: false,
+                            },
+                            size: BODY_SIZE,
+                            color: COLOR_TEXT,
+                            strike: false,
+                            y_offset: 0.0,
+                            link: None,
+                        });
+                    }
+                    self.ensure_space(BODY_LINE_HEIGHT);
+                    let bar_x = left_x + 1.0;
+                    let start_y = self.cur_y;
+                    self.quote_bars.push(QuoteBar { x: bar_x, start_y });
+                    self.layout_blocks(
+                        blocks,
+                        left_x + QUOTE_INSET,
+                        (avail_width - QUOTE_INSET).max(1.0),
+                        list_depth,
+                        (!prefix.is_empty()).then_some(prefix),
+                        Some(BLOCK_GAP),
+                    );
+                    if let Some(bar) = self.quote_bars.pop()
+                        && self.cur_y > bar.start_y
+                    {
+                        let end_y = self.cur_y;
+                        self.page_mut().items.push(DrawItem::Line {
+                            x0: bar.x,
+                            y0: bar.start_y,
+                            x1: bar.x,
+                            y1: end_y,
+                            width: 2.0,
+                            color: COLOR_QUOTE_BORDER,
+                        });
+                    }
                 }
                 Block::Footnote { label, blocks } => {
-                    write!(out, "#super({}) ", label.repr()).unwrap();
-                    self.blocks(blocks, opts, headings);
+                    let mut prefix = first_prefix.take().unwrap_or_default();
+                    prefix.push(InlineSegment {
+                        text: label.clone(),
+                        style: FontStyle {
+                            mono: false,
+                            bold: false,
+                            italic: false,
+                        },
+                        size: FOOTNOTE_LABEL_SIZE,
+                        color: COLOR_TEXT,
+                        strike: false,
+                        y_offset: FOOTNOTE_LABEL_RAISE,
+                        link: None,
+                    });
+                    prefix.push(InlineSegment {
+                        text: " ".to_owned(),
+                        style: FontStyle {
+                            mono: false,
+                            bold: false,
+                            italic: false,
+                        },
+                        size: BODY_SIZE,
+                        color: COLOR_TEXT,
+                        strike: false,
+                        y_offset: 0.0,
+                        link: None,
+                    });
+                    self.layout_blocks(
+                        blocks,
+                        left_x,
+                        avail_width,
+                        list_depth,
+                        Some(prefix),
+                        Some(LIST_ITEM_GAP),
+                    );
                 }
                 Block::List { start, items } => {
-                    if let Some(n) = start {
-                        write!(out, "#enum(start: {n},").unwrap()
+                    if let Some(prefix) = first_prefix.take() {
+                        let wrapped =
+                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                    }
+                    let bullet = match list_depth % 3 {
+                        0 => "•",
+                        1 => "‣",
+                        _ => "–",
+                    };
+                    let marker_width = if let Some(n) = start {
+                        let last = n.saturating_add(items.len() as u64);
+                        let w = self.measure_piece(
+                            FontStyle {
+                                mono: false,
+                                bold: false,
+                                italic: false,
+                            },
+                            BODY_SIZE,
+                            &format!("{last}. "),
+                        );
+                        w.max(LIST_INDENT)
                     } else {
-                        out.push_str("#list(")
-                    }
-                    for item in items {
-                        self.source.push('[');
-                        if let Some(done) = item.checked {
-                            self.source.push_str(if done {
-                                r#"#text("[x] ")"#
-                            } else {
-                                r#"#text("[ ] ")"#
-                            });
+                        LIST_INDENT
+                    };
+                    let item_x = left_x + marker_width;
+                    let item_w = (avail_width - marker_width).max(1.0);
+
+                    for (i, item) in items.iter().enumerate() {
+                        if i > 0 {
+                            self.add_gap(LIST_ITEM_GAP);
                         }
-                        self.blocks(&item.blocks, opts, headings);
-                        self.source.push_str("],");
+                        self.ensure_space(BODY_LINE_HEIGHT);
+                        let marker = match start {
+                            Some(n) => format!("{}.", n + i as u64),
+                            None => bullet.to_owned(),
+                        };
+                        let marker_seg = vec![InlineSegment {
+                            text: marker,
+                            style: FontStyle {
+                                mono: false,
+                                bold: false,
+                                italic: false,
+                            },
+                            size: BODY_SIZE,
+                            color: COLOR_TEXT,
+                            strike: false,
+                            y_offset: 0.0,
+                            link: None,
+                        }];
+                        let marker_line = self.build_visual_line(&marker_seg, BODY_LINE_HEIGHT);
+                        self.draw_wrapped_line(&marker_line, left_x, marker_width, Align::Left);
+
+                        let task_prefix = item.checked.map(|done| {
+                            vec![InlineSegment {
+                                text: if done { "[x] " } else { "[ ] " }.to_owned(),
+                                style: FontStyle {
+                                    mono: false,
+                                    bold: false,
+                                    italic: false,
+                                },
+                                size: BODY_SIZE,
+                                color: COLOR_TEXT,
+                                strike: false,
+                                y_offset: 0.0,
+                                link: None,
+                            }]
+                        });
+                        if item.blocks.is_empty() {
+                            if let Some(p) = task_prefix {
+                                let wrapped =
+                                    self.wrap_segments(&p, item_w, BODY_LINE_HEIGHT, false);
+                                self.emit_wrapped_lines(&wrapped, item_x, item_w, Align::Left);
+                            } else {
+                                self.cur_y += BODY_LINE_HEIGHT;
+                                self.at_top = false;
+                            }
+                        } else {
+                            self.layout_blocks(
+                                &item.blocks,
+                                item_x,
+                                item_w,
+                                list_depth + 1,
+                                task_prefix,
+                                Some(LIST_ITEM_GAP),
+                            );
+                        }
                     }
-                    self.source.push(')');
                 }
                 Block::Table {
                     aligns,
                     header,
                     rows,
                 } => {
-                    write!(out, "#table(columns: {}, align: (", header.len()).unwrap();
-                    for align in aligns {
-                        out.push_str(match align {
-                            Align::Right => "right,",
-                            Align::Center => "center,",
-                            _ => "left,",
-                        });
+                    if let Some(prefix) = first_prefix.take() {
+                        let wrapped =
+                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
                     }
-                    out.push_str("),table.header(");
-                    for cell in header {
-                        write!(out, "[#strong[{}]],", rich(cell, headings)).unwrap();
-                    }
-                    out.push_str("),");
-                    for cell in rows.iter().flatten() {
-                        write!(out, "[{}],", rich(cell, headings)).unwrap();
-                    }
-                    out.push(')');
+                    self.emit_table(aligns, header, rows, left_x, avail_width);
                 }
                 Block::Math(s) | Block::Mermaid(s) => {
-                    let pic =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match block {
-                            Block::Math(_) => {
-                                mdeditor_graphics::math_svg(19.36, s, [0.1, 0.1, 0.1])
-                            }
-                            _ => self.diagram_font(&opts.font).render(s),
+                    if let Some(prefix) = first_prefix.take() {
+                        let wrapped =
+                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                    }
+                    let is_math = matches!(block, Block::Math(_));
+                    let rendered = if is_math {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            mdeditor_graphics::math_svg(19.36, s, [0.1, 0.1, 0.1])
                         }))
+                    } else {
+                        let df = self.diagram_font();
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| df.render(s)))
+                    };
+                    let pic = rendered
                         .ok()
                         .and_then(Result::ok)
-                        .and_then(|s| svg(s.into_bytes()));
+                        .and_then(|svg| media::svg(svg.into_bytes()));
                     if let Some(img) = pic {
-                        self.picture(img, s, opts)
+                        self.emit_picture(img, None, false, left_x, avail_width);
                     } else {
-                        write!(self.source, "#raw({}, block: true)", s.repr()).unwrap()
+                        self.emit_code(s, &[], left_x, avail_width);
                     }
                 }
                 Block::Images(images) => {
-                    for image in images {
+                    if let Some(prefix) = first_prefix.take() {
+                        let wrapped =
+                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                    }
+                    for (img_idx, image) in images.iter().enumerate() {
+                        if img_idx > 0 {
+                            self.add_gap(4.0);
+                        }
                         let alt = if image.alt.is_empty() {
                             &image.url
                         } else {
                             &image.alt
                         };
-                        let dest = image.link.as_deref().and_then(|url| target(url, headings));
-                        if let Some(ref url) = dest {
-                            write!(self.source, "#link({url})[").unwrap();
-                        }
-                        if let Some(pic) = local(&opts.base, &image.url) {
-                            // Local SVG text can request fonts absent from the generated markup.
-                            self.has_local_svg |= pic.ext == "svg";
-                            self.picture(pic, alt, opts);
+                        let dest = image
+                            .link
+                            .as_deref()
+                            .and_then(|url| target(url, &self.headings));
+                        if let Some(pic) = media::local(&self.opts.base, &image.url) {
+                            let local_svg = matches!(pic.kind, PictureKind::Svg(_));
+                            self.emit_picture(pic, dest, local_svg, left_x, avail_width);
                         } else {
-                            write!(self.source, "#text({})", format!("[Image: {alt}]").repr())
-                                .unwrap()
+                            let link = dest.map(|d| {
+                                let id = self.alloc_link_id();
+                                #[cfg(test)]
+                                self.emitted_links.push(d.clone());
+                                (id, d)
+                            });
+                            let color = if link.is_some() {
+                                COLOR_LINK
+                            } else {
+                                COLOR_TEXT
+                            };
+                            let segs = vec![InlineSegment {
+                                text: format!("[Image: {alt}]"),
+                                style: FontStyle {
+                                    mono: false,
+                                    bold: false,
+                                    italic: false,
+                                },
+                                size: BODY_SIZE,
+                                color,
+                                strike: false,
+                                y_offset: 0.0,
+                                link,
+                            }];
+                            let wrapped =
+                                self.wrap_segments(&segs, avail_width, BODY_LINE_HEIGHT, false);
+                            self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
                         }
-                        if dest.is_some() {
-                            self.source.push(']');
-                        }
-                        self.source.push('\n');
                     }
                 }
             }
-            self.source.push_str("\n\n");
         }
     }
+
+    fn finish(self) -> RenderedDocument {
+        RenderedDocument {
+            pages: self.pages,
+            destinations: self.destinations,
+            outline: self.outline,
+            page_w: self.page_w,
+            page_h: self.page_h,
+            margin_pt: self.margin_pt,
+            catalog: self.catalog,
+            #[cfg(test)]
+            emitted_pictures: self.emitted_pictures,
+            #[cfg(test)]
+            emitted_links: self.emitted_links,
+            #[cfg(test)]
+            emitted_texts: self.emitted_texts,
+        }
+    }
+}
+
+pub fn document(doc: &Document, opts: &Options) -> RenderedDocument {
+    let mut layouter = Layouter::new(doc, opts);
+    let left = layouter.content_left;
+    let width = layouter.content_width;
+    layouter.layout_blocks(&doc.blocks, left, width, 0, None, None);
+    layouter.finish()
+}
+
+fn split_tokens(s: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut cur_ws: Option<bool> = None;
+    for (idx, ch) in s.char_indices() {
+        let ws = ch.is_whitespace();
+        match cur_ws {
+            Some(prev) if prev != ws => {
+                out.push((&s[start..idx], prev));
+                start = idx;
+                cur_ws = Some(ws);
+            }
+            None => {
+                start = idx;
+                cur_ws = Some(ws);
+            }
+            _ => {}
+        }
+    }
+    if let Some(ws) = cur_ws
+        && start < s.len()
+    {
+        out.push((&s[start..], ws));
+    }
+    out
+}
+
+fn trim_trailing_spaces(segments: &mut Vec<InlineSegment>) {
+    while let Some(last) = segments.last_mut() {
+        let trimmed = last.text.trim_end_matches(char::is_whitespace);
+        if trimmed.is_empty() {
+            segments.pop();
+        } else {
+            last.text.truncate(trimmed.len());
+            break;
+        }
+    }
+}
+
+fn is_rtl_char(ch: char) -> bool {
+    matches!(
+        bidi_class(ch),
+        BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
+    )
+}
+
+fn reorder_bidi_segments(
+    segments: &[InlineSegment],
+    full_text: &str,
+) -> Vec<(InlineSegment, bool)> {
+    let bidi = BidiInfo::new(full_text, None);
+    let Some(para) = bidi.paragraphs.first() else {
+        return segments.iter().cloned().map(|s| (s, false)).collect();
+    };
+    let (levels, runs) = bidi.visual_runs(para, 0..full_text.len());
+    // Map byte positions in `full_text` back to segments.
+    let mut seg_ranges: Vec<(usize, usize, &InlineSegment)> = Vec::with_capacity(segments.len());
+    let mut offset = 0usize;
+    for seg in segments {
+        let end = offset + seg.text.len();
+        seg_ranges.push((offset, end, seg));
+        offset = end;
+    }
+
+    let mut out = Vec::new();
+    for run in runs {
+        let rtl = levels.get(run.start).is_some_and(|lvl| lvl.is_rtl());
+        let mut pieces: Vec<InlineSegment> = Vec::new();
+        for &(s_start, s_end, seg) in &seg_ranges {
+            let lo = run.start.max(s_start);
+            let hi = run.end.min(s_end);
+            if lo < hi {
+                let mut piece = seg.clone();
+                piece.text = full_text[lo..hi].to_owned();
+                pieces.push(piece);
+            }
+        }
+        if rtl {
+            pieces.reverse();
+        }
+        for piece in pieces {
+            out.push((piece, rtl));
+        }
+    }
+    out
+}
+
+fn split_font_runs(
+    catalog: &mut FontCatalog,
+    style: FontStyle,
+    text: &str,
+) -> Vec<(usize, String)> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if text.is_ascii() {
+        return vec![(catalog.primary_face(style), text.to_owned())];
+    }
+    let mut runs: Vec<(usize, String)> = Vec::new();
+    let mut cur_face: Option<usize> = None;
+    let mut cur_text = String::new();
+
+    for grapheme in text.graphemes(true) {
+        // Choose face using the first non-control, non-whitespace base char in
+        // the grapheme cluster so combining marks and emoji ZWJ stay together.
+        let base_ch = grapheme
+            .chars()
+            .find(|c| !c.is_control() && !c.is_whitespace())
+            .or_else(|| grapheme.chars().next())
+            .unwrap_or(' ');
+        let face_id = if base_ch.is_whitespace() || base_ch.is_control() {
+            cur_face.unwrap_or_else(|| catalog.primary_face(style))
+        } else {
+            catalog.face_for_char(style, base_ch)
+        };
+        if cur_face == Some(face_id) {
+            cur_text.push_str(grapheme);
+        } else {
+            if let Some(prev) = cur_face
+                && !cur_text.is_empty()
+            {
+                runs.push((prev, std::mem::take(&mut cur_text)));
+            }
+            cur_face = Some(face_id);
+            cur_text.push_str(grapheme);
+        }
+    }
+    if let Some(face) = cur_face
+        && !cur_text.is_empty()
+    {
+        runs.push((face, cur_text));
+    }
+    runs
+}
+
+fn distribute_columns(min_w: &[f32], max_w: &[f32], avail_width: f32) -> Vec<f32> {
+    let n = max_w.len();
+    let sum_max: f32 = max_w.iter().sum();
+    if sum_max <= avail_width {
+        return max_w.to_vec();
+    }
+    let sum_min: f32 = min_w.iter().sum();
+    if sum_min >= avail_width {
+        let scale = avail_width / sum_min.max(1.0);
+        return min_w.iter().map(|w| (w * scale).max(1.0)).collect();
+    }
+    let extra_avail = avail_width - sum_min;
+    let extra_want: f32 = (0..n).map(|i| (max_w[i] - min_w[i]).max(0.0)).sum();
+    if extra_want <= 0.0 {
+        return min_w.to_vec();
+    }
+    (0..n)
+        .map(|i| min_w[i] + ((max_w[i] - min_w[i]).max(0.0) / extra_want) * extra_avail)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fonts::{DEFAULT_BODY_FONT, DEFAULT_MONO_FONT};
     use mdview_core::markdown::parse_editor;
+    use std::path::Path;
 
-    fn sample(base: &Path, src: &str) -> Page {
+    fn sample(base: &Path, src: &str) -> RenderedDocument {
         document(
             &parse_editor(src),
             &Options {
                 base: base.into(),
-                font: "Test".into(),
-                mono: "Mono".into(),
+                font: DEFAULT_BODY_FONT.into(),
+                mono: DEFAULT_MONO_FONT.into(),
                 margin: 20,
                 paper: "a4",
             },
         )
-    }
-
-    #[test]
-    fn mixed_case_external_links_keep_pdf_annotations() {
-        let dir = tempfile::tempdir().unwrap();
-        image::RgbImage::new(8, 8)
-            .save(dir.path().join("b.png"))
-            .unwrap();
-        let page = sample(
-            dir.path(),
-            "[web](HTTPS://example.org/AbC) [email](MailTo:User@example.org) [skip](file:///tmp/b) [bad](javascript:alert)\n\n[![logo](b.png)](hTtP://example.org/Logo)",
-        );
-        let bytes = crate::world::compile(page).unwrap();
-        let pdf = String::from_utf8_lossy(&bytes);
-        assert_eq!(pdf.matches("/Subtype /Link").count(), 3);
-        for url in [
-            "HTTPS://example.org/AbC",
-            "MailTo:User@example.org",
-            "hTtP://example.org/Logo",
-        ] {
-            assert!(pdf.contains(url), "{url}");
-        }
-    }
-
-    #[test]
-    fn local_svg_reuses_the_system_catalog_loaded_for_diagrams() {
-        let mut page = Page {
-            has_local_svg: true,
-            ..Default::default()
-        };
-        page.diagram_font("Noto Sans");
-        let cached = page.fonts.get().unwrap();
-        assert!(cached.includes_system);
-        // The compiler should take ownership of these slots. Repeating
-        // discovery would yield the same families in a new allocation.
-        let slots = cached.fonts.fonts.as_ptr();
-        let resolved = crate::world::resolve_fonts(&mut page);
-        assert_eq!(resolved.fonts.as_ptr(), slots);
-    }
-
-    #[test]
-    fn local_svg_fonts_are_considered_even_with_ascii_markup() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("chart.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><text x="10" y="25" font-family="Noto Sans">Hello SVG</text></svg>"#).unwrap();
-        image::RgbImage::new(8, 8)
-            .save(dir.path().join("b.png"))
-            .unwrap();
-        for (name, system) in [("chart.svg", true), ("b.png", false)] {
-            for cached in [false, true] {
-                let mut page = sample(dir.path(), &format!("![Chart]({name})"));
-                page.font = "Libertinus Serif".into();
-                page.mono = "DejaVu Sans Mono".into();
-                assert_eq!(page.images.len(), 1);
-                if cached {
-                    page.diagram_font(&page.font);
-                    assert!(!page.fonts.get().unwrap().includes_system);
-                }
-                let fonts = crate::world::resolve_fonts(&mut page);
-                let expected = typst_kit::fonts::Fonts::searcher()
-                    .include_system_fonts(system)
-                    .search();
-                assert_eq!(
-                    fonts.fonts.len(),
-                    expected.fonts.len(),
-                    "{name} cached={cached}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -571,61 +1795,77 @@ mod tests {
             .save(dir.path().join("b.png"))
             .unwrap();
         let token = "abcdef".repeat(30);
-        let page = sample(
+        let doc = sample(
             dir.path(),
             &format!(
                 "[![b](b.png)](https://example.org)\n\n[![remote](https://example.org/b.png)](https://example.org/runs)\n\n[Go](#Section) [nested](#section-1) [missing](#absent)\n\n## Section\n\n> - parent\n>   ## Section\n\n`{token}`\n\n```txt\n{token}\n```"
             ),
         );
-        assert!(page.source.contains("https://example.org\""));
-        assert!(page.source.contains("https://example.org/runs"));
-        assert_eq!(page.source.matches("link(label(").count(), 2);
-        assert_eq!(page.source.matches("#label(").count(), 2);
-        assert!(!page.source.contains("absent"));
-        assert!(!page.source.contains("\u{200b}".repr().trim_matches('"')));
-        assert!(crate::world::compile(page).unwrap().starts_with(b"%PDF-"));
+        assert!(
+            doc.emitted_links
+                .contains(&LinkDest::Url("https://example.org".into()))
+        );
+        assert!(
+            doc.emitted_links
+                .contains(&LinkDest::Url("https://example.org/runs".into()))
+        );
+        assert_eq!(
+            doc.emitted_links
+                .iter()
+                .filter(|d| matches!(d, LinkDest::Anchor(_)))
+                .count(),
+            2
+        );
+        assert_eq!(doc.destinations.len(), 2);
+        assert!(
+            !doc.emitted_links
+                .iter()
+                .any(|d| matches!(d, LinkDest::Anchor(s) if s == "absent"))
+        );
+        assert!(!doc.emitted_texts.iter().any(|t| t.contains('\u{200b}')));
+        assert!(doc.into_pdf().unwrap().starts_with(b"%PDF-"));
     }
 
     #[test]
-    fn print_document_escapes_text_and_embeds_local_images() {
+    fn print_document_preserves_text_and_embeds_local_images() {
         let dir = tempfile::tempdir().unwrap();
         image::RgbImage::from_pixel(160, 90, image::Rgb([0, 128, 128]))
             .save(dir.path().join("a b.png"))
             .unwrap();
-        let page = sample(
+        let doc = sample(
             dir.path(),
             "# Guía de imágenes\n\n**Saludos** desde Bogotá. *Texto* ~~viejo~~ `<b>` [web](https://example.org)\n\n![foto](a%20b.png)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n> Una cita\n\n3. primero\n4. segundo\n\n---\n\n```txt\n<&>\n```\n\n$$x^2$$\n\n```mermaid\nflowchart TD\n A --> B\n```",
         );
+        let joined: String = doc.emitted_texts.join(" ");
         for fragment in [
-            "#heading(level: 1)",
-            "strong(text(\"Saludos\"))",
-            "emph(text(\"Texto\"))",
-            "strike(text(\"viejo\"))",
-            "raw(\"<b>\")",
-            "link(\"https://example.org\"",
-            "width: 120pt",
-            "table.header(",
-            "#text(\"2\")",
-            "#block(inset:",
-            "#enum(start: 3,",
-            "#line(length:",
-            "raw(\"<&>",
+            "Guía de imágenes",
+            "Saludos",
+            "Texto",
+            "viejo",
+            "<b>",
+            "2",
+            "Una cita",
+            "3.",
+            "<&>",
         ] {
-            assert!(
-                page.source.contains(fragment),
-                "{fragment}: {}",
-                page.source
-            );
+            assert!(joined.contains(fragment), "{fragment}: {joined}");
         }
-        assert_eq!(page.images.len(), 3);
-        assert!(crate::world::compile(page).unwrap().starts_with(b"%PDF-"));
-        let page = sample(
+        assert_eq!(doc.emitted_pictures.len(), 3);
+        assert!((doc.emitted_pictures[0].0 - 120.0).abs() < 0.01);
+        assert!(
+            doc.emitted_links
+                .contains(&LinkDest::Url("https://example.org".into()))
+        );
+        assert!(doc.into_pdf().unwrap().starts_with(b"%PDF-"));
+
+        let doc = sample(
             dir.path(),
             "![missing](https://example.org/test.png)\n\n[unsafe](javascript:alert)",
         );
-        assert!(page.source.contains("[Image: missing]"));
-        assert!(!page.source.contains("javascript"));
-        assert!(page.images.is_empty());
+        let joined: String = doc.emitted_texts.join(" ");
+        assert!(joined.contains("[Image: missing]"));
+        assert!(doc.emitted_links.is_empty());
+        assert!(doc.emitted_pictures.is_empty());
     }
 
     #[test]
@@ -642,12 +1882,10 @@ mod tests {
             image::RgbImage::new(w, h)
                 .save(dir.path().join("test.png"))
                 .unwrap();
-            let page = sample(dir.path(), "![test](test.png)");
-            assert!(
-                page.source.contains(&format!("width: {width}pt")),
-                "{w}x{h}"
-            );
-            let img = image::load_from_memory(page.images.values().next().unwrap()).unwrap();
+            let doc = sample(dir.path(), "![test](test.png)");
+            let (got_w, pic) = &doc.emitted_pictures[0];
+            assert!((got_w - width).abs() < 0.01, "{w}x{h}: {got_w} vs {width}");
+            let img = image::load_from_memory(pic.raw_bytes()).unwrap();
             assert_eq!((img.width(), img.height()), expected);
         }
     }
@@ -660,39 +1898,45 @@ mod tests {
             .save_with_format(&jpg_path, image::ImageFormat::Jpeg)
             .unwrap();
         let original = std::fs::read(&jpg_path).unwrap();
-        let page = sample(dir.path(), "![photo](photo.jpg)");
-        assert!(page.source.contains("image0.jpg"), "{}", page.source);
-        assert_eq!(page.images.values().next().unwrap().as_slice(), original);
-        assert!(crate::world::compile(page).unwrap().starts_with(b"%PDF-"));
+        let doc = sample(dir.path(), "![photo](photo.jpg)");
+        assert_eq!(doc.emitted_pictures.len(), 1);
+        assert_eq!(doc.emitted_pictures[0].1.raw_bytes(), original.as_slice());
+        assert!(doc.into_pdf().unwrap().starts_with(b"%PDF-"));
 
         // A valid JPEG header followed by truncated/corrupt data falls back.
         let bad_path = dir.path().join("broken.jpg");
         std::fs::write(&bad_path, &original[..16]).unwrap();
         let bad = sample(dir.path(), "![broken](broken.jpg)");
-        assert!(bad.source.contains("[Image: broken]"));
-        assert!(bad.images.is_empty());
+        assert!(bad.emitted_texts.join(" ").contains("[Image: broken]"));
+        assert!(bad.emitted_pictures.is_empty());
     }
 
     #[test]
     fn svg_scales_to_printable_area_and_broken_images_fall_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("diagram.svg");
-        std::fs::write(&path,r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="200"><rect width="100" height="100"/></svg>"#).unwrap();
-        let doc = parse_editor("![diagram](diagram.svg)");
+        std::fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="200"><rect width="100" height="100"/></svg>"#,
+        )
+        .unwrap();
+        let doc_md = parse_editor("![diagram](diagram.svg)");
         let mut opts = Options {
             base: dir.path().into(),
-            font: "Inter".into(),
-            mono: "Mono".into(),
+            font: DEFAULT_BODY_FONT.into(),
+            mono: DEFAULT_MONO_FONT.into(),
             margin: 70,
             paper: "a4",
         };
-        let page = document(&doc, &opts);
-        assert!(page.source.contains("width: 198.425"));
-        assert_eq!(page.images.len(), 1);
+        let rendered = document(&doc_md, &opts);
+        assert!((rendered.emitted_pictures[0].0 - 198.425).abs() < 0.01);
+        assert_eq!(rendered.emitted_pictures.len(), 1);
         opts.paper = "us-letter";
-        assert!(document(&doc, &opts).source.contains("width: 215.149"));
+        let letter = document(&doc_md, &opts);
+        assert!((letter.emitted_pictures[0].0 - 215.149).abs() < 0.01);
         std::fs::write(path, "invalid").unwrap();
-        assert!(document(&doc, &opts).source.contains("[Image: diagram]"));
+        let broken = document(&doc_md, &opts);
+        assert!(broken.emitted_texts.join(" ").contains("[Image: diagram]"));
     }
 
     #[cfg(unix)]
@@ -704,40 +1948,151 @@ mod tests {
         image::RgbImage::new(10, 10)
             .save(folder.join("photo.png"))
             .unwrap();
-        let page = sample(dir.path(), "![remote](https://example.org/photo.png)");
-        // A scheme-relative URL can also name a real file on Unix.
+        let doc = sample(dir.path(), "![remote](https://example.org/photo.png)");
         let url = format!("/{}", folder.join("photo.png").display());
-        assert!(local(dir.path(), &url).is_none());
-        assert!(page.source.contains("[Image: remote]"));
-        assert!(page.images.is_empty());
+        assert!(media::local(dir.path(), &url).is_none());
+        assert!(doc.emitted_texts.join(" ").contains("[Image: remote]"));
+        assert!(doc.emitted_pictures.is_empty());
+    }
+
+    #[test]
+    fn long_unbroken_words_wrap_without_splitting_graphemes_or_altering_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let emoji = "👩🏽‍💻";
+        let word = format!("{}{}", "a".repeat(15), emoji.repeat(36));
+        let url = format!("https://example.org/{}", "abcdefghij".repeat(20));
+        let doc = sample(dir.path(), &format!("[{word}]({url})"));
+        let combined: String = doc.emitted_texts.concat();
+        assert_eq!(combined.matches(emoji).count(), 36);
+        assert!(!combined.contains('\u{200b}'));
+        assert!(doc.emitted_links.contains(&LinkDest::Url(url)));
+        assert!(doc.into_pdf().unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn mixed_case_external_links_keep_pdf_annotations() {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::new(8, 8)
+            .save(dir.path().join("b.png"))
+            .unwrap();
+        let doc = sample(
+            dir.path(),
+            "[web](HTTPS://example.org/AbC) [email](MailTo:User@example.org) [skip](file:///tmp/b) [bad](javascript:alert)\n\n[![logo](b.png)](hTtP://example.org/Logo)",
+        );
+        let bytes = doc.into_pdf().unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 3);
+        for url in [
+            "HTTPS://example.org/AbC",
+            "MailTo:User@example.org",
+            "hTtP://example.org/Logo",
+        ] {
+            assert!(pdf.contains(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn local_svg_fonts_are_considered_even_with_ascii_markup() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("chart.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><text x="10" y="25" font-family="Noto Sans">Hello SVG</text></svg>"#,
+        )
+        .unwrap();
+        image::RgbImage::new(8, 8)
+            .save(dir.path().join("b.png"))
+            .unwrap();
+        for (name, expect_system) in [("chart.svg", true), ("b.png", false)] {
+            let doc = sample(dir.path(), &format!("![Chart]({name})"));
+            assert_eq!(doc.emitted_pictures.len(), 1);
+            assert_eq!(doc.catalog.system_fonts_loaded(), expect_system, "{name}");
+            assert!(doc.into_pdf().unwrap().starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
+    fn local_svg_reuses_the_system_catalog_loaded_for_diagrams() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("chart.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><text x="10" y="25" font-family="Noto Sans">Hello SVG</text></svg>"#,
+        )
+        .unwrap();
+        let md = "```mermaid\nflowchart LR\n A --> B\n```\n\n![Chart](chart.svg)";
+        let mut doc = document(
+            &parse_editor(md),
+            &Options {
+                base: dir.path().into(),
+                font: "Noto Sans".into(),
+                mono: DEFAULT_MONO_FONT.into(),
+                margin: 20,
+                paper: "a4",
+            },
+        );
+        assert!(doc.catalog.system_fonts_loaded());
+        assert_eq!(doc.catalog.system_scan_count(), 1);
+        let db_before = doc.catalog.svg_fontdb();
+        let pdf = doc.into_pdf().unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(db_before.len() > 8);
+    }
+
+    #[test]
+    fn empty_multipage_tables_quotes_outlines_and_bidi_compile_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        // Empty document produces a valid single-page PDF.
+        let empty = sample(dir.path(), "");
+        assert_eq!(empty.pages.len(), 1);
+        assert!(empty.into_pdf().unwrap().starts_with(b"%PDF-"));
+
+        // Long table breaks across pages and repeats its header row.
+        let mut md = String::from("# Top\n\n## Sub\n\n| Col A | Col B |\n|---|---:|\n");
+        for i in 0..55 {
+            md.push_str(&format!("| Row {i} | Value {i} |\n"));
+        }
+        md.push_str("\n> Quote start\n>\n");
+        for i in 0..45 {
+            md.push_str(&format!("> Quote paragraph {i}\n>\n"));
+        }
+        md.push_str("\nArabic: مرحبا بالعالم and CJK: 日本語\n");
+        let doc = sample(dir.path(), &md);
+        assert!(doc.pages.len() >= 3);
+        assert_eq!(doc.outline.len(), 2);
+        let pdf = doc.into_pdf().unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(
+            pdf.windows(b"/Outlines".len()).any(|w| w == b"/Outlines"),
+            "PDF should contain heading outlines"
+        );
     }
 }
 
 #[cfg(test)]
 mod diagrams {
     use super::*;
+    use crate::fonts::{DEFAULT_BODY_FONT, DEFAULT_MONO_FONT};
     use mdview_core::markdown::parse_editor;
 
     fn render(source: &str, font: &str) -> String {
         let doc = parse_editor(&format!("```mermaid\n{source}\n```"));
-        let page = document(
+        let rendered = document(
             &doc,
             &Options {
                 base: ".".into(),
                 font: font.into(),
-                mono: "Mono".into(),
+                mono: DEFAULT_MONO_FONT.into(),
                 margin: 20,
                 paper: "a4",
             },
         );
-        String::from_utf8(page.images.into_values().next().unwrap().to_vec()).unwrap()
+        String::from_utf8(rendered.emitted_pictures[0].1.raw_bytes().to_vec()).unwrap()
     }
 
     #[test]
     fn state_labels_use_actual_font_metrics() {
         let source = "stateDiagram-v2\n    Pendiente --> Confirmado: confirmación recibida";
-        let serif = render(source, "Libertinus Serif");
-        let mono = render(source, "DejaVu Sans Mono");
+        let serif = render(source, DEFAULT_BODY_FONT);
+        let mono = render(source, DEFAULT_MONO_FONT);
         let width = |s: &str| {
             s.split_once("viewBox=\"")
                 .unwrap()
@@ -760,7 +2115,7 @@ mod diagrams {
     fn er_labels_use_the_print_fallback_for_an_unavailable_family() {
         let source = "erDiagram\n CLIENTE {\n string nombre\n string correo UK\n }";
         let page = render(source, "Missing Font 90412");
-        assert!(page.contains("Libertinus Serif"));
+        assert!(page.contains(DEFAULT_BODY_FONT));
         assert!(!page.contains("Missing Font 90412"));
     }
 
@@ -768,61 +2123,10 @@ mod diagrams {
     fn subgraph_heading_is_painted_above_edges() {
         let svg = render(
             "flowchart TB\n A --> B\n subgraph Plataforma[Plataforma de comercio]\n B --> C\n end",
-            "Libertinus Serif",
+            DEFAULT_BODY_FONT,
         );
         assert!(
             svg.find("class=\"cluster-label\"").unwrap() > svg.find("class=\"edgePaths\"").unwrap()
         );
-    }
-}
-
-#[test]
-fn long_unbroken_words_can_wrap_without_changing_link_targets() {
-    let short = "a".repeat(48);
-    assert_eq!(wrap_long_words(&short), short);
-    let emoji = "👩🏽‍💻";
-    let sample = format!("{}{} {} short", "a".repeat(15), emoji.repeat(36), short);
-    let wrapped = wrap_long_words(&sample);
-    assert_eq!(wrapped.matches(emoji).count(), 36);
-    assert_eq!(wrapped.matches('\u{200b}').count(), 3);
-    assert_eq!(wrapped.replace('\u{200b}', ""), sample);
-    let word = "abcdefghij".repeat(30);
-    let url = format!("https://example.org/{word}");
-    let doc = mdview_core::markdown::parse_editor(&format!("[{word}]({url})"));
-    let Block::Paragraph(t) = &doc.blocks[0] else {
-        panic!()
-    };
-    let code = rich(t, &Headings::new());
-    assert!(code.contains(&url));
-    assert!(!code.contains(&format!("text({})", word.repr())));
-    assert!(code.contains("\u{200b}".repr().trim_matches('"')));
-}
-
-#[test]
-fn local_image_paths_match_preview_scheme_rules() {
-    let base = Path::new("/docs");
-    assert_eq!(
-        local_path(base, "dir/foo://bar.png"),
-        Some(base.join("dir/foo://bar.png"))
-    );
-    assert_eq!(
-        local_path(base, "https%3A//bar.png"),
-        Some(base.join("https://bar.png"))
-    );
-    assert_eq!(
-        local_path(base, "img.png?ref=https://example.com#frag"),
-        Some(base.join("img.png"))
-    );
-    for rejected in [
-        "https://example.com/a.png",
-        "http://example.com/a.png",
-        "file:///etc/passwd",
-        "data:image/png;base64,AA==",
-        "DATA:image/svg+xml,<svg/>",
-        "//cdn.example.com/a.png",
-        "%2F%2Fserver/share/a.png",
-        r"\\server\share\a.png",
-    ] {
-        assert_eq!(local_path(base, rejected), None, "{rejected}");
     }
 }

@@ -1,6 +1,7 @@
 //! Standalone exporter. Protocol 1 reads Markdown on stdin and writes only PDF on stdout.
+mod fonts;
 mod layout;
-mod world;
+mod media;
 
 use std::{
     env, fs,
@@ -108,8 +109,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         fs::read(input)?
     };
-    let doc = mdview_core::markdown::parse_editor_plain(&String::from_utf8_lossy(&bytes));
-    let page = layout::document(
+    let doc = mdview_core::markdown::parse_editor(&String::from_utf8_lossy(&bytes));
+    let pdf = layout::document(
         &doc,
         &Options {
             font,
@@ -118,8 +119,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             margin,
             base,
         },
-    );
-    let pdf = world::compile(page)?;
+    )
+    .into_pdf()?;
     if stdout {
         io::stdout().lock().write_all(&pdf)?;
     } else {
