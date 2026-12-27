@@ -9393,3 +9393,267 @@ fn preview_drag_link_in_list_merged_into_paragraph() {
     drag(cx, start, end);
     assert_eq!(selected(&v, cx).as_deref(), Some("Example for more"));
 }
+
+#[test]
+fn reload_clears_missing_notice_when_file_restored_unchanged() {
+    let dir = TempDir::new("reload-restored-same");
+    let path = dir.join("note.md");
+    std::fs::write(&path, "hello").unwrap();
+    let (v, cx) = open(vec![load(path.clone())]);
+    cx.dispatch_action(ToggleEdit);
+    cx.dispatch_action(ToggleEdit);
+    assert!(with_tab(&v, cx, |t| t.editor.is_some() && !t.dirty()));
+    std::fs::remove_file(&path).unwrap();
+    v.update(cx, |v, cx| v.poll_changes(cx));
+    assert!(with_tab(&v, cx, |t| t.missing_notice));
+    std::fs::write(&path, "hello").unwrap();
+    cx.dispatch_action(Reload);
+    assert!(with_tab(&v, cx, |t| !t.missing_notice && t.mtime.is_some()));
+}
+
+#[test]
+fn preview_in_row_edit_before_paint_does_not_use_stale_layout() {
+    let dir = TempDir::new("stale-layout-cell");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A |\n| --- |\n| aaaa<br>éééé |\n\nこんにちは").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(p, Default::default());
+    assert!(with_tab(&v, cx, |t| {
+        let live = t.live().unwrap();
+        live.caret_bounds(live.range.start).is_some()
+    }));
+    // Edit and move Down in the same update before GPUI repaints the cell.
+    cx.update(|window, cx| {
+        v.update(cx, |v, cx| {
+            let tab = v.tabs.active_mut().unwrap();
+            let live = tab.live().unwrap();
+            let start = live.range.start + 2;
+            let end = live.range.end;
+            let b = &mut tab.editor.as_mut().unwrap().buffer;
+            b.goto(start, false);
+            b.goto(end, true);
+            v.editor_key("backspace", Default::default(), window, cx);
+            let live = v.tabs.active().unwrap().live().unwrap();
+            assert!(live.caret_bounds(live.range.start).is_none());
+            v.editor_key("down", Default::default(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(buffer_text(&v, cx), "| A |\n| --- |\n| aa |\n\nこんにちは");
+}
+
+#[test]
+fn vim_code_block_word_motions_do_not_wrap_or_hit_hidden_fences() {
+    // Leading blank line before a code block must not wrap `b` forward to `beta`.
+    let (v, cx, _dir) = vim_preview_doc("\n```\nalpha beta\n```");
+    let start = "\n```\n".len();
+    v.update(cx, |v, cx| {
+        let tab = v.tabs.active_mut().unwrap();
+        assert!(tab.ensure_editor());
+        tab.activate(start, false);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("b");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        start
+    );
+
+    // Entering a fenced code block from prose with `e` / `b` skips hidden fences.
+    let src = "above\n\n```rust\nlet alpha = 1;\n```\n\nbelow";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    v.update(cx, |v, cx| {
+        let tab = v.tabs.active_mut().unwrap();
+        assert!(tab.ensure_editor());
+        tab.activate(4, false); // 'e' of "above"
+        cx.notify();
+    });
+    cx.simulate_keystrokes("e");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        src.find("let").unwrap() + 2 // 't' of "let"
+    );
+
+    v.update(cx, |v, cx| {
+        let tab = v.tabs.active_mut().unwrap();
+        tab.activate(src.find("below").unwrap(), false);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("b");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        src.find(';').unwrap()
+    );
+}
+
+#[test]
+fn vim_table_cell_keeps_atomic_tokens_and_dot_repeat_safe() {
+    let src = "| 123456 | B |\n| --- | --- |\n| a\\| | y |";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    let p = text_point(&v, cx, &[0, 0, 0], 5);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("j i");
+    cx.simulate_input("X");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| 123456 | B |\n| --- | --- |\n| aX\\| | y |"
+    );
+    // `Esc` steps back to `X`; `l` moves onto `\|`, and `a` appends after `\|`.
+    cx.simulate_keystrokes("escape l a");
+    cx.simulate_input("Y");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| 123456 | B |\n| --- | --- |\n| aX\\|Y | y |"
+    );
+
+    // Repeating an insert ending in `\` via `.` in a tight-pipe cell pads the pipe.
+    let compact = "| A | B |\n| --- | --- |\n|foo|bar|";
+    let (v, cx, _dir) = vim_preview_doc(compact);
+    let a = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(a, Default::default());
+    cx.simulate_keystrokes("shift-a");
+    cx.simulate_input("\\");
+    cx.simulate_keystrokes("escape j .");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A\\ | B |\n| --- | --- |\n|foo\\ |bar|"
+    );
+}
+
+#[test]
+fn vim_visual_exits_on_link_drag_and_outside_table_right_click() {
+    let (v, cx, _dir) = vim_preview_doc("| A | B |\n| --- | --- |\n| x | y |\n\nOutside");
+    let cell = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell, Default::default());
+    cx.simulate_keystrokes("v");
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .visual()));
+    let outside = text_point(&v, cx, &[1], 1);
+    cx.simulate_mouse_down(outside, MouseButton::Right, Default::default());
+    assert!(with_tab(&v, cx, |t| !t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .visual()));
+
+    let (v, cx, _dir) = vim_preview_doc("First\n\nSee [Example](https://example.com) now.");
+    let first = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(first, Default::default());
+    cx.simulate_keystrokes("v");
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .visual()));
+    let start = text_point(&v, cx, &[1], 4);
+    let end = text_point(&v, cx, &[1], 11);
+    drag(cx, start, end);
+    assert!(with_tab(&v, cx, |t| !t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .visual()));
+}
+
+#[test]
+fn right_click_preserves_grid_selection_and_cell_right_edge() {
+    let dir = TempDir::new("right-click-grid");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A | B |\n| --- | --- |\n| a | b |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let c0 = text_point(&v, cx, &[0, 0, 0], 0);
+    let c1 = text_point(&v, cx, &[0, 1, 1], 0);
+    drag(cx, c0, c1);
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_some()));
+    cx.simulate_mouse_down(c1, MouseButton::Right, Default::default());
+    assert!(with_tab(&v, cx, |t| t.live().unwrap().grid.is_some()));
+    assert!(cx.update(|_, cx| v.read(cx).has_selection()));
+    assert!(cx.debug_bounds("menu-copy").is_some());
+
+    // Double-click single-char cell and right-click its right half.
+    let cell = text_point(&v, cx, &[0, 1, 0], 0);
+    cx.simulate_click(cell, Default::default());
+    let right_half = with_tab(&v, cx, |t| {
+        let live = t.live().unwrap();
+        let start = live.caret_bounds(live.range.start).unwrap();
+        let end = live.caret_bounds(live.range.end).unwrap();
+        point(end.left() - px(0.5), start.center().y)
+    });
+    cx.simulate_event(MouseDownEvent {
+        position: cell,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: cell,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    assert!(cx.update(|_, cx| v.read(cx).has_selection()));
+    cx.simulate_mouse_down(right_half, MouseButton::Right, Default::default());
+    assert!(cx.update(|_, cx| v.read(cx).has_selection()));
+    assert!(cx.debug_bounds("menu-copy").is_some());
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn table_grid_drag_release_outside_viewport_updates_primary() {
+    let dir = TempDir::new("grid-primary-out");
+    let path = dir.join("t.md");
+    std::fs::write(&path, "| A | B |\n| --- | --- |\n| x | y |").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let c0 = text_point(&v, cx, &[0, 0, 0], 0);
+    let c1 = text_point(&v, cx, &[0, 1, 1], 0);
+    let above = with_tab(&v, cx, |t| t.list.viewport_bounds().top() - px(20.));
+    cx.simulate_mouse_down(c0, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(c1, Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(point(c1.x, above), MouseButton::Left, Default::default());
+    let primary = cx
+        .update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+        .unwrap_or_default();
+    assert!(
+        primary.contains("| A") && primary.contains("| x"),
+        "{primary:?}"
+    );
+}
+
+#[test]
+fn virtual_eof_shift_up_and_vim_commands_protect_preceding_blocks() {
+    // Shift+Up from the virtual line below a piped table must not select " |".
+    let table = "| A | B |\n| --- | --- |\n| x | y |";
+    let (v, cx, _dir) = vim_preview_doc(table);
+    cx.simulate_keystrokes("i down down shift-up");
+    cx.simulate_input("z");
+    assert_eq!(buffer_text(&v, cx), "| A | B |\n| --- | --- |\n| x | yz |");
+
+    // Vim line commands on virtual EOF after a code fence must not alter the fence.
+    let fenced = "```\nfoo bar\n```";
+    let (v, cx, _dir) = vim_preview_doc(fenced);
+    cx.simulate_keystrokes("j d d h 0 x i escape");
+    assert_eq!(buffer_text(&v, cx), fenced);
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .buffer
+        .virtual_line
+        .is_some()));
+
+    // `b` from virtual EOF after a code fence lands on the last word inside the fence.
+    cx.simulate_keystrokes("b");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        fenced.find("bar").unwrap()
+    );
+}

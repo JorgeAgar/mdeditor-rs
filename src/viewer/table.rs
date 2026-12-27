@@ -134,8 +134,12 @@ impl Cell {
 
     // One displayed character may occupy several Markdown bytes.
     fn token(b: &Buffer, range: &Range<usize>, back: bool) -> Option<Range<usize>> {
+        Self::token_at(b, range, b.head, back)
+    }
+
+    fn token_at(b: &Buffer, range: &Range<usize>, at: usize, back: bool) -> Option<Range<usize>> {
         let raw = &b.text[range.clone()];
-        let local = b.head.saturating_sub(range.start);
+        let local = at.saturating_sub(range.start).min(raw.len());
         let spans = markdown::edit_spans(raw);
         for br in cell_br_ranges(raw, &spans) {
             if back && br.end == local {
@@ -145,13 +149,38 @@ impl Cell {
                 return Some(range.start + br.start..range.start + br.end);
             }
         }
-        if back && b.text[range.start..b.head].ends_with(r"\|") {
-            return Some(b.head - 2..b.head);
+        if back && raw[..local].ends_with(r"\|") {
+            return Some(range.start + local - 2..range.start + local);
         }
-        if !back && b.text[b.head..range.end].starts_with(r"\|") {
-            return Some(b.head..b.head + 2);
+        if !back && raw[local..].starts_with(r"\|") {
+            return Some(range.start + local..range.start + local + 2);
         }
         None
+    }
+
+    // Step one visual unit inside a cell without landing inside `\|` or `<br>`.
+    pub(super) fn step(b: &Buffer, range: &Range<usize>, at: usize, back: bool) -> usize {
+        let at = at.clamp(range.start, range.end);
+        if back {
+            if at <= range.start {
+                return range.start;
+            }
+            if let Some(tok) = Self::token_at(b, range, at, true) {
+                return tok.start;
+            }
+            Buffer::previous_in(&b.text[range.clone()], at - range.start) + range.start
+        } else {
+            if at >= range.end {
+                return range.end;
+            }
+            if let Some(tok) = Self::token_at(b, range, at, false) {
+                return tok.end;
+            }
+            let raw = &b.text[range.clone()];
+            let local = at - range.start;
+            let next = raw[local..].graphemes(true).next().map_or(0, str::len);
+            (at + next).min(range.end)
+        }
     }
 
     fn word_target(b: &Buffer, range: &Range<usize>, back: bool, clamp_line: bool) -> usize {

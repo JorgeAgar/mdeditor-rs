@@ -35,6 +35,12 @@ impl Grid {
         self.anchor.col.min(self.head.col)..=self.anchor.col.max(self.head.col)
     }
 
+    pub(in crate::viewer) fn contains(self, cell: Cell) -> bool {
+        self.anchor.first == cell.first
+            && self.rows().contains(&cell.row)
+            && self.cols().contains(&cell.col)
+    }
+
     fn corner(self) -> Cell {
         Cell {
             row: *self.rows().start(),

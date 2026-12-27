@@ -143,10 +143,15 @@ impl State {
             }
             b.join_typing(self.history_mark);
             self.replace = false;
-            let floor = live
-                .filter(|l| l.cell.is_some())
-                .map_or_else(|| b.lines[b.row(b.head)], |l| l.range.start);
-            b.goto(b.previous().max(floor), false);
+            if b.virtual_line.is_none() {
+                if let Some(l) = live.filter(|l| l.cell.is_some()) {
+                    let range = l.current_range(b);
+                    b.goto(table::Cell::step(b, &range, b.head, true), false);
+                } else {
+                    let floor = b.lines[b.row(b.head)];
+                    b.goto(b.previous().max(floor), false);
+                }
+            }
         }
         active
     }
@@ -169,12 +174,90 @@ impl State {
                 self.run(b, &self.repeat.clone(), page, reg, live);
                 if self.insert.is_some() {
                     let range = overwrite(b, &typed, self.replace);
-                    b.edit(range, &typed);
-                    b.goto(b.head - after_caret, false);
+                    if let Some(l) = live.filter(|l| l.cell.is_some()) {
+                        let cell_range = l.current_range(b);
+                        let (encoded, pad_pipe) =
+                            table::cell_input(b, cell_range.start, &range, &typed);
+                        if pad_pipe {
+                            b.edit(range, &format!("{encoded} "));
+                            b.goto(b.head - 1 - after_caret.min(encoded.len()), false);
+                        } else {
+                            b.edit(range, &encoded);
+                            b.goto(b.head - after_caret.min(encoded.len()), false);
+                        }
+                    } else {
+                        b.edit(range, &typed);
+                        b.goto(b.head - after_caret, false);
+                    }
                     self.escape(b, live);
                 }
             }
             return;
+        }
+        if b.virtual_line.is_some() {
+            match key {
+                ":" => {
+                    self.command = Some(String::new());
+                    return;
+                }
+                "g" | "d" | "c" | "y" | "r" => {
+                    self.pending = key.into();
+                    return;
+                }
+                "u" | "ctrl-r" => {
+                    b.history(key == "ctrl-r");
+                    b.goto(b.head.min(last(b, b.row(b.head))), false);
+                    return;
+                }
+                "i" | "I" | "a" | "A" | "o" | "O" | "R" | "cc" | "cw" | "C" | "c$" => {
+                    self.history_mark = b.history_mark();
+                    if key == "R" {
+                        self.replace = true;
+                    }
+                    self.repeat_selection = None;
+                    self.repeat = key.into();
+                    self.typed.clear();
+                    self.after_caret = 0;
+                    self.leave_visual(b);
+                    self.insert = Some(Insertion::new(b, b.head));
+                    return;
+                }
+                "p" | "P" => {
+                    if reg.text.is_empty() {
+                        return;
+                    }
+                    self.history_mark = b.history_mark();
+                    let at = b.head;
+                    let nl = b.line_ending().to_owned();
+                    b.edit(at..at, &nl);
+                    paste(b, reg, false);
+                    b.join_typing(self.history_mark);
+                    self.repeat_selection = None;
+                    self.repeat = key.into();
+                    self.typed.clear();
+                    self.after_caret = 0;
+                    b.goto(b.head.min(last(b, b.row(b.head))), false);
+                    return;
+                }
+                "gg" | "G" => {
+                    if let Some(at) = target(b, key, page) {
+                        b.goto(at, false);
+                        b.goto(b.head.min(last(b, b.row(b.head))), false);
+                    }
+                    return;
+                }
+                _ => {
+                    if let Some(delta) = motion::vertical_delta(key, page) {
+                        if delta < 0 {
+                            let at = b.vertical(delta);
+                            b.goto_vertical(at.min(last(b, b.row(at))), false);
+                        }
+                        return;
+                    }
+                    // Empty virtual line has no line-local text to delete, yank, or move across.
+                    return;
+                }
+            }
         }
         let row = b.row(b.head);
         let line = b.line(row);
@@ -233,7 +316,13 @@ impl State {
                         cell.as_ref().map_or_else(|| first(b, row), |r| r.start),
                         false,
                     ),
-                    "a" => b.goto(b.next().min(limit), false),
+                    "a" => b.goto(
+                        cell.as_ref().map_or_else(
+                            || b.next().min(limit),
+                            |r| table::Cell::step(b, r, b.head, false),
+                        ),
+                        false,
+                    ),
                     "A" => b.goto(limit, false),
                     "o" => b.edit(line.end..line.end, b.line_ending()),
                     "O" => {
@@ -609,6 +698,9 @@ impl Viewer {
             live.grid = None;
             if matches!(key.as_str(), "j" | "k" | "h" | "l") {
                 let b = &ed.buffer;
+                if b.virtual_line.is_some() && matches!(key.as_str(), "h" | "l") {
+                    return true;
+                }
                 let line = if live.cell.is_some() {
                     live.range.clone()
                 } else {
@@ -639,10 +731,19 @@ impl Viewer {
                 return true;
             }
             if matches!(key.as_str(), "w" | "W" | "b" | "B" | "e" | "E") {
+                let back = matches!(key.as_str(), "b" | "B");
                 if live.code.is_some() {
+                    let prev_ix = live.ix;
+                    let prev_head = ed.buffer.head;
+                    let prev_range = live.range.clone();
                     let b = &mut ed.buffer;
                     let mut at = motion::word(&b.text, b.head, &key);
                     if let Some(edge) = live.word_edge(b, at) {
+                        if back && b.text[..edge].trim().is_empty()
+                            || !back && b.text[edge..].trim().is_empty()
+                        {
+                            return true;
+                        }
                         at = motion::word(&b.text, edge, &key);
                         if at == b.text.len() || edge == 0 {
                             return true;
@@ -658,7 +759,14 @@ impl Viewer {
                         && (live.code.is_none() || !live.range.contains(&target))
                     {
                         let b = &mut ed.buffer;
-                        let back = matches!(key.as_str(), "b" | "B");
+                        if live.code.is_some()
+                            && live.ix == prev_ix
+                            && (back && target < prev_range.start
+                                || !back && target >= prev_range.end)
+                        {
+                            b.goto(prev_head, false);
+                            return true;
+                        }
                         let display = live.word_display(b);
                         let text = &display.text;
                         let offset = if back {
@@ -678,19 +786,20 @@ impl Viewer {
                                     body.len() - body.trim_start().len()
                                 }
                         };
-                        b.goto(live.range.start + display.source(offset), false);
+                        let dest = live.range.start + display.source(offset);
+                        b.goto(dest.min(last(b, b.row(dest))), false);
                     }
                     return true;
                 }
                 let b = &mut ed.buffer;
-                if b.virtual_line.is_some() && !matches!(key.as_str(), "b" | "B") {
+                if b.virtual_line.is_some() && !back {
                     return true;
                 }
                 let range = live.range.clone();
                 let display = live.word_display(b);
                 let from = display.display(b.head - range.start);
                 let at = motion::word(&display.text, from, &key);
-                let back = matches!(key.as_str(), "b" | "B");
+                let mut target = None;
                 if back && from == 0 || !back && at == display.text.len() {
                     if let Some(cell) = live.cell {
                         if let Some(next) = cell.adjacent_text(b, back) {
@@ -713,7 +822,9 @@ impl Viewer {
                             if edge > 0 {
                                 let dest = motion::word(&b.text, edge, &key);
                                 if b.row(dest) < cell.first_line() {
-                                    b.goto(dest.min(last(b, b.row(dest))), false);
+                                    let clamped = dest.min(last(b, b.row(dest)));
+                                    target = Some(clamped);
+                                    b.goto(clamped, false);
                                 }
                             }
                         } else {
@@ -721,18 +832,44 @@ impl Viewer {
                             let edge = b.line(end_line).end;
                             let dest = motion::word(&b.text, edge, &key);
                             if dest < b.text.len() && b.row(dest) > end_line {
-                                b.goto(dest.min(last(b, b.row(dest))), false);
+                                let clamped = dest.min(last(b, b.row(dest)));
+                                target = Some(clamped);
+                                b.goto(clamped, false);
                             }
                         }
                     } else {
                         let edge = if back { range.start } else { range.end };
                         let dest = motion::word(&b.text, edge, &key);
-                        b.goto(dest.min(last(b, b.row(dest))), false);
+                        let clamped = dest.min(last(b, b.row(dest)));
+                        target = Some(clamped);
+                        b.goto(clamped, false);
                     }
                 } else {
                     b.goto(range.start + display.source(at), false);
                 }
                 self.reveal_caret();
+                // Entering a fenced code block from prose or a virtual line may
+                // land on the hidden fence; resolve the first/last visible word.
+                if let Some(target) = target
+                    && let Some(ed) = self.editor()
+                    && let Some(live) = &ed.live
+                    && live.code.is_some()
+                    && !live.range.contains(&target)
+                {
+                    let b = &mut ed.buffer;
+                    let display = live.word_display(b);
+                    let text = &display.text;
+                    let offset = if back {
+                        motion::word(text, text.len(), &key)
+                    } else if matches!(key.as_str(), "e" | "E") {
+                        motion::first_word_end(text, &key)
+                    } else {
+                        text.len() - text.trim_start().len()
+                    };
+                    let dest = live.range.start + display.source(offset);
+                    b.goto(dest.min(last(b, b.row(dest))), false);
+                    return true;
+                }
                 // A new row may start with a bullet or a hidden delimiter.
                 if matches!(key.as_str(), "w" | "W")
                     && let Some(ed) = self.editor()
@@ -908,7 +1045,7 @@ pub(super) fn number(row: usize, caret: usize) -> usize {
 }
 
 fn cell_last(b: &Buffer, range: Range<usize>) -> usize {
-    motion::previous(&b.text, range.end).max(range.start)
+    table::Cell::step(b, &range, range.end, true)
 }
 
 #[cfg(test)]

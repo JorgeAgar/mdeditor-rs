@@ -12,6 +12,7 @@ pub(super) struct Live {
     pub cell: Option<table::Cell>,
     pub code: Option<code::Code>,
     pub trailing: bool,
+    after_fence: bool,
     after_table: bool,
     has_rule: bool,
     ends_with_rule: bool,
@@ -137,6 +138,16 @@ impl Live {
         at
     }
 
+    pub fn current_range(&self, b: &Buffer) -> Range<usize> {
+        let end = b
+            .text
+            .len()
+            .saturating_sub(self.suffix)
+            .max(self.range.start)
+            .min(b.text.len());
+        self.range.start..end
+    }
+
     pub fn translate(&self, offset: usize) -> usize {
         if offset >= self.original_end {
             offset - self.original_end + self.range.end
@@ -159,9 +170,12 @@ impl Live {
         if self.after_table && direction < 0 {
             return Some(b.previous());
         }
-        // Counted Vim motions can enter a new cell before GPUI lays it out.
+        // Counted Vim motions can enter a new cell before GPUI lays it out,
+        // and in-row edits clear `rendered` until the next paint frame.
         // Use the displayed text so only actual cell breaks count as lines.
-        if self.cell.is_some() && self.layout.borrow().is_none() {
+        if self.cell.is_some()
+            && (self.layout.borrow().is_none() || self.rendered.borrow().is_none())
+        {
             let display = self.word_display(b);
             let at = display.display(b.head.checked_sub(self.range.start)?);
             let before = &display.text[..at];
@@ -245,6 +259,9 @@ impl Tab {
     // A pending edit can split a block or list before the link. Rebuild
     // each visible endpoint's row path using its source line after parsing.
     pub(super) fn finish_link_drag_edit(&mut self) {
+        if let Some(ed) = self.editor.as_mut() {
+            ed.vim.escape(&mut ed.buffer, ed.live.as_ref());
+        }
         let b = &self.editor.as_ref().unwrap().buffer;
         if !b.stale || self.rows.is_empty() {
             self.preview();
@@ -679,6 +696,7 @@ impl Tab {
             ix: low,
             grid: None,
             cell,
+            after_fence,
             after_table: after_fence && table.is_some(),
             has_rule,
             ends_with_rule,
@@ -718,6 +736,7 @@ impl Tab {
             if !outside {
                 let unchanged_tail = live.range.end - old.end;
                 live.range.end = b.text.len() - live.suffix;
+                live.rendered.take();
                 let raw = &b.text[live.range.clone()];
                 if let Some(code) = &mut live.code {
                     outside = code.missing_line
@@ -782,7 +801,9 @@ impl Tab {
             outside = true;
         }
         // Keep the selection in source bytes when the caret crosses a row.
-        let anchor = (b.anchor != b.head).then_some(b.anchor);
+        // An unedited virtual line shares its offset with the preceding pipe
+        // or closing fence, so don't anchor a selection there.
+        let anchor = (b.anchor != b.head && !(live.after_fence && !edited)).then_some(b.anchor);
         if outside || b.head < live.range.start || b.head > live.range.end {
             let at = b.head;
             self.activate_row(at, true, edited, false);
@@ -1249,13 +1270,27 @@ impl Viewer {
                 cx.notify();
                 return;
             }
+            if e.button == MouseButton::Right
+                && tab
+                    .live()
+                    .and_then(|l| l.grid)
+                    .is_some_and(|g| g.contains(target))
+            {
+                cx.notify();
+                return;
+            }
             if let Some(l) = tab
                 .live()
                 .filter(|l| l.grid.is_none() && l.ix == ix && l.cell.is_some_and(|c| c.col == col))
             {
                 if let Some(at) = l.hit(e.position) {
                     let ed = tab.editor.as_mut().unwrap();
-                    if e.button != MouseButton::Right || !ed.buffer.selection().contains(&at) {
+                    let sel = ed.buffer.selection();
+                    if e.button != MouseButton::Right
+                        || sel.is_empty()
+                        || at < sel.start
+                        || at > sel.end
+                    {
                         ed.select_at(at, e);
                     }
                 }
@@ -1319,6 +1354,7 @@ impl Viewer {
             return;
         };
         if tab.drag_grid(e.position, vim, zoom) {
+            self.live_drag_tab = Some(tab.id);
             cx.notify();
             return;
         }

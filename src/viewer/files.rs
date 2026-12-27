@@ -9,6 +9,7 @@ impl Tab {
                     let mut ed = Editor::new(text);
                     ed.buffer.stale = modified(&self.path) != self.mtime;
                     ed.source = false;
+                    self.missing_notice = false;
                     self.editor = Some(Box::new(ed));
                 }
                 Err(err) => {

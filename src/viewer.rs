@@ -291,6 +291,7 @@ impl Tab {
             && ed.buffer.text.as_bytes() == data
         {
             self.mtime = mtime;
+            self.missing_notice = false;
             return self.doc.clone();
         }
         self.editor = None;
@@ -2094,6 +2095,7 @@ impl Render for Viewer {
                                     if let Some(tab) = this.tabs.active_mut() {
                                         tab.selection = None;
                                         if let Some(ed) = tab.editor.as_mut() {
+                                            ed.vim.leave_visual(&ed.buffer);
                                             if let Some(live) = ed.live.as_mut() {
                                                 live.grid = None;
                                             }
@@ -2125,6 +2127,9 @@ impl Render for Viewer {
                                 && let Some(tab) = this.tabs.active_mut()
                                 && tab.live().is_some_and(|l| l.cell.is_some())
                             {
+                                if let Some(ed) = tab.editor.as_mut() {
+                                    ed.vim.escape(&mut ed.buffer, ed.live.as_ref());
+                                }
                                 tab.preview();
                             }
                             if preview {
