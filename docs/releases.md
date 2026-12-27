@@ -2,21 +2,26 @@
 
 [GitHub Releases](https://github.com/JorgeAgar/mdeditor-rs/releases) provides
 a Linux x86_64 tarball, a Windows x64 installer and a SHA-256 checksum file.
-The binary uses the existing release profile: full LTO, one codegen unit,
-and stripped symbols. Packaging adds no startup work.
+Both packages bundle `mdeditor` and the `mdeditor-pdf` exporter side by side
+so PDF export works out of the box. The binaries use the existing release
+profile: full LTO, one codegen unit, and stripped symbols. Packaging adds no
+startup work.
 
 ## Install on Linux
 
 Download the tarball from the repository's GitHub Releases page, extract it,
-and install the binary:
+and install both binaries:
 
 ```sh
 tar -xzf mdeditor-v0.1.0-linux-x86_64.tar.gz
 install -Dm755 mdeditor-v0.1.0-linux-x86_64/mdeditor ~/.local/bin/mdeditor
+install -Dm755 mdeditor-v0.1.0-linux-x86_64/mdeditor-pdf ~/.local/bin/mdeditor-pdf
 mdeditor README.md
 ```
 
-Make sure `~/.local/bin` is on your `PATH`. The archive also contains the
+Make sure `~/.local/bin` is on your `PATH`. Keeping `mdeditor-pdf` beside
+`mdeditor` enables PDF export in the editor and makes `mdeditor-pdf` available
+as a standalone CLI. The archive also contains the
 README, this guide and the application icon. SHA-256 checksums are attached as `SHA256SUMS`; compare them with
 `sha256sum` before installing.
 
@@ -43,7 +48,7 @@ help a rerun of that tag. Later tags cannot restore it.
 
 ## Publish
 
-Before tagging, update the `mdview` and `mdview-core` package versions, refresh
+Before tagging, update the `mdview`, `mdview-core` and `mdeditor-pdf` package versions, refresh
 `Cargo.lock` and the [dependency snapshot](../tests/guards/runtime-deps.txt), run
 `scripts/check.sh --profile ci` and merge the changes to main. A release is an
 explicit maintainer action. Ordinary pushes do not publish anything.
@@ -59,19 +64,19 @@ Never move a published tag. For each subsequent release, use the next
 version and optionally add notes named after the tag, following
 [the v0.1.0 example](release-notes/v0.1.0.md). Otherwise GitHub generates notes
 from the changes since the previous release.
-The release workflow rejects tags that do not match the app package version.
+The release workflow rejects tags that do not match the `mdview` and `mdeditor-pdf` package versions.
 It runs formatting, guards, clippy and the full headless workspace test suite
-using the CI profile, then builds the Linux release binary, packages it,
-checks the extracted binary's help output and shared libraries, and uploads the verified tarball. A final job collects all enabled platform
+using the CI profile, then builds the Linux release binaries (`mdeditor` and `mdeditor-pdf`), packages them,
+checks both extracted binaries' help output, PDF smoke export and shared libraries, and uploads the verified tarball. A final job collects all enabled platform
 artifacts and publishes one GitHub Release with checksums and notes. There is no draft stage. A failed test or build does
 not publish a release; fix the cause before rerunning the workflow.
 
 ```mermaid
 flowchart LR
     tested["Test and merge commit"] --> tag["Push version tag"]
-    tag --> version["Verify package version"]
+    tag --> version["Verify package versions"]
     version --> tests["Full headless tests and checks"]
-    tests --> build["Build native Linux binary"]
+    tests --> build["Build native Linux binaries"]
     build --> package["Package and smoke test tarball"]
     tag --> windows["Build and test Windows installer"] --> collect
     package --> collect["Collect Linux and Windows builds + checksums"]
@@ -80,7 +85,8 @@ flowchart LR
 
 ## Windows
 
-Run the Windows x64 `setup.exe` asset. It installs for the current user without
+Run the Windows x64 `setup.exe` asset. It installs `mdeditor.exe` and
+`mdeditor-pdf.exe` for the current user without
 administrator privileges, creates a Start menu entry and supports uninstall
 through Windows Settings. Optional tasks add a desktop shortcut and Open with
 registration for Markdown extensions; they do not replace the default viewer.
@@ -90,10 +96,10 @@ required before claiming that minimum as verified.
 
 The installer is currently unsigned; Windows may show an unknown-publisher or
 SmartScreen prompt. Authenticode credentials are needed to sign production
-Windows releases. Install/upgrade/uninstall and installed `--help` are smoke
-tested in native CI. This does not replace interactive GPU testing.
+Windows releases. Install/upgrade/uninstall, installed `--help` and PDF helper
+export are smoke tested in native CI. This does not replace interactive GPU testing.
 
-Local packaging (PowerShell, after building):
+Local packaging (PowerShell, after building both `mdview` and `mdeditor-pdf`):
 
 ```powershell
 & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /DAppVersion=0.1.0 "/DSourceDir=$PWD/target/release" packaging/windows/mdview.iss
@@ -102,7 +108,7 @@ Local packaging (PowerShell, after building):
 ## macOS
 
 The release workflow publishes Windows and Linux builds only. macOS builds
-and tests run locally. For local packaging, run
-`packaging/macos/package.sh VERSION` after building the arm64 target.
+and tests run locally. For local packaging, build both `mdview` and `mdeditor-pdf`
+for the arm64 target and run `packaging/macos/package.sh VERSION`.
 For signing, set `MACOS_SIGN_IDENTITY` and store a `mdeditor-notary` profile
 with `xcrun notarytool store-credentials`.

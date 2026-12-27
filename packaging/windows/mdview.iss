@@ -32,6 +32,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\mdeditor.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\mdeditor-pdf.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\docs\releases.md"; DestDir: "{app}"; DestName: "RELEASES.md"; Flags: ignoreversion
 

@@ -34,8 +34,8 @@ jobs:
         run: cargo test --locked --workspace --profile ci
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --profile ci -- -D warnings
-      - name: Build optimized DirectX application
-        run: cargo build --locked --profile "$BUILD_PROFILE"
+      - name: Build optimized DirectX application and PDF exporter
+        run: cargo build --locked --profile "$BUILD_PROFILE" -p mdview -p mdeditor-pdf
         shell: bash
       - name: Native GUI presentation, startup and theme evidence
         run: python scripts/validation/native_gui.py "target/$BUILD_PROFILE/mdeditor.exe"

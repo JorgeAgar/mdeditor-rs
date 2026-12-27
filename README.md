@@ -143,9 +143,10 @@ edits. Reloading unchanged Markdown keeps the current view and undo history.
 
 #### Optional PDF exporter
 
-The default build produces only the editor. To add PDF export, build the
-standalone helper and keep it beside the editor or in an absolute directory
-on your PATH. On Windows the helper is `mdeditor-pdf.exe`.
+Release packages include `mdeditor-pdf` beside `mdeditor` (`mdeditor-pdf.exe`
+on Windows), so PDF export works out of the box. When building from source,
+the default build produces only the editor; build the standalone helper and
+keep it beside the editor or in an absolute directory on your PATH.
 
 ```sh
 cargo build --locked --release -p mdeditor-pdf

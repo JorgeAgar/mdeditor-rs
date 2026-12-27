@@ -30,9 +30,11 @@ jobs:
           cargo metadata --locked --no-deps --format-version 1 | python3 -c '
           import json, os, re, sys
           tag = os.environ["GITHUB_REF_NAME"]
-          version = next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "mdview")
-          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or tag != "v" + version:
-              sys.exit(f"Release tag {tag!r} must match package version v{version}")
+          packages = {p["name"]: p["version"] for p in json.load(sys.stdin)["packages"]}
+          for name in ("mdview", "mdeditor-pdf"):
+              version = packages[name]
+              if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or tag != "v" + version:
+                  sys.exit(f"Release tag {tag!r} must match {name} package version v{version}")
           '
       - name: Install build libraries
         run: |
@@ -46,23 +48,29 @@ jobs:
           save-if: ${{ startsWith(github.ref, 'refs/tags/v') }}
       - name: Full headless test suite, formatting, guards and clippy
         run: scripts/check.sh --profile ci
-      - name: Build optimized binary
-        run: cargo build --locked --release
+      - name: Build optimized binaries
+        run: cargo build --locked --release -p mdview -p mdeditor-pdf
       - name: Package and verify tarball
         run: |
           archive="mdeditor-${GITHUB_REF_NAME}-linux-x86_64"
           mkdir -p "$RUNNER_TEMP/dist/$archive"
-          cp "target/release/mdeditor" README.md "$RUNNER_TEMP/dist/$archive/"
+          cp "target/release/mdeditor" "target/release/mdeditor-pdf" README.md "$RUNNER_TEMP/dist/$archive/"
           cp docs/releases.md "$RUNNER_TEMP/dist/$archive/RELEASES.md"
           cp assets/icon.svg "$RUNNER_TEMP/dist/$archive/"
           tar -C "$RUNNER_TEMP/dist" -czf "$RUNNER_TEMP/dist/$archive.tar.gz" "$archive"
           mkdir -p "$RUNNER_TEMP/verify"
           tar -C "$RUNNER_TEMP/verify" -xzf "$RUNNER_TEMP/dist/$archive.tar.gz"
           "$RUNNER_TEMP/verify/$archive/mdeditor" --help
-          ldd "$RUNNER_TEMP/verify/$archive/mdeditor" | tee "$RUNNER_TEMP/linked-libraries.txt"
-          if grep -q 'not found' "$RUNNER_TEMP/linked-libraries.txt"; then
-            exit 1
-          fi
+          "$RUNNER_TEMP/verify/$archive/mdeditor-pdf" --help
+          "$RUNNER_TEMP/verify/$archive/mdeditor-pdf" --version
+          printf '# Release smoke test\n' | "$RUNNER_TEMP/verify/$archive/mdeditor-pdf" --protocol 1 - -o "$RUNNER_TEMP/verify/smoke.pdf"
+          head -c 5 "$RUNNER_TEMP/verify/smoke.pdf" | grep -qx '%PDF-'
+          for bin in mdeditor mdeditor-pdf; do
+            ldd "$RUNNER_TEMP/verify/$archive/$bin" | tee "$RUNNER_TEMP/linked-libraries-$bin.txt"
+            if grep -q 'not found' "$RUNNER_TEMP/linked-libraries-$bin.txt"; then
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
