@@ -45,6 +45,8 @@ empty quote line exits one level and leaves a blank separator.
 
 In Source, **Enter** inside fenced code preserves indentation and treats
 list markers as literal text.
+In both modes, **Enter** and **Tab** respect code indentation inside nested
+fences. Task checkboxes and their click targets scale with Preview zoom.
 In Preview, click inside a fenced code block to edit it with syntax
 highlighting. **Enter** keeps indentation, **Shift+Enter** starts at column
 one, and Markdown characters stay literal. Arrow keys skip the fences.
@@ -63,7 +65,10 @@ Click a cell in a top-level table to edit it in Preview. **Tab** and
 **Shift+Tab** select the next or previous cell. **Enter** selects the cell
 below. Going past the last cell with Tab or past the bottom with Enter
 adds a row. Shift+Tab from the first cell adds a new header. **Shift+Enter**
-inserts a line break (`<br>`). Hover over a row and click **+** at the
+inserts a line break (`<br>`), and **Up** / **Down** move between visual
+lines inside a multiline cell before stepping to adjacent rows. **Shift+Click**
+inside the active cell extends its text selection instead of starting a
+single-cell grid selection. Hover over a row and click **+** at the
 right to add a column or below the last row to add a row. Right-click a
 cell to insert or delete rows and columns or change column alignment.
 Use Source to edit the pipes directly.

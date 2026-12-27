@@ -192,9 +192,11 @@ impl Editor {
                         super::inline::DisplayText::cell(raw, &markdown::edit_spans(raw), None);
                     let disp_at = display.display(at.min(line.end) - line.start);
                     let word = selection::word_at(&display.text, disp_at);
-                    let start = line.start + display.source(word.start).min(raw.len());
-                    let end = line.start + display.source(word.end).min(raw.len());
-                    start..end
+                    let start = display.source(word.start).min(raw.len());
+                    let end = display.source_before_marker(word.end).min(raw.len());
+                    let balanced =
+                        super::table::Cell::balance_word_edit(raw, start..end.max(start));
+                    line.start + balanced.start..line.start + balanced.end
                 } else {
                     let word =
                         selection::word_at(&b.text[line.clone()], at.min(line.end) - line.start);
@@ -502,22 +504,34 @@ impl Viewer {
         let line_height = ed.line_height();
         let b = &mut ed.buffer;
         let cell = ed.live.as_ref().filter(|l| l.cell.is_some());
-        if let Some(l) = cell
-            && l.cell
+        if let Some(l) = cell {
+            if !(m.control || m.platform)
+                && matches!(key, "up" | "down")
+                && let Some(at) = l.vertical(b, if key == "up" { -1 } else { 1 })
+            {
+                b.goto(at, m.shift);
+                ed.vim.reset_insert(b);
+                self.reveal_caret();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if l.cell
                 .unwrap()
                 .key(b, l.range.clone(), key, m.shift, m.control || m.platform)
-        {
-            if matches!(
-                key,
-                "left" | "right" | "up" | "down" | "home" | "end" | "tab"
-            ) || (key == "enter" && !m.shift)
             {
-                ed.vim.reset_insert(b);
+                if matches!(
+                    key,
+                    "left" | "right" | "up" | "down" | "home" | "end" | "tab"
+                ) || (key == "enter" && !m.shift)
+                {
+                    ed.vim.reset_insert(b);
+                }
+                self.reveal_caret();
+                cx.stop_propagation();
+                cx.notify();
+                return;
             }
-            self.reveal_caret();
-            cx.stop_propagation();
-            cx.notify();
-            return;
         }
         let code = ed.live.as_ref().and_then(|l| l.code.as_ref());
         let sel = b.selection();
