@@ -100,13 +100,45 @@ impl Live {
         if self.after_table && direction < 0 {
             return Some(b.previous());
         }
+        // Counted Vim motions can enter a new cell before GPUI lays it out.
+        // Use the displayed text so only actual cell breaks count as lines.
+        if self.cell.is_some() && self.layout.borrow().is_none() {
+            let display = self.word_display(b);
+            let at = display.display(b.head.checked_sub(self.range.start)?);
+            let before = &display.text[..at];
+            let start = before.rfind('\n').map_or(0, |i| i + 1);
+            let column = before[start..].chars().count();
+            let target = if direction > 0 {
+                at + display.text[at..].find('\n')? + 1
+            } else {
+                before[..start.checked_sub(1)?]
+                    .rfind('\n')
+                    .map_or(0, |i| i + 1)
+            };
+            let line = display.text[target..].split('\n').next()?;
+            let offset = line
+                .char_indices()
+                .nth(column)
+                .map_or(line.len(), |(i, _)| i);
+            return Some(self.range.start + display.source(target + offset));
+        }
         let caret = self.caret_bounds(b.head)?;
         let y = caret.top() + caret.size.height * (direction as f32 + 0.5);
         let bounds = self.layout.borrow().as_ref()?.bounds();
         if y < bounds.top() || y >= bounds.bottom() {
             return None;
         }
-        self.hit(point(caret.left(), y))
+        let at = self.hit(point(caret.left(), y))?;
+        if self.caret_bounds(at).is_some_and(|next| {
+            if direction < 0 {
+                next.top() >= caret.top()
+            } else {
+                next.top() <= caret.top()
+            }
+        }) {
+            return None;
+        }
+        Some(at)
     }
 
     pub fn caret_bounds(&self, at: usize) -> Option<Bounds<Pixels>> {

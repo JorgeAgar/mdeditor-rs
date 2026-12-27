@@ -40,7 +40,7 @@ impl Tab {
             return;
         };
         if ed.source {
-            ed.vim.escape(&mut ed.buffer);
+            ed.vim.escape(&mut ed.buffer, None);
         }
         ed.source = false;
         ed.buffer.virtual_line = None;

@@ -51,6 +51,14 @@ impl Cell {
         self.first + self.row + usize::from(self.row != 0)
     }
 
+    pub(super) fn first_line(self) -> usize {
+        self.first
+    }
+
+    pub(super) fn last_line(self) -> usize {
+        self.first + self.last + 1
+    }
+
     pub fn ranges(self, b: &Buffer) -> Vec<Range<usize>> {
         let line = b.line(self.line());
         markdown::table_cells(&b.text[line.clone()])
