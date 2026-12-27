@@ -1174,65 +1174,169 @@ impl<'a> Layouter<'a> {
         let body_rows: Vec<(Vec<Vec<WrappedLine>>, f32)> =
             body_segs.iter().map(|r| wrap_row(self, r)).collect();
 
-        let draw_row =
-            |this: &mut Self, cells: &[Vec<WrappedLine>], row_h: f32, draw_top_border: bool| {
-                let row_y = this.cur_y;
-                if draw_top_border {
-                    this.page_mut().items.push(DrawItem::Line {
-                        x0: left_x,
-                        y0: row_y,
-                        x1: left_x + table_width,
-                        y1: row_y,
-                        width: 0.5,
-                        color: COLOR_TABLE_STROKE,
-                    });
-                }
+        let draw_row_slice = |this: &mut Self,
+                              cells: &[Vec<WrappedLine>],
+                              ranges: &[(usize, usize)],
+                              row_h: f32,
+                              draw_top_border: bool| {
+            let row_y = this.cur_y;
+            if draw_top_border {
                 this.page_mut().items.push(DrawItem::Line {
                     x0: left_x,
-                    y0: row_y + row_h,
+                    y0: row_y,
                     x1: left_x + table_width,
+                    y1: row_y,
+                    width: 0.5,
+                    color: COLOR_TABLE_STROKE,
+                });
+            }
+            this.page_mut().items.push(DrawItem::Line {
+                x0: left_x,
+                y0: row_y + row_h,
+                x1: left_x + table_width,
+                y1: row_y + row_h,
+                width: 0.5,
+                color: COLOR_TABLE_STROKE,
+            });
+            let mut cx = left_x;
+            for c in 0..=ncols {
+                this.page_mut().items.push(DrawItem::Line {
+                    x0: cx,
+                    y0: row_y,
+                    x1: cx,
                     y1: row_y + row_h,
                     width: 0.5,
                     color: COLOR_TABLE_STROKE,
                 });
-                let mut cx = left_x;
-                for c in 0..=ncols {
-                    this.page_mut().items.push(DrawItem::Line {
-                        x0: cx,
-                        y0: row_y,
-                        x1: cx,
-                        y1: row_y + row_h,
-                        width: 0.5,
-                        color: COLOR_TABLE_STROKE,
-                    });
-                    if c < ncols {
-                        let inner_w = (col_widths[c] - TABLE_INSET * 2.0).max(1.0);
-                        let align = aligns.get(c).copied().unwrap_or(Align::Left);
-                        let mut ly = row_y + TABLE_INSET;
-                        for line in &cells[c] {
-                            this.cur_y = ly;
-                            this.draw_wrapped_line(line, cx + TABLE_INSET, inner_w, align);
-                            ly += line.height;
-                        }
-                        cx += col_widths[c];
+                if c < ncols {
+                    let inner_w = (col_widths[c] - TABLE_INSET * 2.0).max(1.0);
+                    let align = aligns.get(c).copied().unwrap_or(Align::Left);
+                    let (start, end) = ranges[c];
+                    let mut ly = row_y + TABLE_INSET;
+                    for line in &cells[c][start..end] {
+                        this.cur_y = ly;
+                        this.draw_wrapped_line(line, cx + TABLE_INSET, inner_w, align);
+                        ly += line.height;
                     }
+                    cx += col_widths[c];
                 }
-                this.cur_y = row_y + row_h;
-                this.at_top = false;
-            };
+            }
+            this.cur_y = row_y + row_h;
+            this.at_top = false;
+        };
 
-        // Keep header together with at least the first body row if present.
-        let first_needed = header_h + body_rows.first().map_or(0.0, |(_, h)| *h);
+        let header_ranges: Vec<(usize, usize)> =
+            header_cells.iter().map(|c| (0, c.len())).collect();
+        let page_content_h = self.content_bottom - self.content_top;
+        let can_repeat_header = header_h < page_content_h * 0.6;
+        let repeat_header_h = if can_repeat_header { header_h } else { 0.0 };
+
+        let min_row_slice_h = |cells: &[Vec<WrappedLine>], offsets: &[usize]| -> f32 {
+            let line_h = cells
+                .iter()
+                .enumerate()
+                .filter_map(|(c, col)| col.get(offsets[c]).map(|l| l.height))
+                .fold(0.0f32, f32::max)
+                .max(BODY_LINE_HEIGHT);
+            line_h + TABLE_INSET * 2.0
+        };
+
+        // Keep header together with the first body row (or its first line slice
+        // when that row itself is taller than a page).
+        let zero_offsets = vec![0usize; ncols];
+        let first_needed = header_h
+            + body_rows.first().map_or(0.0, |(cells, h)| {
+                if header_h + *h <= page_content_h {
+                    *h
+                } else {
+                    min_row_slice_h(cells, &zero_offsets)
+                }
+            });
         if !self.at_top && self.cur_y + first_needed > self.content_bottom {
             self.new_page();
         }
-        draw_row(self, &header_cells, header_h, true);
+        draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+
         for (cells, row_h) in &body_rows {
-            if !self.at_top && self.cur_y + *row_h > self.content_bottom {
-                self.new_page();
-                draw_row(self, &header_cells, header_h, true);
+            // Fast path: the entire row fits on the current page.
+            if self.cur_y + *row_h <= self.content_bottom {
+                let full: Vec<(usize, usize)> = cells.iter().map(|c| (0, c.len())).collect();
+                draw_row_slice(self, cells, &full, *row_h, false);
+                continue;
             }
-            draw_row(self, cells, *row_h, false);
+            // If the whole row fits on a fresh page (below the repeated header),
+            // move it intact instead of splitting it.
+            if !self.at_top && repeat_header_h + *row_h <= page_content_h {
+                self.new_page();
+                if can_repeat_header {
+                    draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+                }
+                let full: Vec<(usize, usize)> = cells.iter().map(|c| (0, c.len())).collect();
+                draw_row_slice(self, cells, &full, *row_h, !can_repeat_header);
+                continue;
+            }
+
+            // Oversized row: split wrapped cell lines across pages and repeat
+            // the header on each continuation page.
+            let mut offsets = vec![0usize; ncols];
+            let mut first_slice = true;
+            let mut fresh_page = false;
+            loop {
+                let has_more = cells
+                    .iter()
+                    .enumerate()
+                    .any(|(c, col)| offsets[c] < col.len());
+                if !has_more && !first_slice {
+                    break;
+                }
+                let need_min = min_row_slice_h(cells, &offsets);
+                let mut drew_header = false;
+                if !fresh_page && !self.at_top && self.cur_y + need_min > self.content_bottom {
+                    self.new_page();
+                    if can_repeat_header {
+                        draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+                        drew_header = true;
+                    }
+                }
+                let avail_lines_h = (self.content_bottom - self.cur_y - TABLE_INSET * 2.0).max(0.0);
+                let mut ranges = Vec::with_capacity(ncols);
+                let mut max_slice_lines_h = 0.0f32;
+                for (c, col) in cells.iter().enumerate() {
+                    let start = offsets[c];
+                    let mut end = start;
+                    let mut acc = 0.0f32;
+                    while end < col.len() {
+                        let lh = col[end].height;
+                        if end > start && acc + lh > avail_lines_h {
+                            break;
+                        }
+                        acc += lh;
+                        end += 1;
+                    }
+                    max_slice_lines_h = max_slice_lines_h.max(acc);
+                    ranges.push((start, end));
+                }
+                let slice_h = max_slice_lines_h.max(BODY_LINE_HEIGHT) + TABLE_INSET * 2.0;
+                let draw_top = self.at_top && !drew_header;
+                draw_row_slice(self, cells, &ranges, slice_h, draw_top);
+                for (c, &(_, end)) in ranges.iter().enumerate() {
+                    offsets[c] = end;
+                }
+                first_slice = false;
+                let remaining = cells
+                    .iter()
+                    .enumerate()
+                    .any(|(c, col)| offsets[c] < col.len());
+                if remaining {
+                    self.new_page();
+                    if can_repeat_header {
+                        draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+                    }
+                    fresh_page = true;
+                } else {
+                    break;
+                }
+            }
         }
     }
 
@@ -2064,6 +2168,53 @@ mod tests {
             pdf.windows(b"/Outlines".len()).any(|w| w == b"/Outlines"),
             "PDF should contain heading outlines"
         );
+    }
+
+    #[test]
+    fn oversized_table_cell_splits_across_pages_with_repeated_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let long_cell = format!(
+            "{} END_OF_OVERSIZED_CELL",
+            "Long wrapped table cell prose that spans well beyond a single A4 page. ".repeat(90)
+        );
+        let md = format!("| HeaderCol | DetailsCol |\n|---|---|\n| Item | {long_cell} |\n");
+        let doc = sample(dir.path(), &md);
+        assert!(
+            doc.pages.len() >= 2,
+            "oversized cell should split across pages, got {}",
+            doc.pages.len()
+        );
+        let bottom = doc.page_h - doc.margin_pt;
+        let mut end_marker_page = None;
+        for (page_idx, page) in doc.pages.iter().enumerate() {
+            let mut page_text = String::new();
+            for item in &page.items {
+                if let DrawItem::Glyphs {
+                    baseline_y, text, ..
+                } = item
+                {
+                    assert!(
+                        *baseline_y >= doc.margin_pt && *baseline_y <= bottom + 1.0,
+                        "page {page_idx} glyph '{text}' baseline {baseline_y} outside [{}, {bottom}]",
+                        doc.margin_pt
+                    );
+                    page_text.push_str(text);
+                    page_text.push(' ');
+                }
+            }
+            assert!(
+                page_text.contains("HeaderCol") && page_text.contains("DetailsCol"),
+                "page {page_idx} missing repeated table header: {page_text}"
+            );
+            if page_text.contains("END_OF_OVERSIZED_CELL") {
+                end_marker_page = Some(page_idx);
+            }
+        }
+        assert!(
+            end_marker_page.is_some_and(|p| p >= 1),
+            "end marker should land on a continuation page, got {end_marker_page:?}"
+        );
+        assert!(doc.into_pdf().unwrap().starts_with(b"%PDF-"));
     }
 }
 
