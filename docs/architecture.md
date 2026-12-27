@@ -707,7 +707,7 @@ before switching rows on `Up`/`Down`, and `Shift+Click` / boundary
 
 `commands::quote_prefix` finds consecutive quote markers and preserves
 their original spacing. The input handler uses this prefix before applying
-list continuation rules, and checks `markdown::fence_depth` in both Source and
+list continuation rules for space or tab delimiters, and checks `markdown::fence_depth` in both Source and
 Preview so `Enter` and `Tab` inside nested fenced code blocks preserve code
 indentation instead of continuing lists. An empty quote steps back one level
 and inserts a separator in the same undo step. Task checkboxes and their hit
@@ -715,6 +715,11 @@ targets scale with the document zoom factor, and active-row checkbox clicks
 match `live_row()`'s visibility (first visual line of an unquoted single-line
 task item with the caret past the marker). The inline renderer uses the same
 prefix to map preview clicks and selections back to the source.
+
+Outdent uses the nearest less-indented list marker in the same quote.
+Emphasis excludes surrounding whitespace and toggles each selected line
+in one buffer edit. An enclosing emphasis pair is removed as a unit before
+considering individual lines. Vim sorting excludes the caret position after a final newline.
 
 Word motions that cross a hidden delimiter restart before the opening line
 or after the closing line. The search uses the boundary of the active chunk

@@ -239,11 +239,18 @@ impl State {
             b.goto(target.min(last(b, b.row(target))), false);
             return true;
         }
-        let target_rows = if cmd == "sort" && !visual {
+        let mut target_rows = if cmd == "sort" && !visual {
             0..b.lines.len()
         } else {
             rows
         };
+        // The final line start after a newline is a caret position, not a sortable record.
+        if cmd == "sort" && b.text.ends_with('\n') && target_rows.end == b.lines.len() {
+            target_rows.end -= 1;
+            if target_rows.is_empty() {
+                return true;
+            }
+        }
         let span = b.lines[target_rows.start]..b.line(target_rows.end - 1).end;
         let value = if cmd == "sort" {
             let mut lines: Vec<_> = target_rows.map(|r| &b.text[b.line(r)]).collect();

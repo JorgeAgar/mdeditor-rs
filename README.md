@@ -24,6 +24,9 @@ suggestions. In Vim, **Esc** also leaves Insert mode. Inline code and code block
 behavior.
 
 Use **Ctrl+B**, **Ctrl+I** and **Ctrl+K** for bold, italic and links.
+Bold and italic keep surrounding whitespace outside the markers and format
+multiline selections one nonblank line at a time. Selecting the text inside
+an existing multiline span and toggling its style removes the outer markers.
 Typing an opening bracket or Markdown delimiter can insert its closing
 partner. Backspace between an empty pair removes both characters.
 
@@ -35,7 +38,8 @@ the dashes as a heading underline unless you leave a blank line above them.
 Press **Enter** to continue a bullet, numbered list, task or quote. Enter
 on an empty item ends it. **Shift+Enter** inserts a plain newline outside quotes.
 **Tab** and **Shift+Tab** indent and outdent list items, including those in quotes. Click a task
-checkbox to toggle it. The change is undoable and saved with the note.
+checkbox to toggle it. List continuation accepts tabs after markers. Shift+Tab
+returns a nested item to its parent’s indentation. The change is undoable and saved with the note.
 
 In a block quote, Preview shows the `>` markers on the line you’re editing
 and vertical bars on the others. **Enter** continues the quote and any
@@ -245,6 +249,7 @@ caret line. Nested list items have their own relative numbers. Word motions
 and Visual selections stay in Preview, including inside tables. Visual
 commands operate on the Markdown source, so a selection can include hidden
 markers. Use Ctrl+E to inspect them in Source.
+Vim `:sort` preserves the final line ending.
 Visual vertical motions retain their column across short lines in Source.
 Clicking in Preview or navigating cells during Insert starts a new repeat
 range. Normal and Visual modes block document editing shortcuts, and the
