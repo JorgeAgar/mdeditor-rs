@@ -188,7 +188,15 @@ impl Tab {
             let ix = self.row_at(hit.layout.bounds().top());
             let path = render::row_path(&self.rows[ix]);
             let suffix = pos.key.0.strip_prefix(path.as_slice())?.to_vec();
-            Some((self.source_line(b, ix), suffix, pos.offset))
+            Some((
+                self.source_line(b, ix),
+                suffix,
+                TextAt {
+                    pos: pos.clone(),
+                    text: hit.text.clone(),
+                    base: hit.base,
+                },
+            ))
         };
         let saved = self
             .selection
@@ -200,14 +208,34 @@ impl Tab {
                 return None;
             }
             let b = &self.editor.as_ref()?.buffer;
-            let restore = |(line, suffix, offset): (usize, Vec<u32>, usize)| {
+            let restore = |(line, suffix, hit): (usize, Vec<u32>, TextAt)| {
                 let ix = self.row_for_line(b, line);
-                let mut path = render::row_path(&self.rows[ix]);
+                let row = &self.rows[ix];
+                let mut path = render::row_path(row);
                 path.extend(suffix);
-                Some(Pos {
-                    key: selection::Key(path),
-                    offset,
-                })
+                let pieces = selection::block_pieces(&self.doc, row.block());
+                let text: &str = &hit.text;
+                if pieces.iter().any(|p| {
+                    p.key.0 == path
+                        && p.text
+                            .get(hit.base..)
+                            .is_some_and(|tail| tail.starts_with(text))
+                }) {
+                    return Some(Pos {
+                        key: selection::Key(path),
+                        offset: hit.pos.offset,
+                    });
+                }
+                // A former list item may now be part of a paragraph. Its
+                // rendered text survives, but its key and prefix both change.
+                let mut matches = pieces.iter().flat_map(|piece| {
+                    piece.text.match_indices(text).map(move |(at, _)| Pos {
+                        key: piece.key.clone(),
+                        offset: at + (hit.pos.offset - hit.base),
+                    })
+                });
+                let pos = matches.next()?;
+                matches.next().is_none().then_some(pos)
             };
             Some(Selection {
                 anchor: restore(anchor)?,

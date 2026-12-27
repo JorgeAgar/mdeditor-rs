@@ -9103,6 +9103,14 @@ fn preview_drag_release_on_toolbar_updates_primary() {
             .as_deref(),
         Some("world")
     );
+    // An unrelated release outside the document must leave PRIMARY alone.
+    cx.update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("other".into())));
+    cx.simulate_mouse_up(point(start.x, above), MouseButton::Left, Default::default());
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .as_deref(),
+        Some("other")
+    );
 }
 
 #[test]
@@ -9141,4 +9149,25 @@ fn preview_drag_pending_block_split_keeps_link_target() {
         assert_eq!(selected(&v, cx).as_deref(), Some("Example for more"));
         assert!(buffer_text(&v, cx).starts_with("X- First"));
     }
+}
+
+#[test]
+fn preview_drag_link_in_list_merged_into_paragraph() {
+    let dir = TempDir::new("link-merge");
+    let path = dir.join("file.md");
+    std::fs::write(
+        &path,
+        "# First\n2. See [Example](https://example.com) for more details.",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("home");
+    cx.simulate_input("X");
+    assert!(buffer_text(&v, cx).starts_with("X# First"));
+    let start = text_point(&v, cx, &[1, 0, 0], 4);
+    let end = text_point(&v, cx, &[1, 0, 0], 20);
+    drag(cx, start, end);
+    assert_eq!(selected(&v, cx).as_deref(), Some("Example for more"));
 }
