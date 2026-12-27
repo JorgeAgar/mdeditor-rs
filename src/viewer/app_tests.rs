@@ -8416,16 +8416,25 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
 #[test]
 fn nested_rule_reparses_after_backspace_and_undo() {
     for src in [
+        "\u{feff}---",
         "> ***",
         "> ___",
         "> * * *",
         "> - - -",
         "> _ _ _",
         "> - ***",
+        "> -\t***",
+        "-\t***",
+        "1.\t---",
         "> > Text\n> >\n> > ---",
         "> - Text\n>\n>   ---",
         "- Text\n\n  ---",
+        "- Text\n  - Sub\n\n    > ---",
+        "- Text\n\n\t> ---",
+        "[^a]: ---",
+        "[^a]: ***",
         "[^a]: Text\n\n    ---",
+        "[^a]: Text\n\n    > ---",
     ] {
         let dir = TempDir::new("nested-quote-rule");
         let path = dir.join("nested.md");
@@ -8476,10 +8485,21 @@ fn live_row_rule_overlay_tracks_divider_lines() {
     for (src, expected) in [
         ("Hello", false),
         ("---", true),
+        ("\u{feff}---", true),
         ("> ---", true),
+        ("> [!NOTE]\n> ---", true),
+        ("> [!NOTE]\n> First\n> ---", true),
         ("> > Text\n> >\n> > ---", true),
         ("> > ---\n> >\n> > Text", false),
-        ("> [!NOTE]\n> First\n> ---", true),
+        ("> > ---\n> >", false),
+        ("[^a]: ---", true),
+        ("[^a]: Text\n\n    > ---", true),
+        ("[^a]: ---\n\n        ---", false),
+        ("- Text\n  -\t***", true),
+        ("- ---\n\n      ---", false),
+        ("> > ---\n> >\n> > ```\n> > ---", false),
+        ("- ---\n  - [x] ---", false),
+        ("> > ---\n> >\n> > - [ ] ***", false),
     ] {
         let dir = TempDir::new("live-row-rule");
         let path = dir.join("rule.md");

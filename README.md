@@ -289,8 +289,8 @@ is supported: inline `$…$` becomes Unicode text (`x²`, `α ≤ β`), while `$
 and ```` ```math ```` blocks are typeset like KaTeX.
 When editing, underscores inside inline math stay literal. A line of three
 or more dashes below quoted prose separates paragraphs, including in callouts.
-Editing or undoing a divider updates the quote immediately, including
-dividers made with asterisks or underscores.
+Editing or undoing a divider updates the quote, list item or footnote
+immediately, including dividers made with asterisks or underscores.
 
 In Mermaid flowcharts, subgraph titles sit at the top left of the group
 with space above the first node so incoming arrows stay clear of the text.

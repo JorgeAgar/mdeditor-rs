@@ -14,6 +14,7 @@ pub(super) struct Live {
     pub trailing: bool,
     after_table: bool,
     has_rule: bool,
+    ends_with_rule: bool,
     // Document offsets still refer to the last parse until we leave this row.
     original_end: usize,
     suffix: usize,
@@ -43,11 +44,16 @@ fn caret_position(layout: &TextLayout, at: usize, cell: bool) -> Option<Point<Pi
 // A cheap invalidation check. The parser decides whether this is a
 // thematic break in its surrounding container.
 fn possible_rule(mut line: &str) -> bool {
+    line = line.strip_prefix('\u{feff}').unwrap_or(line);
     let Some(marker @ (b'-' | b'*' | b'_')) = line.trim_end().bytes().next_back() else {
         return false;
     };
     loop {
-        line = &line[commands::quote_prefix(line).len()..];
+        line = line.trim_start_matches([' ', '\t']);
+        if let Some(rest) = line.strip_prefix('>') {
+            line = rest;
+            continue;
+        }
         let mut marks = line.bytes().filter(|b| !b.is_ascii_whitespace());
         if marks.next() == Some(marker)
             && marks.next() == Some(marker)
@@ -56,10 +62,23 @@ fn possible_rule(mut line: &str) -> bool {
         {
             return true;
         }
-        let Some(prefix) = commands::prefix(line) else {
+        if let Some(rest) = line.strip_prefix("[^")
+            && let Some((_, after)) = rest.split_once("]:")
+        {
+            line = after;
+            continue;
+        }
+        let Some((head, rest)) = line.split_once([' ', '\t']) else {
             return false;
         };
-        line = &line[prefix.len..];
+        let is_list = matches!(head, "-" | "*" | "+")
+            || head
+                .strip_suffix(['.', ')'])
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if !is_list {
+            return false;
+        }
+        line = rest;
     }
 }
 
@@ -535,7 +554,8 @@ impl Tab {
         self.row_bytes(ix)
     }
 
-    fn row_has_rule(&self, ix: usize) -> bool {
+    // Returns `(has_rule, ends_with_rule)` for a virtual row.
+    fn row_rule_flags(&self, ix: usize) -> (bool, bool) {
         use crate::rows::Row;
         // Nested quotes can share one virtual row with several paragraphs.
         fn contains_rule(block: &Block) -> bool {
@@ -550,18 +570,36 @@ impl Tab {
                 _ => false,
             }
         }
+        fn ends_with_rule(block: &Block) -> bool {
+            match block {
+                Block::Rule => true,
+                Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
+                    blocks.last().is_some_and(ends_with_rule)
+                }
+                Block::List { items, .. } => items
+                    .last()
+                    .and_then(|item| item.blocks.last())
+                    .is_some_and(ends_with_rule),
+                _ => false,
+            }
+        }
         let Some((block, _)) = self.rows.block_and_offset(ix) else {
-            return false;
+            return (false, false);
         };
         match (&self.rows[ix], &self.doc.blocks[block]) {
             (Row::QuoteBlock { child, .. }, Block::Quote { blocks, .. }) => {
-                contains_rule(&blocks[*child])
+                let child = &blocks[*child];
+                (contains_rule(child), ends_with_rule(child))
             }
             (Row::ListItem { item, .. }, Block::List { items, .. }) => {
-                items[*item].blocks.iter().any(contains_rule)
+                let blocks = &items[*item].blocks;
+                (
+                    blocks.iter().any(contains_rule),
+                    blocks.last().is_some_and(ends_with_rule),
+                )
             }
-            (Row::Block(_), block) => contains_rule(block),
-            _ => false,
+            (Row::Block(_), block) => (contains_rule(block), ends_with_rule(block)),
+            _ => (false, false),
         }
     }
 
@@ -620,7 +658,11 @@ impl Tab {
             let row = self.row_bytes(low);
             row.start.min(b.lines[line])..row.end.max(b.line(line).end)
         };
-        let has_rule = !trailing && self.row_has_rule(low);
+        let (has_rule, ends_with_rule) = if trailing {
+            (false, false)
+        } else {
+            self.row_rule_flags(low)
+        };
         let ed = self.editor.as_mut().unwrap();
         ed.buffer.virtual_line = if after_fence {
             Some(VirtualLine::AfterFence(at))
@@ -639,6 +681,7 @@ impl Tab {
             cell,
             after_table: after_fence && table.is_some(),
             has_rule,
+            ends_with_rule,
             original_end: range.end,
             suffix: ed.buffer.text.len() - range.end,
             spans: if code.is_some() {
@@ -863,10 +906,7 @@ impl Tab {
             cell: live.cell,
             heading,
             // The overlay extends from the end of the displayed row.
-            rule: live.has_rule
-                && raw
-                    .rsplit_once('\n')
-                    .is_none_or(|(_, last)| possible_rule(last)),
+            rule: live.ends_with_rule && raw.rsplit('\n').next().is_some_and(possible_rule),
             code: live.code.clone(),
             trailing: live.trailing,
             marker: marker.map(|p| (p.marker.to_owned(), p.task, p.indent.len())),
@@ -1484,5 +1524,58 @@ fn collect_item_paths(
         path.push(j as u32);
         collect_block_items(child, path, out, tasks_only);
         path.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::possible_rule;
+
+    #[test]
+    fn possible_rule_matches_supported_dividers_and_rejects_non_dividers() {
+        for valid in [
+            "---",
+            "----",
+            "***",
+            "___",
+            "\u{feff}---",
+            "- - -",
+            "* * * ",
+            "> ---",
+            "> > ___",
+            "    > ---",
+            "\t> ***",
+            "[^a]: ---",
+            "[^note]: > ***",
+            "- ***",
+            "+ ---",
+            "* ___",
+            "-\t***",
+            "1. ---",
+            "1)\t___",
+            "> -\t***",
+        ] {
+            assert!(possible_rule(valid), "expected possible_rule({valid:?})");
+        }
+        for invalid in [
+            "",
+            "--",
+            "---x",
+            "---a-",
+            "> >",
+            "> - -",
+            "[^a]:",
+            "[^a]: --",
+            ". ---",
+            "a. ---",
+            "- [x] ---",
+            "> - [ ] ***",
+            "hello ---",
+        ] {
+            assert!(
+                !possible_rule(invalid),
+                "expected !possible_rule({invalid:?})"
+            );
+        }
     }
 }
