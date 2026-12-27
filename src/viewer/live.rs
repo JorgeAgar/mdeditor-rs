@@ -484,6 +484,28 @@ impl Tab {
         self.row_bytes(ix)
     }
 
+    fn row_is_rule(&self, ix: usize) -> bool {
+        use crate::rows::Row;
+        let Some((block, _)) = self.rows.block_and_offset(ix) else {
+            return false;
+        };
+        let mut current = &self.doc.blocks[block];
+        match (&self.rows[ix], current) {
+            (Row::QuoteBlock { child, .. }, Block::Quote { blocks, .. }) => {
+                current = &blocks[*child]
+            }
+            (Row::Block(_), _) => {}
+            _ => return false,
+        }
+        while let Block::Quote { blocks, .. } = current {
+            let [only] = blocks.as_slice() else {
+                return false;
+            };
+            current = only;
+        }
+        matches!(current, Block::Rule)
+    }
+
     pub(super) fn activate(&mut self, at: usize, reveal: bool) {
         self.activate_row(at, reveal, false, false);
     }
@@ -539,6 +561,7 @@ impl Tab {
             let row = self.row_bytes(low);
             row.start.min(b.lines[line])..row.end.max(b.line(line).end)
         };
+        let rule = !trailing && self.row_is_rule(low);
         let ed = self.editor.as_mut().unwrap();
         ed.buffer.virtual_line = if after_fence {
             Some(VirtualLine::AfterFence(at))
@@ -556,11 +579,7 @@ impl Tab {
             grid: None,
             cell,
             after_table: after_fence && table.is_some(),
-            rule: !trailing
-                && self
-                    .rows
-                    .block_and_offset(low)
-                    .is_some_and(|(i, _)| matches!(self.doc.blocks[i], Block::Rule)),
+            rule,
             original_end: range.end,
             suffix: ed.buffer.text.len() - range.end,
             spans: if code.is_some() {

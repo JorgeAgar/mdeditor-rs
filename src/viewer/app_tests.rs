@@ -8319,6 +8319,29 @@ fn pdf_toast_position_persists_and_dismissal_restarts() {
 }
 
 #[test]
+fn preview_editing_quoted_dividers_refreshes_single_rows_and_callouts() {
+    for src in ["> ---", "> > ---", "> [!NOTE]\n> First\n> ---"] {
+        let dir = TempDir::new("quoted-divider");
+        let path = dir.join("rule.md");
+        std::fs::write(&path, src).unwrap();
+        let (v, cx) = open(vec![load(path)]);
+        v.update(cx, |v, cx| {
+            let tab = v.tabs.active_mut().unwrap();
+            assert!(tab.ensure_editor());
+            tab.activate(src.len(), false);
+            cx.notify();
+        });
+        cx.simulate_input("x");
+        let expected = format!("{src}x");
+        assert_eq!(buffer_text(&v, cx), expected);
+        assert_eq!(
+            with_tab(&v, cx, |t| t.doc.blocks.clone()),
+            markdown::parse_editor(&expected).blocks
+        );
+    }
+}
+
+#[test]
 fn preview_quoted_dash_rule_and_inline_math_live_editing() {
     // #110: Typing `---` directly below prose inside a blockquote splits into a Rule.
     let dir = TempDir::new("quote-rule-live");
@@ -8337,6 +8360,27 @@ fn preview_quoted_dash_rule_and_inline_math_live_editing() {
                 if matches!(blocks.as_slice(), [markdown::Block::Paragraph(_), markdown::Block::Rule])
         )),
         "live-typed `> ---` must split into Paragraph + Rule inside blockquote"
+    );
+
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(buffer_text(&v, cx), "> First line\n> --");
+    assert!(
+        with_tab(&v, cx, |t| matches!(
+            t.doc.blocks.as_slice(),
+            [markdown::Block::Quote { blocks, .. }] if !blocks.iter().any(|b| matches!(b, markdown::Block::Rule))
+        )),
+        "editing the divider must reparse the quote immediately"
+    );
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(buffer_text(&v, cx), "> First line\n> ---");
+    cx.simulate_keystrokes("ctrl-z");
+    // simulate_input sends one keystroke per dash, so undo removes the last one.
+    let undone = "> First line\n> --";
+    assert_eq!(buffer_text(&v, cx), undone);
+    assert_eq!(
+        with_tab(&v, cx, |t| t.doc.blocks.clone()),
+        markdown::parse_editor(undone).blocks,
+        "undo must reparse the quote immediately"
     );
 
     // #111: Live-editing a paragraph with inline math keeps `*` and `~` visible.
