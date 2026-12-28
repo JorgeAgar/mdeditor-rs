@@ -519,11 +519,23 @@ impl FontCatalog {
         self.ensure_system_fonts();
         let want_weight = if style.bold { 700 } else { 400 };
         let want_italic = style.italic;
+        // Nastaliq stacks letters on multiple baselines. PDF readers can
+        // split a word into separate lines when copying it. Prefer a body
+        // face for Arabic fallback, preserving explicitly selected families.
+        let arabic = unicode_bidi::bidi_class(ch) == unicode_bidi::BidiClass::AL;
         let mut candidates: Vec<(i32, ID)> = self
             .db
             .faces()
             .map(|info| {
                 let mut score = 0i32;
+                if arabic
+                    && info
+                        .families
+                        .iter()
+                        .any(|(name, _)| name == "Noto Sans Arabic")
+                {
+                    score += 8;
+                }
                 if info.monospaced == style.mono {
                     score += 4;
                 }

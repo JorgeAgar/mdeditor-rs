@@ -19,7 +19,7 @@ scripts/install-hooks.sh    # install the pre-commit hook (runs check.sh --quick
 
 `scripts/check.sh` must pass before every commit. It stops at the first failing
 step and says how to fix it. It defaults to the `ci` cargo profile (unoptimized
-workspace crates and dependencies, no debug info, incremental locally) so local
+dependencies, no debug info, incremental locally) so local
 runs and worktrees stay fast and reuse a single `target/ci` tree; when working
 across multiple git worktrees, exporting a shared `CARGO_TARGET_DIR` avoids
 cold-recompiling GPUI and its dependencies in each worktree. CI
@@ -32,6 +32,11 @@ To exercise the editor with a real helper and an unsaved tab on Unix, run
 cargo build --profile ci -p mdeditor-pdf
 PATH="$PWD/target/ci:$PATH" cargo test --profile ci -p mdview export_unsaved_draft_with_standalone_helper -- --ignored
 ```
+
+The `ci` profile uses optimization level 1 for `mdview` and `mdview-core`
+to keep recursive rendering and parsing of deeply nested lists and quotes
+within the normal thread stack. PDF CLI tests check structure tags and
+image descriptions, and use Poppler when available to check Arabic text extraction.
 
 ## What is tested where
 
@@ -218,7 +223,7 @@ benefits from smaller diagram bitmaps, which reduce RSS.
 
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. To
 keep Actions compute low, CI builds with the `ci` cargo profile (unoptimized
-workspace crates and dependencies, no debug info) and runs one Linux job
+dependencies, no debug info) and runs one Linux job
 (`test`) that installs system libraries and the Rust toolchain in parallel and
 reuses a single runner and build cache for formatting, guards, clippy and all
 headless tests:

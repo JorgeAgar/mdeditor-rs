@@ -15,6 +15,7 @@ use krilla::{
     page::PageSettings,
     paint::{Fill, Stroke},
     surface::Surface,
+    tagging::{ArtifactType, ContentTag, ListNumbering, TableHeaderScope, Tag, TagGroup, TagTree},
     text::KrillaGlyph,
 };
 use krilla_svg::{SurfaceExt, SvgSettings};
@@ -177,6 +178,8 @@ struct WrappedLine {
 }
 
 enum DrawItem {
+    Begin(TagGroup),
+    End,
     Glyphs {
         x: f32,
         baseline_y: f32,
@@ -253,6 +256,10 @@ impl RenderedDocument {
             italic: false,
         });
 
+        // Logical blocks can span pages. Only the marked content identifiers
+        // belong to a particular page, so keep the group stack across pages.
+        let mut tree = TagTree::new();
+        let mut stack = Vec::<TagGroup>::new();
         for (page_idx, content) in self.pages.iter().enumerate() {
             let mut page = doc.start_page_with(page_settings.clone());
 
@@ -308,6 +315,15 @@ impl RenderedDocument {
             let mut surface = page.surface();
             for item in &content.items {
                 match item {
+                    DrawItem::Begin(group) => stack.push(group.clone()),
+                    DrawItem::End => {
+                        let group = stack.pop().expect("balanced PDF structure");
+                        if let Some(parent) = stack.last_mut() {
+                            parent.push(group);
+                        } else {
+                            tree.push(group);
+                        }
+                    }
                     DrawItem::Glyphs {
                         x,
                         baseline_y,
@@ -326,6 +342,10 @@ impl RenderedDocument {
                             paint: rgb_color(*color).into(),
                             ..Default::default()
                         }));
+                        stack
+                            .last_mut()
+                            .expect("content inside a block")
+                            .push(surface.start_tagged(ContentTag::Other));
                         surface.draw_glyphs(
                             Point::from_xy(*x, *baseline_y),
                             glyphs,
@@ -334,6 +354,7 @@ impl RenderedDocument {
                             *size,
                             false,
                         );
+                        surface.end_tagged();
                     }
                     DrawItem::Line {
                         x0,
@@ -353,7 +374,9 @@ impl RenderedDocument {
                                 width: *width,
                                 ..Default::default()
                             }));
+                            surface.start_tagged(ContentTag::Artifact(ArtifactType::Other));
                             surface.draw_path(&path);
+                            surface.end_tagged();
                         }
                     }
                     DrawItem::Picture {
@@ -367,6 +390,10 @@ impl RenderedDocument {
                         let Some(size) = Size::from_wh(*width, *height) else {
                             continue;
                         };
+                        stack
+                            .last_mut()
+                            .expect("content inside a block")
+                            .push(surface.start_tagged(ContentTag::Other));
                         match &picture.kind {
                             PictureKind::Raster { .. } => {
                                 if let Some(img) = picture.to_krilla_image() {
@@ -387,6 +414,7 @@ impl RenderedDocument {
                                 );
                             }
                         }
+                        surface.end_tagged();
                     }
                 }
             }
@@ -404,6 +432,7 @@ impl RenderedDocument {
                     paint: rgb_color(COLOR_TEXT).into(),
                     ..Default::default()
                 }));
+                surface.start_tagged(ContentTag::Artifact(ArtifactType::Footer));
                 surface.draw_glyphs(
                     Point::from_xy(num_x, num_y),
                     &num_glyphs,
@@ -412,12 +441,15 @@ impl RenderedDocument {
                     BODY_SIZE,
                     false,
                 );
+                surface.end_tagged();
             }
 
             surface.finish();
             page.finish();
         }
 
+        debug_assert!(stack.is_empty());
+        doc.set_tag_tree(tree);
         if !self.outline.is_empty() {
             doc.set_outline(build_outline(&self.outline));
         }
@@ -552,6 +584,14 @@ impl<'a> Layouter<'a> {
             #[cfg(test)]
             emitted_texts: Vec::new(),
         }
+    }
+
+    fn begin_group(&mut self, group: TagGroup) {
+        self.page_mut().items.push(DrawItem::Begin(group));
+    }
+
+    fn end_group(&mut self) {
+        self.page_mut().items.push(DrawItem::End);
     }
 
     fn alloc_link_id(&mut self) -> usize {
@@ -966,6 +1006,7 @@ impl<'a> Layouter<'a> {
     fn emit_picture(
         &mut self,
         pic: Picture,
+        alt: &str,
         dest: Option<LinkDest>,
         local_svg: bool,
         left_x: f32,
@@ -992,6 +1033,7 @@ impl<'a> Layouter<'a> {
         self.draw_markers();
         let x = left_x + ((avail_width - width) * 0.5).max(0.0);
         let y = self.cur_y;
+        self.begin_group(TagGroup::new(Tag::Figure(Some(alt.to_owned()))));
         self.page_mut().items.push(DrawItem::Picture {
             x,
             y,
@@ -1000,6 +1042,7 @@ impl<'a> Layouter<'a> {
             picture: pic,
             local_svg,
         });
+        self.end_group();
         if let Some(d) = dest {
             let link_id = self.alloc_link_id();
             #[cfg(test)]
@@ -1217,8 +1260,10 @@ impl<'a> Layouter<'a> {
                               cells: &[Vec<WrappedLine>],
                               ranges: &[(usize, usize)],
                               row_h: f32,
-                              draw_top_border: bool| {
+                              draw_top_border: bool,
+                              is_header: bool| {
             this.draw_markers();
+            this.begin_group(TagGroup::new(Tag::TR));
             let row_y = this.cur_y;
             if draw_top_border {
                 this.page_mut().items.push(DrawItem::Line {
@@ -1251,6 +1296,11 @@ impl<'a> Layouter<'a> {
                 if c < ncols {
                     let inner_w = (col_widths[c] - TABLE_INSET * 2.0).max(1.0);
                     let align = aligns.get(c).copied().unwrap_or(Align::Left);
+                    this.begin_group(if is_header {
+                        TagGroup::new(Tag::TH(TableHeaderScope::Column))
+                    } else {
+                        TagGroup::new(Tag::TD)
+                    });
                     let (start, end) = ranges[c];
                     let mut ly = row_y + TABLE_INSET;
                     for line in &cells[c][start..end] {
@@ -1258,9 +1308,11 @@ impl<'a> Layouter<'a> {
                         this.draw_wrapped_line(line, cx + TABLE_INSET, inner_w, align);
                         ly += line.height;
                     }
+                    this.end_group();
                     cx += col_widths[c];
                 }
             }
+            this.end_group();
             this.cur_y = row_y + row_h;
             this.at_top = false;
         };
@@ -1300,14 +1352,15 @@ impl<'a> Layouter<'a> {
         if header_h > page_content_h {
             body_rows.insert(0, (std::mem::take(&mut header_cells), header_h));
         } else {
-            draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+            draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
         }
 
-        for (cells, row_h) in &body_rows {
+        for (index, (cells, row_h)) in body_rows.iter().enumerate() {
+            let is_header = index == 0 && header_cells.is_empty();
             // Fast path: the entire row fits on the current page.
             if self.cur_y + *row_h <= self.content_bottom {
                 let full: Vec<(usize, usize)> = cells.iter().map(|c| (0, c.len())).collect();
-                draw_row_slice(self, cells, &full, *row_h, false);
+                draw_row_slice(self, cells, &full, *row_h, false, is_header);
                 continue;
             }
             // If the whole row fits on a fresh page (below the repeated header),
@@ -1315,10 +1368,10 @@ impl<'a> Layouter<'a> {
             if !self.at_top && repeat_header_h + *row_h <= page_content_h {
                 self.new_page();
                 if can_repeat_header {
-                    draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+                    draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
                 }
                 let full: Vec<(usize, usize)> = cells.iter().map(|c| (0, c.len())).collect();
-                draw_row_slice(self, cells, &full, *row_h, !can_repeat_header);
+                draw_row_slice(self, cells, &full, *row_h, !can_repeat_header, is_header);
                 continue;
             }
 
@@ -1340,7 +1393,7 @@ impl<'a> Layouter<'a> {
                 if !fresh_page && !self.at_top && self.cur_y + need_min > self.content_bottom {
                     self.new_page();
                     if can_repeat_header {
-                        draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+                        draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
                         drew_header = true;
                     }
                 }
@@ -1364,7 +1417,7 @@ impl<'a> Layouter<'a> {
                 }
                 let slice_h = max_slice_lines_h.max(BODY_LINE_HEIGHT) + TABLE_INSET * 2.0;
                 let draw_top = self.at_top && !drew_header;
-                draw_row_slice(self, cells, &ranges, slice_h, draw_top);
+                draw_row_slice(self, cells, &ranges, slice_h, draw_top, is_header);
                 for (c, &(_, end)) in ranges.iter().enumerate() {
                     offsets[c] = end;
                 }
@@ -1376,7 +1429,7 @@ impl<'a> Layouter<'a> {
                 if remaining {
                     self.new_page();
                     if can_repeat_header {
-                        draw_row_slice(self, &header_cells, &header_ranges, header_h, true);
+                        draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
                     }
                     fresh_page = true;
                 } else {
@@ -1402,6 +1455,24 @@ impl<'a> Layouter<'a> {
                 self.add_gap(gap);
             }
             prev_heading = false;
+            // Retain one logical group across line wraps and page breaks.
+            self.begin_group(match block {
+                Block::Heading { level, text, .. } => TagGroup::new(Tag::Hn(
+                    u16::from(*level).try_into().unwrap(),
+                    Some(text.text.clone()),
+                )),
+                Block::Code { .. } => TagGroup::new(Tag::Code),
+                Block::Quote { .. } => TagGroup::new(Tag::BlockQuote),
+                Block::Footnote { .. } => TagGroup::new(Tag::Note),
+                Block::List { start, .. } => TagGroup::new(Tag::L(if start.is_some() {
+                    ListNumbering::Decimal
+                } else {
+                    ListNumbering::Disc
+                })),
+                Block::Table { .. } => TagGroup::new(Tag::Table),
+                Block::Images(_) | Block::Math(_) | Block::Mermaid(_) => TagGroup::new(Tag::Div),
+                _ => TagGroup::new(Tag::P),
+            });
             match block {
                 Block::Heading { level, text, slug } => {
                     let (size, above, below) = match level {
@@ -1590,6 +1661,8 @@ impl<'a> Layouter<'a> {
                             self.add_gap(LIST_ITEM_GAP);
                         }
                         self.ensure_space(BODY_LINE_HEIGHT);
+                        self.begin_group(TagGroup::new(Tag::LI));
+                        self.begin_group(TagGroup::new(Tag::LBody));
                         let marker = match start {
                             Some(n) => format!("{}.", n + i as u64),
                             None => bullet.to_owned(),
@@ -1646,6 +1719,8 @@ impl<'a> Layouter<'a> {
                             );
                             self.draw_markers();
                         }
+                        self.end_group();
+                        self.end_group();
                     }
                 }
                 Block::Table {
@@ -1680,7 +1755,7 @@ impl<'a> Layouter<'a> {
                         .and_then(Result::ok)
                         .and_then(|svg| media::svg(svg.into_bytes()));
                     if let Some(img) = pic {
-                        self.emit_picture(img, None, false, left_x, avail_width);
+                        self.emit_picture(img, s, None, false, left_x, avail_width);
                     } else {
                         self.emit_code(s, &[], left_x, avail_width);
                     }
@@ -1706,7 +1781,7 @@ impl<'a> Layouter<'a> {
                             .and_then(|url| target(url, &self.headings));
                         if let Some(pic) = media::local(&self.opts.base, &image.url) {
                             let local_svg = matches!(pic.kind, PictureKind::Svg(_));
-                            self.emit_picture(pic, dest, local_svg, left_x, avail_width);
+                            self.emit_picture(pic, alt, dest, local_svg, left_x, avail_width);
                         } else {
                             let link = dest.map(|d| {
                                 let id = self.alloc_link_id();
@@ -1739,6 +1814,7 @@ impl<'a> Layouter<'a> {
                     }
                 }
             }
+            self.end_group();
         }
     }
 
@@ -2036,6 +2112,10 @@ mod tests {
         }
         assert_eq!(text.matches("label").count(), 950);
         assert!(text.contains("FINALHEADER") && text.contains("ENDROW"));
+        let pdf = doc.into_pdf().unwrap();
+        let tags = String::from_utf8_lossy(&pdf);
+        assert!(tags.matches("/S /TH").count() >= 4);
+        assert_eq!(tags.matches("/S /TD").count(), 2);
     }
 
     #[test]

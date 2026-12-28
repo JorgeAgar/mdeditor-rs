@@ -86,7 +86,7 @@ opt-level = 3
 debug = 0
 
 # Fast test/check profile (default for scripts/check.sh and CI): unoptimized
-# workspace crates and dependencies with no debug info cut compile work versus
+# dependencies with no debug info cut compile work versus
 # the dev profile while keeping the whole test suite fast. CI workflows set
 # CARGO_INCREMENTAL=0 so local runs keep incremental rebuilds.
 [profile.ci]
@@ -96,6 +96,14 @@ debug = false
 
 [profile.ci.package."*"]
 opt-level = 0
+
+# Keep recursive parsing and rendering within the normal thread stack for
+# deeply nested documents in the real-window tests.
+[profile.ci.package.mdview-core]
+opt-level = 1
+
+[profile.ci.package.mdview]
+opt-level = 1
 
 # Vendored GPUI 0.2.2 with mdview's startup fixes (see crates/gpui/MDVIEW.md).
 [patch.crates-io]

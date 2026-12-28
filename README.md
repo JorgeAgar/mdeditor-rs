@@ -172,6 +172,9 @@ invisible characters. Code tabs advance to four-column stops. List markers follo
 block across page breaks, and tall table headers flow across pages. Local
 AVIF stills are embedded. Footnotes, linked images and links to headings remain
 clickable. PDF links accept any capitalization of HTTP, HTTPS and mailto.
+Tagged PDF exports retain heading levels, lists, tables, quotes, code and
+image descriptions. Arabic text can use Noto Sans Arabic as a fallback
+to keep words together when copied from the PDF.
 Local SVG images can use installed system fonts even in ASCII-only documents.
 Install system fonts for scripts outside the bundled fonts' coverage. The print
 layout can differ from the screen.

@@ -181,3 +181,66 @@ fn pdf_index_and_return_link_point_to_named_destinations() {
     assert!(pdf.contains("/Dest <C3AD6E64696365>")); // UTF-8 for índice
     assert!(pdf.contains("/Dests <<"));
 }
+
+#[test]
+fn pdf_structure_preserves_heading_and_image_description() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("chart.svg"),
+        include_bytes!("../../../assets/icon.svg"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("chart.md"),
+        "# Chart\n\n![Monthly totals](chart.svg)\n\n- List\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n> Quote\n\n```\ncode\n```",
+    )
+    .unwrap();
+    let result = cli()
+        .current_dir(dir.path())
+        .args(["chart.md", "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let pdf = String::from_utf8_lossy(&result.stdout);
+    for marker in [
+        "/StructTreeRoot",
+        "/S /H1",
+        "/S /Figure",
+        "/S /LI",
+        "/S /LBody",
+        "/S /Table",
+        "/S /TR",
+        "/S /TH",
+        "/S /TD",
+        "/S /BlockQuote",
+        "/S /Code",
+        "/Alt (Monthly totals)",
+    ] {
+        assert!(pdf.contains(marker), "missing {marker}");
+    }
+}
+
+#[test]
+fn arabic_text_has_a_contiguous_copy_span() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("arabic.md"), "مرحبا بالعالم").unwrap();
+    assert!(
+        cli()
+            .current_dir(dir.path())
+            .arg("arabic.md")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = match Command::new("pdftotext")
+        .current_dir(dir.path())
+        .args(["-layout", "arabic.pdf", "-"])
+        .output()
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        result => result.unwrap(),
+    };
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("مرحبا بالعالم"), "{text}");
+}

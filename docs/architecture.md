@@ -118,7 +118,7 @@ flowchart TD
     helper --> markdown
     helper --> svggen["mdeditor-graphics<br/>RaTeX, merman and flowchart titles"]
     graphics --> svggen
-    helper --> krilla["Direct layout, shaping and krilla PDF"]
+    helper --> krilla["Direct layout, shaping and tagged krilla PDF"]
     krilla -->|stdout| pdf["Signature check and atomic replacement"]
     settings -->|Installed families| main
     settings --> theme
@@ -357,7 +357,12 @@ or the default `bottom-right`).
 
 The helper calls `parse_editor` to reuse `mdview-core`'s built-in syntax
 highlighter, then `layout.rs` lays out blocks directly into pages and emits
-PDF through `krilla` and `krilla-svg`. Heading slugs become PDF named
+PDF through `krilla` and `krilla-svg`. The layout records group boundaries
+for headings, paragraphs, lists, tables, quotes and code. The PDF writer
+keeps the tag stack across pages and marks page numbers and rules as artifacts.
+Figures carry the image description or the source of a diagram or formula.
+Arabic fallback prefers Noto Sans Arabic when installed so PDF readers can
+extract words on one baseline. Heading slugs become PDF named
 destinations and outline bookmarks. Footnote links use a separate namespace
 with Unicode case folding. Resolved fragments and supported external links
 also work on standalone images. Tab expansion runs after syntax slicing
