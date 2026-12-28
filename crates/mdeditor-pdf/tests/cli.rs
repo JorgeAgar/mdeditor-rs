@@ -237,7 +237,7 @@ fn arabic_text_has_a_contiguous_copy_span() {
     );
     let output = match Command::new("pdftotext")
         .current_dir(dir.path())
-        .args(["-layout", "arabic.pdf", "-"])
+        .args(["-enc", "UTF-8", "-layout", "arabic.pdf", "-"])
         .output()
     {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
