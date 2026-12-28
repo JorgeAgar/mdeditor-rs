@@ -3607,7 +3607,7 @@ dependencies = [
 
 [[package]]
 name = "mdeditor-pdf"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "avif-decode",
  "flate2",
@@ -3630,7 +3630,7 @@ dependencies = [
 
 [[package]]
 name = "mdview"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "embed-resource",
  "futures",
@@ -3652,7 +3652,7 @@ dependencies = [
 
 [[package]]
 name = "mdview-core"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "insta",
  "proptest",
