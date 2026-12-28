@@ -192,7 +192,7 @@ fn pdf_structure_preserves_heading_and_image_description() {
     .unwrap();
     fs::write(
         dir.path().join("chart.md"),
-        "# Chart\n\n![Monthly totals](chart.svg)\n\n- List\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n> Quote\n\n```\ncode\n```",
+        "# Chart\n\n![Monthly totals](chart.svg)\n\n- List\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n> Quote\n\n```\ncode\n```\n\nSee [^1].\n\n[^1]: Footnote",
     )
     .unwrap();
     let result = cli()
@@ -206,6 +206,9 @@ fn pdf_structure_preserves_heading_and_image_description() {
         "/StructTreeRoot",
         "/S /H1",
         "/S /Figure",
+        "/S /Div",
+        "/S /Note",
+        "/S /L\n",
         "/S /LI",
         "/S /LBody",
         "/S /Table",

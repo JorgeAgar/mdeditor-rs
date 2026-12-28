@@ -2082,9 +2082,11 @@ mod tests {
         layout.content_bottom = BODY_LINE_HEIGHT + 2.0 * TABLE_INSET;
         layout.layout_blocks(&doc.blocks, 0., layout.content_width, 0, None, None);
         assert_eq!(layout.pages.len(), 2);
-        assert!(layout.pages[0].items.iter().any(|item| matches!(item,
-            DrawItem::Line { y0, y1, .. } if *y0 == 0. && *y1 == 0.
-        )));
+        for page in &layout.pages {
+            assert!(page.items.iter().any(|item| matches!(item,
+                DrawItem::Line { y0, y1, .. } if *y0 == 0. && *y1 == 0.
+            )));
+        }
     }
 
     #[test]
@@ -2112,6 +2114,11 @@ mod tests {
         }
         assert_eq!(text.matches("label").count(), 950);
         assert!(text.contains("FINALHEADER") && text.contains("ENDROW"));
+        for page in &doc.pages {
+            assert!(page.items.iter().any(|item| matches!(item,
+                DrawItem::Line { y0, y1, .. } if *y0 == doc.margin_pt && y0 == y1
+            )));
+        }
         let pdf = doc.into_pdf().unwrap();
         let tags = String::from_utf8_lossy(&pdf);
         assert!(tags.matches("/S /TH").count() >= 4);
@@ -2440,6 +2447,13 @@ mod tests {
         let bottom = doc.page_h - doc.margin_pt;
         let mut end_marker_page = None;
         for (page_idx, page) in doc.pages.iter().enumerate() {
+            // The repeated header and row slice share a single border.
+            let borders = page.items.iter().filter(|item| {
+                matches!(item,
+                    DrawItem::Line { y0, y1, .. } if y0 == y1
+                )
+            });
+            assert_eq!(borders.count(), 3);
             let mut page_text = String::new();
             for item in &page.items {
                 if let DrawItem::Glyphs {
