@@ -2126,7 +2126,7 @@ impl Render for Viewer {
                                     if let Some(tab) = this.tabs.active_mut() {
                                         tab.selection = None;
                                         if let Some(ed) = tab.editor.as_mut() {
-                                            ed.vim.leave_visual(&ed.buffer);
+                                            ed.vim.cancel_transient(&ed.buffer);
                                             if let Some(live) = ed.live.as_mut() {
                                                 live.grid = None;
                                             }

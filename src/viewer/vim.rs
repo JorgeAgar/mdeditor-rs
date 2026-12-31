@@ -117,6 +117,15 @@ impl State {
         }
     }
 
+    /// Cancel transient modal inputs (command bar, pending operator, count)
+    /// and any visual selection when the user clicks with the mouse.
+    pub(super) fn cancel_transient(&mut self, b: &Buffer) {
+        self.command = None;
+        self.pending.clear();
+        self.count = 0;
+        self.leave_visual(b);
+    }
+
     pub(super) fn escape(&mut self, b: &mut Buffer, live: Option<&live::Live>) -> bool {
         let active = !self.pending.is_empty()
             || self.count != 0

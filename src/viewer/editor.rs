@@ -425,7 +425,7 @@ impl Viewer {
                     if let Some(ed) = this.editor()
                         && let Some(at) = ed.hit(e.position)
                     {
-                        ed.vim.leave_visual(&ed.buffer);
+                        ed.vim.cancel_transient(&ed.buffer);
                         ed.select_at(at, e);
                         ed.vim.reset_insert(&ed.buffer);
                         this.editor_drag = (e.click_count <= 1).then_some(tab_id).flatten();

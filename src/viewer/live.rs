@@ -1324,7 +1324,7 @@ impl Viewer {
             return;
         }
         let ed = tab.editor.as_mut().unwrap();
-        ed.vim.leave_visual(&ed.buffer);
+        ed.vim.cancel_transient(&ed.buffer);
         tab.selection = None;
         self.selecting = None;
         if past_end {
