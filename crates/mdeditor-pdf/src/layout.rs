@@ -1383,6 +1383,7 @@ struct Layouter<'a> {
     at_top: bool,
     quote_bars: Vec<QuoteBar>,
     pending_markers: Vec<(WrappedLine, f32)>,
+    pending_dests: Vec<(String, f32)>,
     destinations: HashMap<String, XyzDestination>,
     outline: Vec<(u8, String, XyzDestination)>,
     next_link_id: usize,
@@ -1454,6 +1455,7 @@ impl<'a> Layouter<'a> {
             at_top: true,
             quote_bars: Vec::new(),
             pending_markers: Vec::new(),
+            pending_dests: Vec::new(),
             destinations: HashMap::new(),
             outline: Vec::new(),
             next_link_id: 1,
@@ -1482,6 +1484,7 @@ impl<'a> Layouter<'a> {
         self.at_top = true;
         self.quote_bars.clear();
         self.pending_markers.clear();
+        self.pending_dests.clear();
         self.next_link_id = 1;
     }
 
@@ -2131,9 +2134,17 @@ impl<'a> Layouter<'a> {
         }
     }
 
-    // Pagination can move the first block of a list item. Place markers
-    // only once the page for that block is known, including nested lists.
+    fn commit_pending_dests(&mut self) {
+        for (key, x) in std::mem::take(&mut self.pending_dests) {
+            let dest = XyzDestination::new(self.page_idx(), Point::from_xy(x, self.cur_y));
+            self.destinations.entry(key).or_insert(dest);
+        }
+    }
+
+    // Pagination can move the first block of a list item or footnote. Place
+    // markers and destinations only once the page for that block is known.
     fn draw_markers(&mut self) {
+        self.commit_pending_dests();
         for (line, x) in std::mem::take(&mut self.pending_markers) {
             let width = line.width;
             self.draw_wrapped_line_owned(line, x, width, Align::Left);
@@ -3017,9 +3028,7 @@ impl<'a> Layouter<'a> {
                 }
                 Block::Footnote { label, blocks } => {
                     self.ensure_space(BODY_LINE_HEIGHT);
-                    let dest =
-                        XyzDestination::new(self.page_idx(), Point::from_xy(left_x, self.cur_y));
-                    self.destinations.entry(footnote_key(label)).or_insert(dest);
+                    self.pending_dests.push((footnote_key(label), left_x));
                     let mut prefix = first_prefix.take().unwrap_or_default();
                     prefix.push(InlineSegment {
                         text: label.clone(),
@@ -3056,6 +3065,7 @@ impl<'a> Layouter<'a> {
                         Some(LIST_ITEM_GAP),
                         false,
                     );
+                    self.commit_pending_dests();
                 }
                 Block::List { start, items } => {
                     if let Some(prefix) = first_prefix.take() {
@@ -3649,6 +3659,52 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(page_of("1."), page_of("Item title"));
+    }
+
+    #[test]
+    fn footnote_destination_follows_heading_to_next_page() {
+        let src = format!(
+            "See[^fn].\n\n{}[^fn]: # Footnote Heading\n\nFootnote body.\n",
+            "Padding line.\n\n".repeat(29)
+        );
+        let doc = sample(Path::new("."), &src);
+        let heading_page = doc
+            .pages
+            .iter()
+            .position(|page| {
+                page.items.iter().any(
+                    |i| matches!(i, DrawItem::Glyphs { text, .. } if text == "Footnote Heading"),
+                )
+            })
+            .expect("heading exists");
+        assert_eq!(heading_page, 1);
+        let pdf = doc.into_pdf().unwrap();
+        let raw = String::from_utf8_lossy(&pdf);
+        let pages: Vec<&str> = raw
+            .match_indices("/Type /Page\n")
+            .filter_map(|(pos, _)| {
+                let prefix = &raw[..pos];
+                let obj_pos = prefix.rfind(" 0 obj")?;
+                prefix[..obj_pos].split_whitespace().last()
+            })
+            .collect();
+        assert_eq!(pages.len(), 2);
+        let dest_ref_start =
+            raw.find("(footnote:fn) ").expect("footnote dest in /Dests") + "(footnote:fn) ".len();
+        let dest_obj_id = raw[dest_ref_start..]
+            .split_whitespace()
+            .next()
+            .expect("dest object id");
+        let needle = format!("\n{dest_obj_id} 0 obj\n");
+        let obj_pos = raw.find(&needle).expect("dest object definition");
+        let obj_body = &raw[obj_pos + needle.len()..];
+        let end_pos = obj_body.find("endobj").unwrap();
+        let dest_body = &obj_body[..end_pos];
+        assert!(
+            dest_body.contains(&format!("[{} 0 R /XYZ", pages[heading_page])),
+            "expected destination on page {heading_page} (obj {}), got {dest_body}",
+            pages[heading_page]
+        );
     }
 
     #[test]
