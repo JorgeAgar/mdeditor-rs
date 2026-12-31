@@ -583,7 +583,11 @@ fn wrap_hard_line_primary(
         let (_, font) = &primary[&seg.style];
         for (tok, is_ws) in TokenIter::new(&seg.text) {
             let tok_w = font.measure_em(tok) * seg.size;
-            if !is_ws && cur_w > 0.0 && cur_w + tok_w > max_width {
+            if !is_ws
+                && cur_w > 0.0
+                && cur_w + tok_w > max_width
+                && !(preserve_spaces && is_whitespace_only(&current))
+            {
                 if !preserve_spaces {
                     trim_trailing_spaces(&mut current);
                 }
@@ -1928,7 +1932,11 @@ impl<'a> Layouter<'a> {
         for seg in hard_line {
             for (tok, is_ws) in TokenIter::new(&seg.text) {
                 let tok_w = self.measure_piece(seg.style, seg.size, tok);
-                if !is_ws && cur_w > 0.0 && cur_w + tok_w > max_width {
+                if !is_ws
+                    && cur_w > 0.0
+                    && cur_w + tok_w > max_width
+                    && !(preserve_spaces && is_whitespace_only(&current))
+                {
                     if !preserve_spaces {
                         trim_trailing_spaces(&mut current);
                     }
@@ -3428,6 +3436,12 @@ impl<'a> Iterator for TokenIter<'a> {
     }
 }
 
+fn is_whitespace_only(segments: &[InlineSegment]) -> bool {
+    segments
+        .iter()
+        .all(|s| s.text.chars().all(char::is_whitespace))
+}
+
 fn trim_trailing_spaces(segments: &mut Vec<InlineSegment>) {
     while let Some(last) = segments.last_mut() {
         let trimmed = last.text.trim_end_matches(char::is_whitespace);
@@ -3749,6 +3763,39 @@ mod tests {
             bullets
         );
         doc.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn indented_long_code_line_preserves_indent_without_blank_line() {
+        let long = "X".repeat(100);
+        let single = format!("```txt\nbefore\n    {long}\nafter\n```\n");
+        let doc = sample(Path::new("."), &single);
+        assert_eq!(doc.emitted_texts.len(), 4, "{:?}", doc.emitted_texts);
+        assert_eq!(doc.emitted_texts[0], "before");
+        assert!(
+            doc.emitted_texts[1].starts_with("    XXXX"),
+            "lost indentation: {:?}",
+            doc.emitted_texts
+        );
+        assert_eq!(
+            format!("{}{}", doc.emitted_texts[1], doc.emitted_texts[2]),
+            format!("    {long}")
+        );
+        assert_eq!(doc.emitted_texts[3], "after");
+        doc.into_pdf().unwrap();
+
+        // Also exercise the parallel preshape path (>= 12 top-level blocks).
+        let mut many = String::new();
+        for i in 0..12 {
+            many.push_str(&format!("Paragraph {i}.\n\n"));
+        }
+        many.push_str(&single);
+        let doc_many = sample(Path::new("."), &many);
+        let tail = &doc_many.emitted_texts[doc_many.emitted_texts.len() - 4..];
+        assert_eq!(tail[0], "before");
+        assert!(tail[1].starts_with("    XXXX"), "{tail:?}");
+        assert_eq!(tail[3], "after");
+        doc_many.into_pdf().unwrap();
     }
 
     #[test]
