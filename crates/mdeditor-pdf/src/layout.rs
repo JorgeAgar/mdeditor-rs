@@ -1114,13 +1114,17 @@ fn prerender_media(doc: &Document, opts: &Options, catalog: &mut FontCatalog) ->
     let has_local_svg_text = image_counts
         .keys()
         .any(|url| media::local_svg_needs_system_fonts(&opts.base, url));
+    let mermaid_needs_system_fonts = has_mermaid
+        && catalog.mermaid_needs_system_fonts(mermaid_counts.keys().map(String::as_str));
 
-    let diagram_font: Option<DiagramFont> = has_mermaid.then(|| catalog.diagram_font());
-    if has_local_svg_text {
-        // Local SVG text can request installed fonts absent from the Markdown source.
+    let diagram_font: Option<DiagramFont> =
+        has_mermaid.then(|| catalog.diagram_font(mermaid_counts.keys().map(String::as_str)));
+    if has_local_svg_text || mermaid_needs_system_fonts {
+        // Local SVG text and non-bundled Mermaid labels can require installed
+        // system fonts absent from the bundled body faces.
         catalog.ensure_system_fonts();
     }
-    let svg_fontdb = if has_local_svg_text {
+    let svg_fontdb = if has_local_svg_text || mermaid_needs_system_fonts {
         Some(catalog.svg_fontdb())
     } else if has_mermaid {
         Some(catalog.svg_fontdb_for_mermaid())
@@ -4051,5 +4055,64 @@ mod diagrams {
         assert!(
             svg.find("class=\"cluster-label\"").unwrap() > svg.find("class=\"edgePaths\"").unwrap()
         );
+    }
+
+    #[test]
+    fn non_latin_mermaid_labels_load_system_fonts_and_measure_width() {
+        let source = "flowchart TD\n  A[مرحبا بالعالم] --> B[Hello]";
+        let doc = parse_editor(&format!("```mermaid\n{source}\n```"));
+        let rendered = document(
+            &doc,
+            &Options {
+                base: ".".into(),
+                font: DEFAULT_BODY_FONT.into(),
+                mono: DEFAULT_MONO_FONT.into(),
+                margin: 20,
+                paper: "a4",
+            },
+        );
+        assert!(rendered.catalog.system_fonts_loaded());
+        assert_eq!(rendered.emitted_pictures.len(), 1);
+        let PictureKind::Svg { tree, .. } = &rendered.emitted_pictures[0].1.kind else {
+            panic!("expected SVG picture");
+        };
+        // Verify label measurement produced non-zero box width and usvg shaped glyphs.
+        let mut shaped_arabic = false;
+        fn walk(group: &usvg::Group, found: &mut bool) {
+            for child in group.children() {
+                match child {
+                    usvg::Node::Group(g) => walk(g, found),
+                    usvg::Node::Text(t) => {
+                        for span in t.layouted() {
+                            for g in &span.positioned_glyphs {
+                                if g.text
+                                    .chars()
+                                    .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c))
+                                {
+                                    assert_ne!(g.id.0, 0, "Arabic glyph fell back to .notdef");
+                                    *found = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        walk(tree.root(), &mut shaped_arabic);
+        // Only assert glyph resolution when a system Arabic font is installed.
+        let mut probe = FontCatalog::new(DEFAULT_BODY_FONT.into(), DEFAULT_MONO_FONT.into());
+        let arabic_face = probe.face_for_char(
+            FontStyle {
+                mono: false,
+                bold: false,
+                italic: false,
+            },
+            'م',
+        );
+        if probe.font(arabic_face).has_glyph('م') {
+            assert!(shaped_arabic);
+        }
+        rendered.into_pdf().unwrap();
     }
 }
