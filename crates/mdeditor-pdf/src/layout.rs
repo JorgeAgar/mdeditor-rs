@@ -2056,7 +2056,11 @@ impl<'a> Layouter<'a> {
 
         for (seg, rtl) in ordered_runs {
             let seg_x0 = cur_x;
-            for (face_id, chunk) in split_font_runs(&mut self.catalog, seg.style, &seg.text) {
+            let mut font_runs = split_font_runs(&mut self.catalog, seg.style, &seg.text);
+            if rtl {
+                font_runs.reverse();
+            }
+            for (face_id, chunk) in font_runs {
                 let font = self.catalog.font(face_id);
                 let (glyphs, adv_em) = font.shape(&chunk, rtl);
                 let width = adv_em * seg.size;
@@ -3514,6 +3518,30 @@ mod tests {
         ] {
             assert!(joined.contains(expected), "{expected}: {joined}");
         }
+        doc.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn rtl_multi_font_runs_lay_out_right_to_left() {
+        // `—` is covered by the bundled serif face while Arabic text uses a
+        // fallback face, forcing a single RTL bidi run to split across fonts.
+        let doc = sample(Path::new("."), "مرحبا — بالعالم\n\nمرحبا (123) بالعالم");
+        let x_of = |needle: &str| {
+            doc.pages[0]
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    DrawItem::Glyphs { x, text, .. } if text.contains(needle) => Some(*x),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing run containing {needle:?}"))
+        };
+        assert!(
+            x_of("مرحبا") > x_of("بالعالم"),
+            "RTL first word should be to the right of second word: {} vs {}",
+            x_of("مرحبا"),
+            x_of("بالعالم")
+        );
         doc.into_pdf().unwrap();
     }
 
