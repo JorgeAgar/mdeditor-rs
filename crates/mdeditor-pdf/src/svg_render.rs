@@ -8,6 +8,7 @@
 //! patterns, blend modes, or embedded images.
 use fontdb::{Database, ID, Source};
 use krilla::{
+    blend::BlendMode as KrillaBlendMode,
     color::{luma, rgb},
     geom::{PathBuilder, Point, Rect, Size, Transform},
     image::Image as KrillaImage,
@@ -274,6 +275,27 @@ fn can_fast_render_group(group: &usvg::Group) -> bool {
     true
 }
 
+fn convert_blend_mode(mode: usvg::BlendMode) -> KrillaBlendMode {
+    match mode {
+        usvg::BlendMode::Normal => KrillaBlendMode::Normal,
+        usvg::BlendMode::Multiply => KrillaBlendMode::Multiply,
+        usvg::BlendMode::Screen => KrillaBlendMode::Screen,
+        usvg::BlendMode::Overlay => KrillaBlendMode::Overlay,
+        usvg::BlendMode::Darken => KrillaBlendMode::Darken,
+        usvg::BlendMode::Lighten => KrillaBlendMode::Lighten,
+        usvg::BlendMode::ColorDodge => KrillaBlendMode::ColorDodge,
+        usvg::BlendMode::ColorBurn => KrillaBlendMode::ColorBurn,
+        usvg::BlendMode::HardLight => KrillaBlendMode::HardLight,
+        usvg::BlendMode::SoftLight => KrillaBlendMode::SoftLight,
+        usvg::BlendMode::Difference => KrillaBlendMode::Difference,
+        usvg::BlendMode::Exclusion => KrillaBlendMode::Exclusion,
+        usvg::BlendMode::Hue => KrillaBlendMode::Hue,
+        usvg::BlendMode::Saturation => KrillaBlendMode::Saturation,
+        usvg::BlendMode::Color => KrillaBlendMode::Color,
+        usvg::BlendMode::Luminosity => KrillaBlendMode::Luminosity,
+    }
+}
+
 fn to_krilla_transform(t: usvg::Transform) -> Transform {
     Transform::from_row(t.sx, t.ky, t.kx, t.sy, t.tx, t.ty)
 }
@@ -409,9 +431,16 @@ fn render_group(
         if let Some(rf) = rf
             && let Some(size) = Size::from_wh(rf.width, rf.height)
         {
+            let has_blend = group.blend_mode() != usvg::BlendMode::Normal;
+            if has_blend {
+                surface.push_blend_mode(convert_blend_mode(group.blend_mode()));
+            }
             surface.push_transform(&Transform::from_translate(rf.x, rf.y));
             surface.draw_image(rf.image, size);
             surface.pop();
+            if has_blend {
+                surface.pop();
+            }
         }
         return;
     }
@@ -738,5 +767,48 @@ mod tests {
         surface2.finish();
         page2.finish();
         assert!(doc2.finish().unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn filtered_group_with_blend_mode_applies_pdf_blend_mode() {
+        let mut catalog = FontCatalog::new(DEFAULT_BODY_FONT.into(), DEFAULT_MONO_FONT.into());
+        let opts = usvg::Options {
+            font_family: DEFAULT_BODY_FONT.to_owned(),
+            fontdb: catalog.svg_fontdb_for_mermaid(),
+            ..Default::default()
+        };
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+            <defs><filter id="s"><feDropShadow dx="2" dy="2" stdDeviation="1"/></filter></defs>
+            <rect width="200" height="100" fill="#ffff00"/>
+            <g filter="url(#s)" style="mix-blend-mode: multiply">
+                <rect x="30" y="20" width="140" height="60" fill="#00ffff"/>
+            </g>
+        </svg>"##;
+        let tree = usvg::Tree::from_str(svg, &opts).unwrap();
+        let filters = prerasterize_filters(&tree, 1.0);
+        assert_eq!(filters.len(), 1);
+
+        let mut doc = Document::new_with(SerializeSettings {
+            compress_content_streams: false,
+            ..Default::default()
+        });
+        let mut page = doc.start_page_with(PageSettings::from_wh(200.0, 100.0).unwrap());
+        let mut surface = page.surface();
+        let mut cache = SvgFontCache::default();
+        draw_svg(
+            &mut surface,
+            &tree,
+            &filters,
+            Size::from_wh(200.0, 100.0).unwrap(),
+            &mut cache,
+        );
+        surface.finish();
+        page.finish();
+        let pdf = doc.finish().unwrap();
+        let content = String::from_utf8_lossy(&pdf);
+        assert!(
+            content.contains("/BM /Multiply"),
+            "expected Multiply blend mode on filtered group"
+        );
     }
 }
