@@ -910,6 +910,19 @@ impl Viewer {
                 }
                 return true;
             }
+            if live.cell.is_some() && matches!(key.as_str(), "0" | "^" | "$") {
+                let range = live.range.clone();
+                let b = &mut ed.buffer;
+                let dest = match key.as_str() {
+                    "0" => range.start,
+                    "^" => (range.end - b.text[range.clone()].trim_start().len())
+                        .min(cell_last(b, range)),
+                    _ => cell_last(b, range),
+                };
+                b.goto(dest, false);
+                self.reveal_caret();
+                return true;
+            }
             let cell_repeat = key == "."
                 && ed.vim.repeat_selection.is_none()
                 && matches!(ed.vim.repeat.as_str(), "i" | "I" | "a" | "A")
@@ -929,6 +942,13 @@ impl Viewer {
                         | "g"
                         | "gg"
                         | "G"
+                        | "%"
+                        | "{"
+                        | "}"
+                        | "d"
+                        | "c"
+                        | "y"
+                        | "r"
                         | "ctrl-d"
                         | "ctrl-u"
                         | "ctrl-f"
