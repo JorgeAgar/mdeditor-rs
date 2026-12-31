@@ -1296,9 +1296,12 @@ impl Viewer {
     }
 
     fn place_live_caret(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.editor_drag = None;
         let Some(tab) = self.tabs.active() else {
             return;
         };
+        let tab_id = tab.id;
+        let allow_drag = (e.button == MouseButton::Left && e.click_count <= 1).then_some(tab_id);
         let zoom = self.zoom_factor();
         let ix = tab.row_at(e.position.y);
         let hit = text_at(&tab.hits.borrow(), tab.list.viewport_bounds(), e.position);
@@ -1342,6 +1345,7 @@ impl Viewer {
             let mut target = cell;
             target.col = col;
             if e.modifiers.shift && tab.extend_grid(target) {
+                self.editor_drag = allow_drag;
                 cx.notify();
                 return;
             }
@@ -1382,6 +1386,7 @@ impl Viewer {
                     });
                 tab.activate(range.start + selection::floor_boundary(raw, offset), false);
             }
+            self.editor_drag = allow_drag;
             cx.notify();
             return;
         }
@@ -1416,11 +1421,16 @@ impl Viewer {
                 tab.selection = tab.rendered_selection();
             }
         }
+        self.editor_drag = allow_drag;
         cx.notify();
     }
 
     pub(super) fn live_drag(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !e.dragging() || self.thumb_drag.is_some() || self.selecting.is_some() {
+        if !e.dragging()
+            || self.thumb_drag.is_some()
+            || self.selecting.is_some()
+            || self.editor_drag.is_none()
+        {
             return;
         }
         let vim = self.vim_enabled();
@@ -1428,6 +1438,10 @@ impl Viewer {
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
+        if self.editor_drag != Some(tab.id) {
+            self.editor_drag = None;
+            return;
+        }
         if tab.drag_grid(e.position, vim, zoom) {
             self.live_drag_tab = Some(tab.id);
             cx.notify();
