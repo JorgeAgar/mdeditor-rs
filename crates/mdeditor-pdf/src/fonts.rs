@@ -662,16 +662,37 @@ impl FontCatalog {
                         || matches!(
                             rest,
                             "regular"
+                                | "roman"
+                                | "book"
+                                | "bookitalic"
+                                | "bookoblique"
                                 | "bold"
                                 | "italic"
+                                | "it"
                                 | "oblique"
                                 | "bolditalic"
+                                | "boldit"
                                 | "boldoblique"
+                                | "bdita"
                                 | "medium"
+                                | "mediumitalic"
+                                | "mediumoblique"
                                 | "semibold"
+                                | "semibolditalic"
+                                | "semiboldoblique"
+                                | "demi"
+                                | "demiitalic"
+                                | "demioblique"
                                 | "light"
+                                | "lightitalic"
+                                | "lightoblique"
+                                | "extralight"
+                                | "extrabold"
                                 | "thin"
+                                | "heavy"
+                                | "heavyitalic"
                                 | "black"
+                                | "blackitalic"
                                 | "bd"
                                 | "bi"
                                 | "i"
@@ -681,7 +702,7 @@ impl FontCatalog {
                     false
                 }
             })
-            .take(16)
+            .take(32)
             .map(|(p, _)| p.clone())
             .collect();
         for p in matches {
@@ -860,7 +881,18 @@ impl FontCatalog {
                 },
                 ..Default::default()
             };
-            let found = self.db.query(&query).and_then(|id| self.load_db_face(id));
+            let found = self
+                .db
+                .query(&query)
+                .filter(|&id| {
+                    self.system_loaded
+                        || self.db.face(id).is_some_and(|info| {
+                            let is_italic = matches!(info.style, Style::Italic | Style::Oblique);
+                            let is_bold = info.weight.0 >= 600;
+                            is_italic == style.italic && is_bold == style.bold
+                        })
+                })
+                .and_then(|id| self.load_db_face(id));
             match found {
                 Some(idx) => idx,
                 None => {
@@ -1529,6 +1561,71 @@ mod tests {
         if reg_is_bold != bold_is_bold {
             assert_ne!(b1, r1);
             assert_ne!(b2, r2);
+        }
+    }
+
+    #[test]
+    fn primary_face_loads_full_system_db_when_fast_path_misses_requested_style() {
+        let mut full_db = Database::new();
+        full_db.load_system_fonts();
+        // Verify families with non-standard variant filenames (such as C059-Roman /
+        // C059-BdIta or URWBookman-LightItalic / URWBookman-Demi) resolve distinct
+        // regular, bold, italic, and bold-italic faces when installed.
+        for family in ["C059", "URW Bookman"] {
+            let mut expected = HashSet::new();
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                if let Some(id) = full_db.query(&Query {
+                    families: &[Family::Name(family)],
+                    weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+                    style: if italic { Style::Italic } else { Style::Normal },
+                    ..Default::default()
+                }) {
+                    expected.insert(id);
+                }
+            }
+            if expected.len() >= 2 {
+                let mut cat = FontCatalog::new(family.into(), DEFAULT_MONO_FONT.into());
+                let mut got = HashSet::new();
+                for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                    got.insert(cat.primary_face(FontStyle {
+                        mono: false,
+                        bold,
+                        italic,
+                    }));
+                }
+                assert_eq!(
+                    got.len(),
+                    expected.len(),
+                    "{family}: resolved {} faces instead of {}",
+                    got.len(),
+                    expected.len()
+                );
+            }
+        }
+        // Also verify that if a partially-loaded DB only holds a non-matching weight
+        // for a family, primary_face falls back to a full system scan instead of
+        // accepting the wrong weight.
+        let mut cat = FontCatalog::new("Noto Sans".into(), DEFAULT_MONO_FONT.into());
+        if let Some(bold_id) = full_db.query(&Query {
+            families: &[Family::Name("Noto Sans")],
+            weight: Weight::BOLD,
+            style: Style::Normal,
+            ..Default::default()
+        }) && let Some(face) = full_db.face(bold_id)
+            && face.weight.0 >= 600
+        {
+            // Seed only the bold face without loading regular, blocking path lookup.
+            cat.system_paths = Some(Vec::new());
+            if let Source::File(ref path) | Source::SharedFile(ref path, _) = face.source {
+                let _ = cat.db.load_font_file(path);
+                let reg_idx = cat.primary_face(FontStyle {
+                    mono: false,
+                    bold: false,
+                    italic: false,
+                });
+                assert!(cat.system_fonts_loaded());
+                assert!(!cat.font(reg_idx).rb_face().is_bold());
+            }
         }
     }
 }
