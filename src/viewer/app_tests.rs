@@ -8476,3 +8476,20 @@ fn vim_navigation_motions_and_cancelled_operators_in_table_stay_in_preview() {
     cx.simulate_keystrokes("{");
     assert!(with_tab(&v, cx, |t| !t.editing()));
 }
+
+#[test]
+fn vim_l_stops_on_trailing_escaped_pipe_and_br_in_table_cell() {
+    for (cell, expected) in [("a\\|", "aX\\|"), ("a<br>", "aX<br>")] {
+        let src = format!("| A | B |\n| --- | --- |\n| {cell} | y |");
+        let (v, cx, _dir) = vim_preview_doc(&src);
+        let p = text_point(&v, cx, &[0, 1, 0], 0);
+        cx.simulate_click(p, Default::default());
+        cx.simulate_keystrokes("l l l i");
+        cx.simulate_input("X");
+        assert_eq!(
+            buffer_text(&v, cx),
+            format!("| A | B |\n| --- | --- |\n| {expected} | y |"),
+            "{cell}"
+        );
+    }
+}
