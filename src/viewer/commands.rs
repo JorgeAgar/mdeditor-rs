@@ -149,17 +149,37 @@ impl Buffer {
                 1
             } else {
                 let quote = quote_prefix(raw).trim_start_matches('\u{feff}');
-                let parent = self.text[..line.start]
-                    .lines()
-                    .rev()
-                    .take_while(|line| !line.trim().is_empty())
-                    .filter_map(|previous| {
-                        let previous = previous
-                            .trim_start_matches('\u{feff}')
-                            .strip_prefix(quote)?;
-                        Some(prefix(previous)?.indent.len())
-                    })
-                    .find(|&width| width < p.indent.len());
+                let quote_bare = quote.trim_end();
+                let mut parent = None;
+                for previous in self.text[..line.start].lines().rev() {
+                    let previous = previous.trim_start_matches('\u{feff}');
+                    if previous.trim().is_empty() {
+                        if quote.is_empty() {
+                            continue;
+                        }
+                        break;
+                    }
+                    let body = if quote.is_empty() {
+                        previous
+                    } else if let Some(rest) = previous.strip_prefix(quote) {
+                        rest
+                    } else if previous.trim_end() == quote_bare {
+                        continue;
+                    } else {
+                        break;
+                    };
+                    if body.trim().is_empty() {
+                        continue;
+                    }
+                    if let Some(prev) = prefix(body) {
+                        if prev.indent.len() < p.indent.len() {
+                            parent = Some(prev.indent.len());
+                            break;
+                        }
+                    } else if !body.starts_with([' ', '\t']) {
+                        break;
+                    }
+                }
                 parent.map_or(p.indent.len().min(4), |width| p.indent.len() - width)
             };
             self.edit(at..at + n, "");
@@ -442,6 +462,22 @@ mod tests {
             (
                 "> - Top\n>   - Child\n>     - G",
                 "> - Top\n>   - Child\n>   - G",
+            ),
+            (
+                "- Top\n\n  - Child\n\n    - Grandchild",
+                "- Top\n\n  - Child\n\n  - Grandchild",
+            ),
+            (
+                "- Top\n  - Child\n\n    continuation\n\n    - Grandchild",
+                "- Top\n  - Child\n\n    continuation\n\n  - Grandchild",
+            ),
+            (
+                "> - Top\n>\n>   - Child\n>\n>     - Grandchild",
+                "> - Top\n>\n>   - Child\n>\n>   - Grandchild",
+            ),
+            (
+                "- Old\n\nParagraph\n\n    - Lone",
+                "- Old\n\nParagraph\n\n- Lone",
             ),
             ("- Top\n    - Child", "- Top\n- Child"),
         ] {
