@@ -2934,9 +2934,11 @@ impl<'a> Layouter<'a> {
                         3 => (BODY_SIZE * 1.1, 10.0, 4.0),
                         _ => (BODY_SIZE, 9.0, 3.5),
                     };
-                    if !self.at_top {
-                        self.cur_y += (above - gap).max(0.0);
-                    }
+                    let extra_above = if !self.at_top {
+                        (above - gap).max(0.0)
+                    } else {
+                        0.0
+                    };
                     let wrapped = if first_prefix.is_none()
                         && let Some(pre) = self.take_preshaped(top_level, idx)
                     {
@@ -2948,11 +2950,16 @@ impl<'a> Layouter<'a> {
                         self.wrap_segments(&segs, avail_width, line_h, false)
                     };
                     let heading_h: f32 = wrapped.iter().map(|l| l.height).sum();
-                    // Keep heading with at least one line of following content.
+                    // Keep heading with at least one line of following content,
+                    // without advancing cur_y before new_page() (which would
+                    // draw an orphaned blockquote border stub on the old page).
                     if !self.at_top
-                        && self.cur_y + heading_h + below + BODY_LINE_HEIGHT > self.content_bottom
+                        && self.cur_y + extra_above + heading_h + below + BODY_LINE_HEIGHT
+                            > self.content_bottom
                     {
                         self.new_page();
+                    } else {
+                        self.cur_y += extra_above;
                     }
                     let dest =
                         XyzDestination::new(self.page_idx(), Point::from_xy(left_x, self.cur_y));
@@ -3846,6 +3853,33 @@ mod tests {
             .unwrap();
         assert_eq!(tb_page, tbl_page);
         fn_tbl.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn blockquote_heading_at_page_break_leaves_no_orphan_border_stub() {
+        let doc = sample(
+            Path::new("."),
+            &format!(
+                "{}> # Quote Heading\n>\n> Quote body.\n",
+                "Padding line.\n\n".repeat(30)
+            ),
+        );
+        assert_eq!(doc.pages.len(), 2);
+        assert!(
+            !doc.pages[0]
+                .items
+                .iter()
+                .any(|i| matches!(i, DrawItem::Line { color, .. } if *color == COLOR_QUOTE_BORDER)),
+            "page 1 should not have an orphaned blockquote border stub"
+        );
+        assert!(
+            doc.pages[1]
+                .items
+                .iter()
+                .any(|i| matches!(i, DrawItem::Line { color, .. } if *color == COLOR_QUOTE_BORDER)),
+            "page 2 should have the blockquote border"
+        );
+        doc.into_pdf().unwrap();
     }
 
     #[test]
