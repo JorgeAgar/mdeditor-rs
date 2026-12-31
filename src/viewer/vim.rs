@@ -723,7 +723,12 @@ impl Viewer {
                 } else {
                     b.line(b.row(b.head))
                 };
-                if key == "h" && b.head <= line.start || key == "l" && b.next() >= line.end {
+                let next = if live.cell.is_some() {
+                    table::Cell::step(b, &line, b.head, false)
+                } else {
+                    b.next()
+                };
+                if key == "h" && b.head <= line.start || key == "l" && next >= line.end {
                     return true;
                 }
                 let arrow = match key.as_str() {
