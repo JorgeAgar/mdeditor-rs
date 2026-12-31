@@ -3045,15 +3045,25 @@ impl<'a> Layouter<'a> {
                     let bar_x = left_x + 1.0;
                     let start_y = self.cur_y;
                     self.quote_bars.push(QuoteBar { x: bar_x, start_y });
-                    self.layout_blocks(
-                        blocks,
-                        left_x + QUOTE_INSET,
-                        (avail_width - QUOTE_INSET).max(1.0),
-                        list_depth,
-                        (!prefix.is_empty()).then_some(prefix),
-                        Some(BLOCK_GAP),
-                        false,
-                    );
+                    let quote_x = left_x + QUOTE_INSET;
+                    let quote_w = (avail_width - QUOTE_INSET).max(1.0);
+                    if blocks.is_empty() {
+                        if !prefix.is_empty() {
+                            let wrapped =
+                                self.wrap_segments(&prefix, quote_w, BODY_LINE_HEIGHT, false);
+                            self.emit_wrapped_lines(wrapped, quote_x, quote_w, Align::Left);
+                        }
+                    } else {
+                        self.layout_blocks(
+                            blocks,
+                            quote_x,
+                            quote_w,
+                            list_depth,
+                            (!prefix.is_empty()).then_some(prefix),
+                            Some(BLOCK_GAP),
+                            false,
+                        );
+                    }
                     if let Some(bar) = self.quote_bars.pop()
                         && self.cur_y > bar.start_y
                     {
@@ -3100,15 +3110,21 @@ impl<'a> Layouter<'a> {
                         y_offset: 0.0,
                         link: None,
                     });
-                    self.layout_blocks(
-                        blocks,
-                        left_x,
-                        avail_width,
-                        list_depth,
-                        Some(prefix),
-                        Some(LIST_ITEM_GAP),
-                        false,
-                    );
+                    if blocks.is_empty() {
+                        let wrapped =
+                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
+                    } else {
+                        self.layout_blocks(
+                            blocks,
+                            left_x,
+                            avail_width,
+                            list_depth,
+                            Some(prefix),
+                            Some(LIST_ITEM_GAP),
+                            false,
+                        );
+                    }
                     self.commit_pending_dests();
                 }
                 Block::List { start, items } => {
@@ -3205,7 +3221,11 @@ impl<'a> Layouter<'a> {
                                 Some(LIST_ITEM_GAP),
                                 false,
                             );
-                            self.draw_markers();
+                            if !self.pending_markers.is_empty() {
+                                self.draw_markers();
+                                self.cur_y += BODY_LINE_HEIGHT;
+                                self.at_top = false;
+                            }
                         }
                         self.end_group();
                         self.end_group();
@@ -3672,6 +3692,61 @@ mod tests {
         assert!(
             eng_x > arabic_same_line_x,
             "RTL continuation line should place leading EnglishWord to the right of following Arabic: {eng_x} vs {arabic_same_line_x}"
+        );
+        doc.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn empty_callouts_footnotes_and_list_quotes_render_without_overlap() {
+        let doc = sample(
+            Path::new("."),
+            "> [!NOTE]\n\n1. > [!NOTE]\n2. next item\n\n- >\n- second item\n\nSee[^b].\n\n[^b]:\n",
+        );
+        let items = &doc.pages[0].items;
+        // Both standalone and list callout emit "Note" (plus quote border), and empty footnote emits "b".
+        assert_eq!(
+            items
+                .iter()
+                .filter(|i| matches!(i, DrawItem::Glyphs { text, .. } if text == "Note"))
+                .count(),
+            2
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| matches!(i, DrawItem::Glyphs { text, .. } if text == "b"))
+        );
+        let y_of = |needle: &str| {
+            items
+                .iter()
+                .find_map(|i| match i {
+                    DrawItem::Glyphs {
+                        baseline_y, text, ..
+                    } if text == needle => Some(*baseline_y),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {needle:?}"))
+        };
+        assert!(
+            y_of("2.") >= y_of("1.") + BODY_LINE_HEIGHT,
+            "ordered list markers overlapped: 1.={} 2.={}",
+            y_of("1."),
+            y_of("2.")
+        );
+        let bullets: Vec<f32> = items
+            .iter()
+            .filter_map(|i| match i {
+                DrawItem::Glyphs {
+                    baseline_y, text, ..
+                } if text == "•" => Some(*baseline_y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bullets.len(), 2);
+        assert!(
+            bullets[1] >= bullets[0] + BODY_LINE_HEIGHT,
+            "unordered list markers overlapped: {:?}",
+            bullets
         );
         doc.into_pdf().unwrap();
     }
