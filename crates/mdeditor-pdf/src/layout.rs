@@ -30,7 +30,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use unicode_bidi::{BidiClass, BidiInfo, bidi_class};
+use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
 
 const COLOR_TEXT: [u8; 3] = [0x22, 0x2b, 0x38];
@@ -1918,6 +1918,7 @@ impl<'a> Layouter<'a> {
             });
             return;
         }
+        let para_level = paragraph_bidi_level(hard_line);
         let mut current: Vec<InlineSegment> = Vec::new();
         let mut cur_w = 0.0f32;
 
@@ -1930,8 +1931,11 @@ impl<'a> Layouter<'a> {
                     }
                     if !current.is_empty() {
                         let line_segs = std::mem::take(&mut current);
-                        visual_lines
-                            .push(self.build_visual_line_owned(line_segs, base_line_height));
+                        visual_lines.push(self.build_visual_line_owned(
+                            line_segs,
+                            base_line_height,
+                            para_level,
+                        ));
                         cur_w = 0.0;
                     }
                 }
@@ -1948,8 +1952,11 @@ impl<'a> Layouter<'a> {
                             push_segment_text(&mut current, seg, &piece);
                             piece.clear();
                             let line_segs = std::mem::take(&mut current);
-                            visual_lines
-                                .push(self.build_visual_line_owned(line_segs, base_line_height));
+                            visual_lines.push(self.build_visual_line_owned(
+                                line_segs,
+                                base_line_height,
+                                para_level,
+                            ));
                             cur_w = 0.0;
                             piece_w = 0.0;
                         }
@@ -1963,8 +1970,11 @@ impl<'a> Layouter<'a> {
                 } else {
                     if is_ws && preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
                         let line_segs = std::mem::take(&mut current);
-                        visual_lines
-                            .push(self.build_visual_line_owned(line_segs, base_line_height));
+                        visual_lines.push(self.build_visual_line_owned(
+                            line_segs,
+                            base_line_height,
+                            para_level,
+                        ));
                         cur_w = 0.0;
                     }
                     push_segment_text(&mut current, seg, tok);
@@ -1976,7 +1986,7 @@ impl<'a> Layouter<'a> {
             trim_trailing_spaces(&mut current);
         }
         if !current.is_empty() || visual_lines.is_empty() {
-            visual_lines.push(self.build_visual_line_owned(current, base_line_height));
+            visual_lines.push(self.build_visual_line_owned(current, base_line_height, para_level));
         }
     }
 
@@ -1989,13 +1999,15 @@ impl<'a> Layouter<'a> {
         for seg in segments {
             push_segment_text(&mut merged, seg, &seg.text);
         }
-        self.build_visual_line_owned(merged, base_line_height)
+        let para_level = paragraph_bidi_level(&merged);
+        self.build_visual_line_owned(merged, base_line_height, para_level)
     }
 
     fn build_visual_line_owned(
         &mut self,
         merged: Vec<InlineSegment>,
         base_line_height: f32,
+        para_level: Option<Level>,
     ) -> WrappedLine {
         if self.dry_run {
             let mut max_ascent = 0.0f32;
@@ -2035,14 +2047,15 @@ impl<'a> Layouter<'a> {
             };
         }
 
-        // Handle RTL bidi reordering only if the line contains RTL characters.
-        let has_rtl = merged
-            .iter()
-            .any(|s| !s.text.is_ascii() && s.text.chars().any(is_rtl_char));
+        // Handle RTL bidi reordering if the paragraph is RTL or the line has RTL chars.
+        let has_rtl = para_level.is_some_and(|l| l.is_rtl())
+            || merged
+                .iter()
+                .any(|s| !s.text.is_ascii() && s.text.chars().any(is_rtl_char));
 
         let ordered_runs: Vec<(InlineSegment, bool)> = if has_rtl {
             let full_text: String = merged.iter().map(|s| s.text.as_str()).collect();
-            reorder_bidi_segments(&merged, &full_text)
+            reorder_bidi_segments(&merged, &full_text, para_level)
         } else {
             merged.into_iter().map(|s| (s, false)).collect()
         };
@@ -3348,11 +3361,26 @@ fn is_rtl_char(ch: char) -> bool {
     )
 }
 
+fn paragraph_bidi_level(hard_line: &[InlineSegment]) -> Option<Level> {
+    if !hard_line
+        .iter()
+        .any(|s| !s.text.is_ascii() && s.text.chars().any(is_rtl_char))
+    {
+        return None;
+    }
+    let full_text: String = hard_line.iter().map(|s| s.text.as_str()).collect();
+    BidiInfo::new(&full_text, None)
+        .paragraphs
+        .first()
+        .map(|p| p.level)
+}
+
 fn reorder_bidi_segments(
     segments: &[InlineSegment],
     full_text: &str,
+    para_level: Option<Level>,
 ) -> Vec<(InlineSegment, bool)> {
-    let bidi = BidiInfo::new(full_text, None);
+    let bidi = BidiInfo::new(full_text, para_level);
     let Some(para) = bidi.paragraphs.first() else {
         return segments.iter().cloned().map(|s| (s, false)).collect();
     };
@@ -3541,6 +3569,43 @@ mod tests {
             "RTL first word should be to the right of second word: {} vs {}",
             x_of("مرحبا"),
             x_of("بالعالم")
+        );
+        doc.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn wrapped_rtl_paragraph_keeps_rtl_base_direction_on_continuation_lines() {
+        let src = "مرحبا بالعالم هذا نص عربي طويل جدا لكي يلتف الى السطر الثاني ثم نضع كلمة EnglishWord في بداية السطر الثاني وبعدها كلام عربي اضافي هنا";
+        let doc = sample(Path::new("."), src);
+        let (eng_x, eng_y) = doc.pages[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                DrawItem::Glyphs {
+                    x,
+                    baseline_y,
+                    text,
+                    ..
+                } if text.contains("EnglishWord") => Some((*x, *baseline_y)),
+                _ => None,
+            })
+            .expect("EnglishWord run exists");
+        let arabic_same_line_x = doc.pages[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                DrawItem::Glyphs {
+                    x,
+                    baseline_y,
+                    text,
+                    ..
+                } if (*baseline_y - eng_y).abs() < 1.0 && text.contains("بداية") => Some(*x),
+                _ => None,
+            })
+            .expect("Arabic continuation on same line as EnglishWord");
+        assert!(
+            eng_x > arabic_same_line_x,
+            "RTL continuation line should place leading EnglishWord to the right of following Arabic: {eng_x} vs {arabic_same_line_x}"
         );
         doc.into_pdf().unwrap();
     }
