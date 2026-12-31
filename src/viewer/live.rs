@@ -1502,6 +1502,7 @@ impl Viewer {
 }
 
 fn source_offset(raw: &str, visible: &str, at: usize) -> usize {
+    let at = selection::floor_boundary(visible, at);
     if let Some(start) = raw.find(visible) {
         return start + at;
     }
@@ -1509,13 +1510,70 @@ fn source_offset(raw: &str, visible: &str, at: usize) -> usize {
     if let Some(start) = rendered.text.find(visible) {
         return rendered.source(start + at);
     }
-    let word = selection::word_at(visible, at);
-    if !word.is_empty()
-        && let Some(start) = raw.find(&visible[word.clone()])
-    {
-        return start + at.clamp(word.start, word.end) - word.start;
+    let body_start = rendered.display(rendered_prefix(raw));
+    let hay = &rendered.text[body_start..];
+    let prefix = selection::floor_boundary(
+        visible,
+        visible
+            .bytes()
+            .zip(hay.bytes())
+            .take_while(|(a, b)| a == b)
+            .count(),
+    );
+    if at <= prefix {
+        return rendered.source(body_start + at);
     }
-    selection::floor_boundary(raw, at.min(raw.len()))
+    let v_rem = &visible[prefix..];
+    let h_rem = &hay[prefix..];
+    let mut suffix = v_rem
+        .bytes()
+        .rev()
+        .zip(h_rem.bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while suffix > 0
+        && (!visible.is_char_boundary(visible.len() - suffix)
+            || !hay.is_char_boundary(hay.len() - suffix))
+    {
+        suffix -= 1;
+    }
+    let v_end = visible.len() - suffix;
+    let h_end = hay.len() - suffix;
+    if at >= v_end {
+        return rendered.source(body_start + h_end + (at - v_end));
+    }
+    let v_mid = &visible[prefix..v_end];
+    let h_mid = &hay[prefix..h_end];
+    let mid_at = at - prefix;
+    let est = if v_mid.is_empty() {
+        0
+    } else {
+        mid_at.saturating_mul(h_mid.len()) / v_mid.len()
+    };
+    let nearest = |needle: &str, delta: usize| {
+        if needle.is_empty() {
+            return None;
+        }
+        h_mid
+            .match_indices(needle)
+            .map(|(i, _)| i + delta)
+            .min_by_key(|&pos| pos.abs_diff(est))
+    };
+    let word = selection::word_at(v_mid, mid_at);
+    let mut best = None;
+    for radius in [16usize, 8, 4, 0] {
+        let l = selection::floor_boundary(v_mid, word.start.saturating_sub(radius));
+        let r = selection::floor_boundary(v_mid, (word.end + radius).min(v_mid.len()));
+        if let Some(pos) = nearest(&v_mid[l..r], mid_at.saturating_sub(l))
+            .or_else(|| nearest(&v_mid[l..mid_at], mid_at - l))
+            .or_else(|| nearest(&v_mid[mid_at..r], 0))
+        {
+            best = Some(pos);
+            break;
+        }
+    }
+    let disp = body_start + prefix + best.unwrap_or_else(|| selection::floor_boundary(h_mid, est));
+    rendered.source(disp)
 }
 
 pub(super) fn rendered_prefix(raw: &str) -> usize {
@@ -1654,7 +1712,54 @@ fn collect_item_paths(
 
 #[cfg(test)]
 mod tests {
-    use super::possible_rule;
+    use super::{possible_rule, source_offset};
+
+    #[test]
+    fn source_offset_maps_clicks_around_math_footnotes_escapes_and_entities() {
+        // Repeated word and trailing space after inline math.
+        let raw = "the formula $x^2$ shows the result clearly.";
+        let vis = "the formula x² shows the result clearly.";
+        assert_eq!(
+            source_offset(raw, vis, vis.rfind("the").unwrap()),
+            raw.rfind("the").unwrap()
+        );
+        assert_eq!(
+            source_offset(raw, vis, vis.rfind(' ').unwrap()),
+            raw.rfind(' ').unwrap()
+        );
+        // Between two inline math spans with repeated words.
+        let raw = "the $a^2$ shows the result $b^2$ the end";
+        let vis = "the a² shows the result b² the end";
+        let mid_the = vis.find("shows the").unwrap() + 6;
+        assert_eq!(
+            source_offset(raw, vis, mid_the),
+            raw.find("shows the").unwrap() + 6
+        );
+        // Footnote reference, escaped punctuation, and HTML entity.
+        for (raw, vis, needle) in [
+            (
+                "the first[^1] and the second.",
+                "the first[1] and the second.",
+                "the second",
+            ),
+            (
+                "the \\*star\\* and the end.",
+                "the *star* and the end.",
+                "the end",
+            ),
+            (
+                "the A &amp; B and the end.",
+                "the A & B and the end.",
+                "the end",
+            ),
+        ] {
+            assert_eq!(
+                source_offset(raw, vis, vis.find(needle).unwrap()),
+                raw.find(needle).unwrap(),
+                "{raw}"
+            );
+        }
+    }
 
     #[test]
     fn possible_rule_matches_supported_dividers_and_rejects_non_dividers() {
