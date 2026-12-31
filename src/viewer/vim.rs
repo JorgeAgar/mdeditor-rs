@@ -380,15 +380,23 @@ impl State {
             }
             "p" | "P" => paste(b, reg, key == "p"),
             "J" if row + 1 < b.lines.len() => {
-                let end = first(b, row + 1);
-                let space =
-                    if line.is_empty() || b.text[line.clone()].ends_with(char::is_whitespace) {
-                        ""
-                    } else {
-                        " "
-                    };
-                b.edit(line.end..end, space);
-                b.goto(line.end, false);
+                if live.is_some_and(|l| {
+                    l.code.as_ref().is_some_and(|c| {
+                        c.last && c.closing.is_none() && row >= b.row(l.current_range(b).end)
+                    })
+                }) {
+                    changed = false;
+                } else {
+                    let end = first(b, row + 1);
+                    let space =
+                        if line.is_empty() || b.text[line.clone()].ends_with(char::is_whitespace) {
+                            ""
+                        } else {
+                            " "
+                        };
+                    b.edit(line.end..end, space);
+                    b.goto(line.end, false);
+                }
             }
             "~" if b.head < line.end => {
                 let s = &b.text[b.head..b.next()];

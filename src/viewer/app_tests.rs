@@ -8417,3 +8417,21 @@ fn vim_paste_on_virtual_lines_inserts_single_line() {
     cx.simulate_keystrokes("u");
     assert_eq!(buffer_text(&v, cx), empty_fence);
 }
+
+#[test]
+fn vim_join_in_preview_code_block_protects_closing_fence() {
+    let src = "```rust\nlet x = 1;\nlet y = 2;\n```\n\nParagraph below.";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    // Joining two interior code lines still works.
+    cx.simulate_keystrokes("shift-j");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "```rust\nlet x = 1; let y = 2;\n```\n\nParagraph below."
+    );
+    // Joining on the last code line must not pull in the hidden closing fence.
+    cx.simulate_keystrokes("shift-j");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "```rust\nlet x = 1; let y = 2;\n```\n\nParagraph below."
+    );
+}
