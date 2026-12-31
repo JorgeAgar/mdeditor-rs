@@ -705,6 +705,14 @@ struct RichBlockStyle {
     line_h: f32,
 }
 
+fn normalize_rich_tabs(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.contains('\t') {
+        std::borrow::Cow::Owned(value.replace('\t', " "))
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    }
+}
+
 fn try_preshape_rich_block(
     text: &RichText,
     block_style: RichBlockStyle,
@@ -726,6 +734,7 @@ fn try_preshape_rich_block(
         if value.is_empty() {
             continue;
         }
+        let value = normalize_rich_tabs(value);
         let is_code = span.style & CODE != 0;
         let bold = base_bold || (span.style & BOLD != 0);
         let italic = span.style & ITALIC != 0;
@@ -735,7 +744,7 @@ fn try_preshape_rich_block(
             italic,
         };
         let (_, font) = primary.get(&style)?;
-        if !all_covered_ltr(value, font) {
+        if !all_covered_ltr(&value, font) {
             return None;
         }
         let strike = span.style & STRIKE != 0;
@@ -764,7 +773,7 @@ fn try_preshape_rich_block(
             base_size
         };
         segs.push(InlineSegment {
-            text: value.to_owned(),
+            text: value.into_owned(),
             style,
             size,
             color,
@@ -1780,6 +1789,7 @@ impl<'a> Layouter<'a> {
             if value.is_empty() {
                 continue;
             }
+            let value = normalize_rich_tabs(value);
             let is_code = span.style & CODE != 0;
             let bold = base_bold || (span.style & BOLD != 0);
             let italic = span.style & ITALIC != 0;
@@ -1812,7 +1822,7 @@ impl<'a> Layouter<'a> {
                 base_size
             };
             out.push(InlineSegment {
-                text: value.to_owned(),
+                text: value.into_owned(),
                 style: FontStyle {
                     mono: is_code,
                     bold,
@@ -2400,6 +2410,7 @@ impl<'a> Layouter<'a> {
             if value.is_empty() {
                 continue;
             }
+            let value = normalize_rich_tabs(value);
             let is_code = span.style & CODE != 0;
             let style = FontStyle {
                 mono: is_code,
@@ -2407,7 +2418,7 @@ impl<'a> Layouter<'a> {
                 italic: span.style & ITALIC != 0,
             };
             let size = if is_code { CODE_SIZE } else { BODY_SIZE };
-            for (tok, is_ws) in TokenIter::new(value) {
+            for (tok, is_ws) in TokenIter::new(&value) {
                 if tok == "\n" {
                     single_line = single_line.max(cur_line);
                     cur_line = 0.0;
@@ -3467,6 +3478,43 @@ mod tests {
     fn code_tabs_use_visual_stops() {
         let doc = sample(Path::new("."), "~~~\n\tgo\na\tb\nabcde\tx\ty\n~~~~");
         assert_eq!(doc.emitted_texts, ["    go", "a   b", "abcde   x   y"]);
+    }
+
+    #[test]
+    fn rich_text_tabs_render_as_spaces_without_missing_glyphs() {
+        let mut src = String::from(
+            "# Head\ting\n\nPara\tgraph and `inline\tcode`.\n\n- list\titem\n\n> quote\ttext\n\n| A\tB | C |\n|---|---|\n| 1\t2 | 3 |\n\n",
+        );
+        // Include enough top-level paragraphs to exercise parallel preshaping too.
+        for i in 0..12 {
+            src.push_str(&format!("Pre\tshaped {i}.\n\n"));
+        }
+        let doc = sample(Path::new("."), &src);
+        assert!(!doc.emitted_texts.iter().any(|t| t.contains('\t')));
+        for page in &doc.pages {
+            for item in &page.items {
+                if let DrawItem::Glyphs { glyphs, text, .. } = item {
+                    assert!(
+                        glyphs.iter().all(|g| g.glyph_id.to_u32() != 0),
+                        "missing glyph in {text:?}"
+                    );
+                }
+            }
+        }
+        let joined = doc.emitted_texts.join(" ");
+        for expected in [
+            "Head ing",
+            "Para graph",
+            "inline code",
+            "list item",
+            "quote text",
+            "A B",
+            "1 2",
+            "Pre shaped 0.",
+        ] {
+            assert!(joined.contains(expected), "{expected}: {joined}");
+        }
+        doc.into_pdf().unwrap();
     }
 
     #[test]
