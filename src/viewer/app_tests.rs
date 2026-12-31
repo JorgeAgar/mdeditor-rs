@@ -8301,3 +8301,61 @@ fn double_click_jitter_and_outside_drag_do_not_corrupt_editor_selection() {
         t.editor.as_ref().unwrap().buffer.selection().is_empty()
     }));
 }
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn source_mode_and_keyboard_selections_update_primary() {
+    let dir = TempDir::new("source-primary");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "alpha beta gamma").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let read_primary = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_primary().and_then(|c| c.text()))
+            .unwrap_or_default()
+    };
+
+    // Keyboard Shift+Right and Ctrl+A in live Preview update primary selection.
+    let p = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("shift-right shift-right shift-right");
+    assert_eq!(read_primary(cx), "alp");
+    cx.simulate_keystrokes("ctrl-a");
+    assert_eq!(read_primary(cx), "alpha beta gamma");
+
+    // Source mode double-click, drag, and Shift+Arrow update primary selection.
+    v.update(cx, |v, cx| v.toggle(cx));
+    cx.run_until_parked();
+    let src_bounds = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().bounds());
+    let word = point(src_bounds.left() + px(70.), src_bounds.top() + px(24.));
+    cx.simulate_event(MouseDownEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: word,
+        modifiers: Default::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    cx.run_until_parked();
+    assert_eq!(read_primary(cx), "beta");
+
+    let start = point(src_bounds.left() + px(16.), src_bounds.top() + px(24.));
+    let end = point(src_bounds.left() + px(60.), src_bounds.top() + px(24.));
+    drag(cx, start, end);
+    let dragged = read_primary(cx);
+    assert!(dragged.starts_with("alp"), "{dragged:?}");
+    assert_eq!(
+        dragged,
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            b.text[b.selection()].to_owned()
+        })
+    );
+
+    cx.simulate_keystrokes("home shift-right shift-right");
+    assert_eq!(read_primary(cx), "al");
+}
