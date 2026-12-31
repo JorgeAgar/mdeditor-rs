@@ -278,8 +278,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let height_changed =
+            (f32::from(self.bounds.size.height) - f32::from(bounds.size.height)).abs() > 0.5;
         self.bounds = bounds;
-        if (self.synced_height - f32::from(bounds.size.height)).abs() > 0.5 {
+        if height_changed && (self.synced_height - f32::from(bounds.size.height)).abs() > 0.5 {
             window.request_animation_frame();
         }
         let height = px(self.line_height());

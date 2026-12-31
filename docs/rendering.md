@@ -237,17 +237,22 @@ Each `Tab` builds a `rows::Rows` projection from `Document::blocks` and owns a
     that way, with only measured rows up to the document's edge
     (`scroll::Room::at_edge`).
 - The scrollbar (`Viewer::render_scrollbar`) is an overlay at the right edge,
-  shown when the document doesn't fit. GPUI only knows the heights of
-  measured rows, so `Tab::extent` counts each unmeasured row as the average
-  measured one (`ListState::measured_before`, added in the fork). Dragging the
-  thumb freezes that estimate for the drag and jumps to the row at the
-  matching position (`scroll::locate`). At either end of the track (within
-  0.5 px, `scroll::thumb_end`) it goes to the top or the end of the document
-  instead, like `Top` and `End` (`Tab::scroll_to_top`, `Tab::scroll_to_end`):
-  the estimate falls short when the last rows are taller than the average,
-  and would leave them offscreen. A drag ends if its tab stops being
-  the active one, even if it comes back. A track click uses `Motion::page` to glide
-  one page over 150 ms.
+  shown when the document doesn't fit in either Preview or Source mode. In
+  Preview, GPUI only knows the heights of measured rows, so `Tab::extent`
+  counts each unmeasured row as the average measured one
+  (`ListState::measured_before`, added in the fork), and dragging the thumb
+  freezes that estimate for the drag and jumps to the row at the matching
+  position (`scroll::locate`). In Source mode, `Tab::extent`,
+  `Tab::viewport_bounds`, `Tab::scroll_to_estimate`, `Tab::scroll_to_top`, and
+  `Tab::scroll_to_end` delegate to `Editor` (where fixed line heights give
+  exact content height and vertical scroll bounds, and `source_view` ignores
+  drag-selection while a thumb drag is active). At either end of the track
+  (within 0.5 px, `scroll::thumb_end`) it goes to the top or the end of the
+  document instead, like `Top` and `End` (`Tab::scroll_to_top`,
+  `Tab::scroll_to_end`): in Preview, the estimate falls short when the last
+  rows are taller than the average, and would leave them offscreen. A drag ends
+  if its tab stops being the active one, even if it comes back. A track click
+  uses `Motion::page` to glide one page over 150 ms.
 - When a file is reloaded, `Tab::replace` remaps the top visible row
   (`Rows::remap_row`) before calling `ListState::reset`, so the reader stays
   on the block they were reading:
