@@ -508,6 +508,13 @@ impl Preferences {
     }
 }
 
+fn display_binding(id: &str, key: &str, vim: bool) -> String {
+    if vim && id == "ctrl-r" && key == "ctrl-r" {
+        return "Unbound".into();
+    }
+    display_key(key)
+}
+
 fn display_key(key: &str) -> String {
     if key.is_empty() {
         return "Unbound".into();
@@ -1148,6 +1155,7 @@ impl Viewer {
             {
                 let recording = p.recording.as_ref() == Some(id);
                 let key = p.draft.stroke(id);
+                let reserved = vim && id == "ctrl-r" && key == "ctrl-r";
                 let id = id.clone();
                 let selector = format!("bind-{id}");
                 keys = keys.child(
@@ -1162,7 +1170,9 @@ impl Viewer {
                         .border_color(if recording { t.link } else { t.border })
                         .bg(if recording { t.selection } else { t.code_bg })
                         .hover(move |s| s.bg(t.hover))
-                        .text_color(if p.draft.keys.contains_key(&id) {
+                        .text_color(if reserved {
+                            t.muted
+                        } else if p.draft.keys.contains_key(&id) {
                             t.link
                         } else {
                             t.fg
@@ -1170,7 +1180,7 @@ impl Viewer {
                         .child(if recording {
                             "Press keys…".into()
                         } else {
-                            display_key(key)
+                            display_binding(&id, key, vim)
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let p = this.panel.as_mut().unwrap();
@@ -1357,6 +1367,10 @@ mod tests {
         }
         assert_eq!(display_key("ctrl--"), "Ctrl+-");
         assert_eq!(display_key("ctrl-shift-tab"), "Ctrl+Shift+Tab");
+        assert_eq!(display_binding("ctrl-r", "ctrl-r", false), "Ctrl+R");
+        assert_eq!(display_binding("ctrl-r", "ctrl-r", true), "Unbound");
+        assert_eq!(display_binding("ctrl-r", "f6", true), "F6");
+        assert_eq!(display_binding("ctrl-s", "ctrl-r", true), "Ctrl+R");
     }
 
     #[test]
