@@ -750,6 +750,8 @@ pub struct Viewer {
     zoom_pixels: f32,
     /// `Tab::id` of the tab whose text is being selected with the mouse.
     selecting: Option<u64>,
+    /// `Tab::id` where a left-button single-click drag started in Source or live Preview.
+    editor_drag: Option<u64>,
     live_drag_tab: Option<u64>,
     /// Where the context menu is open, in window coordinates.
     menu: Option<Point<Pixels>>,
@@ -812,6 +814,7 @@ impl Viewer {
             thumb_drag: None,
             zoom_pixels: 0.,
             selecting: None,
+            editor_drag: None,
             live_drag_tab: None,
             menu: None,
             completion: Default::default(),
@@ -1815,6 +1818,11 @@ impl Render for Viewer {
         {
             // Its tab was switched away or closed.
             self.selecting = None;
+        }
+        if let Some(tab) = self.editor_drag
+            && self.tabs.active().is_none_or(|t| t.id != tab)
+        {
+            self.editor_drag = None;
         }
         let editing = self.tabs.active().is_some_and(Tab::editing);
         let live = self.tabs.active().and_then(Tab::live).is_some();

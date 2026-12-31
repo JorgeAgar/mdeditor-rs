@@ -550,8 +550,7 @@ impl Viewer {
             return;
         };
         tab.motion.stop();
-        self.selecting = None;
-        self.menu = None;
+        let tab_id = tab.id;
         cell.col = col.unwrap_or(0);
         let mut grid = Grid::whole(cell, col.is_some());
         grid.drag = Some(Drag {
@@ -559,6 +558,9 @@ impl Viewer {
             boundary: col.unwrap_or(cell.row),
         });
         tab.focus_grid(grid);
+        self.selecting = None;
+        self.editor_drag = Some(tab_id);
+        self.menu = None;
         cx.notify();
     }
 
@@ -568,6 +570,7 @@ impl Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.editor_drag = None;
         let vim = self.vim_enabled();
         let zoom = self.zoom_factor();
         let mut ended = false;

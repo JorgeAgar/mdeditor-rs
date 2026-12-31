@@ -8203,3 +8203,101 @@ fn preview_ctrl_right_and_empty_fence_word_motion_skip_language_labels() {
         empty_src.len()
     );
 }
+
+#[test]
+fn double_click_jitter_and_outside_drag_do_not_corrupt_editor_selection() {
+    let dir = TempDir::new("click-drag-guard");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "alpha beta gamma\n\nsecond line").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let multi_click_jitter = |cx: &mut VisualTestContext, p: Point<Pixels>, count: usize| {
+        cx.simulate_event(MouseDownEvent {
+            position: p,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: count,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_move(
+            point(p.x + px(4.), p.y),
+            Some(MouseButton::Left),
+            Default::default(),
+        );
+        cx.simulate_event(MouseUpEvent {
+            position: point(p.x + px(4.), p.y),
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: count,
+        });
+        cx.run_until_parked();
+    };
+
+    // Live Preview: double-clicking a word and jittering the mouse keeps the whole word selected.
+    let p = text_point(&v, cx, &[0], 7);
+    cx.simulate_click(p, Default::default());
+    multi_click_jitter(cx, p, 2);
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            b.text[b.selection()].to_owned()
+        }),
+        "beta"
+    );
+
+    // Dragging in from the tab bar into active live Preview does not start a selection.
+    cx.simulate_click(p, Default::default());
+    let tab_pos = cx.debug_bounds("tab-strip").unwrap().center();
+    cx.simulate_mouse_down(tab_pos, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        point(p.x + px(30.), p.y),
+        Some(MouseButton::Left),
+        Default::default(),
+    );
+    cx.simulate_mouse_up(
+        point(p.x + px(30.), p.y),
+        MouseButton::Left,
+        Default::default(),
+    );
+    assert!(with_tab(&v, cx, |t| {
+        t.editor.as_ref().unwrap().buffer.selection().is_empty()
+    }));
+
+    // Source mode: double/triple-click + jitter keeps the selection, and drag from tab bar is ignored.
+    v.update(cx, |v, cx| v.toggle(cx));
+    cx.run_until_parked();
+    let src_bounds = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().bounds());
+    let word = point(src_bounds.left() + px(70.), src_bounds.top() + px(24.));
+    multi_click_jitter(cx, word, 2);
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            b.text[b.selection()].to_owned()
+        }),
+        "beta"
+    );
+    multi_click_jitter(cx, word, 3);
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            b.text[b.selection()].to_owned()
+        }),
+        "alpha beta gamma"
+    );
+
+    cx.simulate_click(word, Default::default());
+    let tab_pos = cx.debug_bounds("tab-strip").unwrap().center();
+    cx.simulate_mouse_down(tab_pos, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        point(word.x + px(40.), word.y),
+        Some(MouseButton::Left),
+        Default::default(),
+    );
+    cx.simulate_mouse_up(
+        point(word.x + px(40.), word.y),
+        MouseButton::Left,
+        Default::default(),
+    );
+    assert!(with_tab(&v, cx, |t| {
+        t.editor.as_ref().unwrap().buffer.selection().is_empty()
+    }));
+}

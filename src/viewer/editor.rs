@@ -420,12 +420,15 @@ impl Viewer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.editor_drag = None;
+                    let tab_id = this.tabs.active().map(|t| t.id);
                     if let Some(ed) = this.editor()
                         && let Some(at) = ed.hit(e.position)
                     {
                         ed.vim.leave_visual(&ed.buffer);
                         ed.select_at(at, e);
                         ed.vim.reset_insert(&ed.buffer);
+                        this.editor_drag = (e.click_count <= 1).then_some(tab_id).flatten();
                         cx.notify();
                     }
                 }),
@@ -433,6 +436,8 @@ impl Viewer {
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if e.dragging()
                     && this.thumb_drag.is_none()
+                    && this.editor_drag.is_some()
+                    && this.editor_drag == this.tabs.active().map(|t| t.id)
                     && let Some(ed) = this.editor()
                     && let Some(at) = ed.hit(e.position)
                 {

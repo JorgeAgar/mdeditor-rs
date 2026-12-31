@@ -74,6 +74,7 @@ impl Viewer {
         };
         self.menu = None;
         self.selecting = None;
+        self.editor_drag = None;
         self.thumb_drag = None;
         tab.selection = None;
         tab.motion.stop();
