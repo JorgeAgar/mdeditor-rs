@@ -8567,3 +8567,19 @@ fn mouse_clicks_cancel_vim_command_pending_operator_and_count() {
         "NORMAL"
     );
 }
+
+#[test]
+fn clicking_after_inline_math_places_caret_at_clicked_occurrence() {
+    let dir = TempDir::new("math-click-offset");
+    let path = dir.join("math.md");
+    let src = "the formula $x^2$ shows the result clearly.";
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let vis = "the formula x² shows the result clearly.";
+    let target = text_point(&v, cx, &[0], vis.rfind("the").unwrap());
+    cx.simulate_click(target, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        src.rfind("the").unwrap()
+    );
+}
