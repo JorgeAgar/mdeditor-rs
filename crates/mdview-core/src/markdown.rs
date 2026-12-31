@@ -4,7 +4,11 @@
 //! files). Rendering then only walks this pre-digested tree, so a frame never
 //! touches the raw Markdown again.
 
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    ops::Range,
+    sync::Arc,
+};
 
 use crate::{
     highlight::{Highlight, highlight},
@@ -477,7 +481,7 @@ pub fn heading_offset(src: &str, anchor: &str) -> Option<usize> {
     let mut p = parser(src, true, true);
     while let Some(event) = p.next() {
         if let Event::Start(tag @ Tag::Heading { .. }) = event {
-            let start = p.ev[p.i - 1].1;
+            let start = p.ev.last_offset();
             let mut heading = Vec::new();
             p.block(tag, &mut heading, false);
             if matches!(heading.first(), Some(Block::Heading { slug, .. }) if *slug == anchor) {
@@ -486,6 +490,104 @@ pub fn heading_offset(src: &str, anchor: &str) -> Option<usize> {
         }
     }
     None
+}
+
+struct EventStream<'a> {
+    src: &'a str,
+    iter: pulldown_cmark::OffsetIter<'a, pulldown_cmark::DefaultBrokenLinkCallback>,
+    buf: VecDeque<(Event<'a>, usize)>,
+    prefix: usize,
+    preserve_lines: bool,
+    rule: Option<usize>,
+    last_offset: usize,
+}
+
+impl<'a> EventStream<'a> {
+    fn new(src: &'a str, prefix: usize, preserve_lines: bool) -> Self {
+        Self {
+            src,
+            iter: Parser::new_ext(src, document_options()).into_offset_iter(),
+            buf: VecDeque::with_capacity(4),
+            prefix,
+            preserve_lines,
+            rule: None,
+            last_offset: 0,
+        }
+    }
+
+    fn fill(&mut self, needed: usize) {
+        while self.buf.len() < needed {
+            let Some((mut event, range)) = self.iter.next() else {
+                break;
+            };
+            if self.preserve_lines {
+                match event {
+                    Event::SoftBreak => event = Event::HardBreak,
+                    Event::Start(Tag::Heading {
+                        level: HeadingLevel::H2,
+                        ..
+                    }) => {
+                        // Inspect only parser-confirmed headings. Leave ATX
+                        // headings, code, tables and front matter alone.
+                        let heading = self.src[range.clone()].trim_end_matches(['\r', '\n']);
+                        if let Some((_, line)) = heading.rsplit_once('\n')
+                            && is_dash_rule(strip_quote_prefix(line))
+                        {
+                            self.rule = Some(
+                                self.prefix + range.start + heading.len() - line.trim_start().len(),
+                            );
+                            event = Event::Start(Tag::Paragraph);
+                        }
+                    }
+                    Event::End(TagEnd::Heading(HeadingLevel::H2)) => {
+                        if let Some(offset) = self.rule.take() {
+                            self.buf.push_back((
+                                Event::End(TagEnd::Paragraph),
+                                self.prefix + range.start,
+                            ));
+                            self.buf.push_back((Event::Rule, offset));
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.buf.push_back((event, self.prefix + range.start));
+        }
+    }
+
+    fn peek(&mut self) -> Option<&Event<'a>> {
+        self.fill(1);
+        self.buf.front().map(|(ev, _)| ev)
+    }
+
+    fn peek_offset(&mut self) -> usize {
+        self.fill(1);
+        self.buf.front().map_or(self.last_offset, |(_, off)| *off)
+    }
+
+    fn peek_second(&mut self) -> Option<&Event<'a>> {
+        self.fill(2);
+        self.buf.get(1).map(|(ev, _)| ev)
+    }
+
+    fn replace_second(&mut self, ev: Event<'a>) {
+        self.fill(2);
+        if let Some(slot) = self.buf.get_mut(1) {
+            slot.0 = ev;
+        }
+    }
+
+    fn next(&mut self) -> Option<Event<'a>> {
+        self.fill(1);
+        let (ev, off) = self.buf.pop_front()?;
+        self.last_offset = off;
+        Some(ev)
+    }
+
+    fn last_offset(&self) -> usize {
+        self.last_offset
+    }
 }
 
 fn parser(src: &str, preserve_lines: bool, syntax_highlight: bool) -> P<'_> {
@@ -498,45 +600,11 @@ fn parser(src: &str, preserve_lines: bool, syntax_highlight: bool) -> P<'_> {
     // document (really a rule and a setext heading), so cut it off here and
     // parse the rest without them.
     let src = &src[front_matter_len(src)..];
-    let opts = document_options();
     let prefix = original_len - src.len();
-    let mut events = Vec::new();
-    let mut rule = None;
-    for (mut event, range) in Parser::new_ext(src, opts).into_offset_iter() {
-        if preserve_lines {
-            match event {
-                Event::SoftBreak => event = Event::HardBreak,
-                Event::Start(Tag::Heading {
-                    level: HeadingLevel::H2,
-                    ..
-                }) => {
-                    // Inspect only parser-confirmed headings. Leave ATX
-                    // headings, code, tables and front matter alone.
-                    let heading = src[range.clone()].trim_end_matches(['\r', '\n']);
-                    if let Some((_, line)) = heading.rsplit_once('\n')
-                        && is_dash_rule(strip_quote_prefix(line))
-                    {
-                        rule = Some(prefix + range.start + heading.len() - line.trim_start().len());
-                        event = Event::Start(Tag::Paragraph);
-                    }
-                }
-                Event::End(TagEnd::Heading(HeadingLevel::H2)) => {
-                    if let Some(offset) = rule.take() {
-                        events.push((Event::End(TagEnd::Paragraph), prefix + range.start));
-                        events.push((Event::Rule, offset));
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-        }
-        events.push((event, prefix + range.start));
-    }
     P {
         starts: Vec::new(),
         children: HashMap::new(),
-        ev: events,
-        i: 0,
+        ev: EventStream::new(src, prefix, preserve_lines),
         slugs: HashMap::new(),
         syntax_highlight,
     }
@@ -552,8 +620,7 @@ enum Capture {
 struct P<'a> {
     starts: Vec<usize>,
     children: HashMap<usize, Vec<usize>>,
-    ev: Vec<(Event<'a>, usize)>,
-    i: usize,
+    ev: EventStream<'a>,
     /// Every heading slug handed out so far (nested headings included),
     /// with how many times its base slug was repeated.
     slugs: HashMap<String, usize>,
@@ -596,25 +663,24 @@ fn is_inline(ev: &Event) -> bool {
 }
 
 impl<'a> P<'a> {
-    fn peek(&self) -> Option<&Event<'a>> {
-        self.ev.get(self.i).map(|(ev, _)| ev)
+    fn peek(&mut self) -> Option<&Event<'a>> {
+        self.ev.peek()
     }
 
     fn next(&mut self) -> Option<Event<'a>> {
-        let e = self.ev.get_mut(self.i)?;
-        self.i += 1;
-        Some(std::mem::replace(&mut e.0, Event::SoftBreak))
+        self.ev.next()
     }
 
     /// Parse blocks until the enclosing container's End event (consumed) or EOF.
     fn blocks(&mut self, out: &mut Vec<Block>, capture: Capture) {
         while let Some(ev) = self.peek() {
-            let start = self.ev[self.i].1;
+            let inline = is_inline(ev);
+            let start = self.ev.peek_offset();
             // Record each block's exact source offset (a single paragraph split by
             // display math can emit several blocks with distinct starts).
             let mut starts = Vec::new();
             let before = out.len();
-            if is_inline(ev) {
+            if inline {
                 // Tight list items emit inline content without a Paragraph.
                 self.paragraph(out, &mut starts);
             } else {
@@ -723,20 +789,20 @@ impl<'a> P<'a> {
                                 self.children
                                     .entry(self.starts.len())
                                     .or_default()
-                                    .push(self.ev[self.i - 1].1);
+                                    .push(self.ev.last_offset());
                             }
                             let mut checked = None;
                             // Tight: Item, TaskListMarker. Loose: Item, Paragraph, TaskListMarker.
                             if let Some(Event::TaskListMarker(c)) = self.peek() {
                                 checked = Some(*c);
-                                self.i += 1;
+                                self.next();
                             } else if matches!(self.peek(), Some(Event::Start(Tag::Paragraph)))
-                                && let Some((Event::TaskListMarker(c), _)) = self.ev.get(self.i + 1)
+                                && let Some(Event::TaskListMarker(c)) = self.ev.peek_second()
                             {
                                 checked = Some(*c);
-                                // Overwrite in place instead of Vec::remove so
+                                // Overwrite in place instead of removing so
                                 // large loose task lists stay O(N).
-                                self.ev[self.i + 1].0 = Event::Text(CowStr::Borrowed(""));
+                                self.ev.replace_second(Event::Text(CowStr::Borrowed("")));
                             }
                             let mut blocks = Vec::new();
                             self.blocks(&mut blocks, Capture::None);
@@ -767,7 +833,7 @@ impl<'a> P<'a> {
                                 self.children
                                     .entry(self.starts.len())
                                     .or_default()
-                                    .push(self.ev[self.i - 1].1);
+                                    .push(self.ev.last_offset());
                             }
                             rows.push(self.cells());
                         }
@@ -853,7 +919,7 @@ impl<'a> P<'a> {
             }
             match self.peek() {
                 Some(Event::DisplayMath(_)) => {
-                    let math_start = self.ev[self.i].1;
+                    let math_start = self.ev.peek_offset();
                     if let Some(Event::DisplayMath(tex)) = self.next() {
                         // pulldown-cmark normalizes CRLF in code blocks but
                         // not here: make the source independent of the
@@ -915,7 +981,7 @@ impl<'a> P<'a> {
             {
                 break;
             }
-            let ev_offset = self.ev[self.i].1;
+            let ev_offset = self.ev.peek_offset();
             let ev = self.next().unwrap();
             if first_offset.is_none()
                 && !matches!(ev, Event::SoftBreak | Event::HardBreak | Event::End(_))

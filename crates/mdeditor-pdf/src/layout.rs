@@ -25,7 +25,10 @@ use mdview_core::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use unicode_bidi::{BidiClass, BidiInfo, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
@@ -80,23 +83,138 @@ fn page_dimensions(paper: &str) -> (f32, f32) {
 
 type Headings<'a> = HashSet<&'a str>;
 
-fn collect_headings<'a>(blocks: &'a [Block], headings: &mut Headings<'a>) {
+fn collect_headings_and_footnotes<'a>(
+    blocks: &'a [Block],
+    headings: &mut Headings<'a>,
+    footnotes: &mut HashSet<String>,
+) {
     for block in blocks {
         match block {
             Block::Heading { slug, .. } => {
                 headings.insert(slug);
             }
-            Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
-                collect_headings(blocks, headings);
+            Block::Footnote { label, blocks } => {
+                footnotes.insert(footnote_key(label));
+                collect_headings_and_footnotes(blocks, headings, footnotes);
+            }
+            Block::Quote { blocks, .. } => {
+                collect_headings_and_footnotes(blocks, headings, footnotes);
             }
             Block::List { items, .. } => {
                 for item in items {
-                    collect_headings(&item.blocks, headings);
+                    collect_headings_and_footnotes(&item.blocks, headings, footnotes);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Returns `true` if any internal heading or footnote link appears before its
+/// destination in document order (so a fast geometry-only dry-run pass is
+/// needed to resolve forward link targets while streaming pages).
+fn has_forward_anchor_links(
+    blocks: &[Block],
+    headings: &Headings<'_>,
+    defined_footnotes: &HashSet<String>,
+) -> bool {
+    fn check_rich(
+        text: &RichText,
+        headings: &Headings<'_>,
+        defined_footnotes: &HashSet<String>,
+        seen: &HashSet<String>,
+    ) -> bool {
+        for link in &text.links {
+            match link {
+                Link::Url(url) => {
+                    if let Some(LinkDest::Anchor(id)) = target(url, headings)
+                        && !seen.contains(&id)
+                    {
+                        return true;
+                    }
+                }
+                Link::Footnote(label) => {
+                    let key = footnote_key(label);
+                    if defined_footnotes.contains(&key) && !seen.contains(&key) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn walk(
+        blocks: &[Block],
+        headings: &Headings<'_>,
+        defined_footnotes: &HashSet<String>,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        for block in blocks {
+            match block {
+                Block::Heading { slug, text, .. } => {
+                    if check_rich(text, headings, defined_footnotes, seen) {
+                        return true;
+                    }
+                    if !slug.is_empty() {
+                        seen.insert(slug.clone());
+                    }
+                }
+                Block::Paragraph(text) => {
+                    if check_rich(text, headings, defined_footnotes, seen) {
+                        return true;
+                    }
+                }
+                Block::Table { header, rows, .. } => {
+                    for cell in header {
+                        if check_rich(cell, headings, defined_footnotes, seen) {
+                            return true;
+                        }
+                    }
+                    for row in rows {
+                        for cell in row {
+                            if check_rich(cell, headings, defined_footnotes, seen) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                Block::Images(images) => {
+                    for img in images {
+                        if let Some(url) = img.link.as_deref()
+                            && let Some(LinkDest::Anchor(id)) = target(url, headings)
+                            && !seen.contains(&id)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                Block::Quote { blocks, .. } => {
+                    if walk(blocks, headings, defined_footnotes, seen) {
+                        return true;
+                    }
+                }
+                Block::Footnote { label, blocks } => {
+                    seen.insert(footnote_key(label));
+                    if walk(blocks, headings, defined_footnotes, seen) {
+                        return true;
+                    }
+                }
+                Block::List { items, .. } => {
+                    for item in items {
+                        if walk(&item.blocks, headings, defined_footnotes, seen) {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    let mut seen = HashSet::new();
+    walk(blocks, headings, defined_footnotes, &mut seen)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +298,7 @@ struct WrappedLine {
     height: f32,
 }
 
+#[cfg_attr(test, derive(Clone))]
 enum DrawItem {
     Begin(TagGroup),
     End,
@@ -209,6 +328,7 @@ enum DrawItem {
     },
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct PageLinkRect {
     link_id: usize,
     dest: LinkDest,
@@ -216,6 +336,7 @@ struct PageLinkRect {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct PageContent {
     items: Vec<DrawItem>,
     links: Vec<PageLinkRect>,
@@ -226,266 +347,45 @@ struct QuoteBar {
     start_y: f32,
 }
 
+#[cfg(test)]
 pub struct RenderedDocument {
+    krilla_doc: KrillaDocument,
     pages: Vec<PageContent>,
     destinations: HashMap<String, XyzDestination>,
     outline: Vec<(u8, String, XyzDestination)>,
-    page_w: f32,
     page_h: f32,
     margin_pt: f32,
     catalog: FontCatalog,
-    #[cfg(test)]
     emitted_pictures: Vec<(f64, Picture)>,
-    #[cfg(test)]
     emitted_links: Vec<LinkDest>,
-    #[cfg(test)]
     emitted_texts: Vec<String>,
 }
 
+#[cfg(test)]
 impl RenderedDocument {
-    pub fn into_pdf(mut self) -> Result<Vec<u8>, String> {
-        let mut doc = KrillaDocument::new_with(SerializeSettings {
-            render_svg_glyph_fn: krilla_svg::render_svg_glyph,
-            ..Default::default()
-        });
-        let page_settings = PageSettings::from_wh(self.page_w, self.page_h)
-            .ok_or_else(|| "Invalid page size".to_owned())?;
-
-        // Build page-number font once.
-        let num_face_id = self.catalog.primary_face(FontStyle {
-            mono: false,
-            bold: false,
-            italic: false,
-        });
-
-        // Logical blocks can span pages. Only the marked content identifiers
-        // belong to a particular page, so keep the group stack across pages.
-        let mut tree = TagTree::new();
-        let mut stack = Vec::<TagGroup>::new();
-        let mut svg_fonts = SvgFontCache::default();
-        for (page_idx, content) in self.pages.iter().enumerate() {
-            let mut page = doc.start_page_with(page_settings.clone());
-
-            // Group link rectangles by logical link_id so wrapped links emit
-            // a single clickable PDF link annotation.
-            let mut grouped: Vec<(usize, LinkDest, Vec<[f32; 4]>)> = Vec::new();
-            let mut group_idx: HashMap<usize, usize> = HashMap::new();
-            for l in &content.links {
-                if let Some(&idx) = group_idx.get(&l.link_id) {
-                    grouped[idx].2.push(l.rect);
-                } else {
-                    let idx = grouped.len();
-                    group_idx.insert(l.link_id, idx);
-                    grouped.push((l.link_id, l.dest.clone(), vec![l.rect]));
-                }
-            }
-            for (_, dest, rects) in grouped {
-                let target = match dest {
-                    LinkDest::Url(url) => Target::Action(Action::Link(LinkAction::new(url))),
-                    LinkDest::Anchor(slug) => {
-                        let Some(xyz) = self.destinations.get(&slug).cloned() else {
-                            continue;
-                        };
-                        Target::Destination(Destination::Named(NamedDestination::new(slug, xyz)))
-                    }
-                };
-                if rects.len() == 1 {
-                    let [x0, y0, x1, y1] = rects[0];
-                    if let Some(rect) = Rect::from_ltrb(x0, y0, x1, y1) {
-                        page.add_annotation(Annotation::from(LinkAnnotation::new(rect, target)));
-                    }
-                } else {
-                    let quads: Vec<Quadrilateral> = rects
-                        .into_iter()
-                        .filter_map(|[x0, y0, x1, y1]| {
-                            let r = Rect::from_ltrb(x0, y0, x1, y1)?;
-                            Some(Quadrilateral([
-                                Point::from_xy(r.left(), r.top()),
-                                Point::from_xy(r.right(), r.top()),
-                                Point::from_xy(r.right(), r.bottom()),
-                                Point::from_xy(r.left(), r.bottom()),
-                            ]))
-                        })
-                        .collect();
-                    if !quads.is_empty() {
-                        page.add_annotation(Annotation::from(
-                            LinkAnnotation::new_with_quad_points(quads, target),
-                        ));
-                    }
-                }
-            }
-
-            let mut surface = page.surface();
-            // Keep a single marked-content span open across consecutive glyph
-            // runs inside the same logical TagGroup to avoid emitting a
-            // separate BDC/EMC and TagTree leaf per line or inline span.
-            let mut text_tagged = false;
-            let mut active_fill: Option<[u8; 3]> = None;
-            let mut stroke_is_none = false;
-            let close_text_tag = |surface: &mut Surface<'_>, text_tagged: &mut bool| {
-                if *text_tagged {
-                    surface.end_tagged();
-                    *text_tagged = false;
-                }
-            };
-            for item in &content.items {
-                match item {
-                    DrawItem::Begin(group) => {
-                        close_text_tag(&mut surface, &mut text_tagged);
-                        stack.push(group.clone());
-                    }
-                    DrawItem::End => {
-                        close_text_tag(&mut surface, &mut text_tagged);
-                        let group = stack.pop().expect("balanced PDF structure");
-                        if let Some(parent) = stack.last_mut() {
-                            parent.push(group);
-                        } else {
-                            tree.push(group);
-                        }
-                    }
-                    DrawItem::Glyphs {
-                        x,
-                        baseline_y,
-                        face_id,
-                        size,
-                        color,
-                        text,
-                        glyphs,
-                    } => {
-                        if glyphs.is_empty() {
-                            continue;
-                        }
-                        let font = self.catalog.font(*face_id).krilla.clone();
-                        if !stroke_is_none {
-                            surface.set_stroke(None);
-                            stroke_is_none = true;
-                        }
-                        if active_fill != Some(*color) {
-                            surface.set_fill(Some(Fill {
-                                paint: rgb_color(*color).into(),
-                                ..Default::default()
-                            }));
-                            active_fill = Some(*color);
-                        }
-                        if !text_tagged {
-                            stack
-                                .last_mut()
-                                .expect("content inside a block")
-                                .push(surface.start_tagged(ContentTag::Other));
-                            text_tagged = true;
-                        }
-                        surface.draw_glyphs(
-                            Point::from_xy(*x, *baseline_y),
-                            glyphs,
-                            font,
-                            text,
-                            *size,
-                            false,
-                        );
-                    }
-                    DrawItem::Line {
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        width,
-                        color,
-                    } => {
-                        close_text_tag(&mut surface, &mut text_tagged);
-                        let mut pb = PathBuilder::new();
-                        pb.move_to(*x0, *y0);
-                        pb.line_to(*x1, *y1);
-                        if let Some(path) = pb.finish() {
-                            surface.set_fill(None);
-                            active_fill = None;
-                            surface.set_stroke(Some(Stroke {
-                                paint: rgb_color(*color).into(),
-                                width: *width,
-                                ..Default::default()
-                            }));
-                            stroke_is_none = false;
-                            surface.start_tagged(ContentTag::Artifact(ArtifactType::Other));
-                            surface.draw_path(&path);
-                            surface.end_tagged();
-                        }
-                    }
-                    DrawItem::Picture {
-                        x,
-                        y,
-                        width,
-                        height,
-                        picture,
-                    } => {
-                        close_text_tag(&mut surface, &mut text_tagged);
-                        let Some(size) = Size::from_wh(*width, *height) else {
-                            continue;
-                        };
-                        stack
-                            .last_mut()
-                            .expect("content inside a block")
-                            .push(surface.start_tagged(ContentTag::Other));
-                        match &picture.kind {
-                            PictureKind::Raster { image, .. } => {
-                                surface.push_transform(&Transform::from_translate(*x, *y));
-                                surface.draw_image(image.clone(), size);
-                                surface.pop();
-                            }
-                            PictureKind::Svg { tree, filters, .. } => {
-                                surface.push_transform(&Transform::from_translate(*x, *y));
-                                svg_render::draw_svg(
-                                    &mut surface,
-                                    tree,
-                                    filters,
-                                    size,
-                                    &mut svg_fonts,
-                                );
-                                surface.pop();
-                            }
-                        }
-                        surface.end_tagged();
-                        active_fill = None;
-                        stroke_is_none = false;
-                    }
-                }
-            }
-            close_text_tag(&mut surface, &mut text_tagged);
-
-            // Centered page number in bottom margin.
-            let num_text = (page_idx + 1).to_string();
-            let (num_glyphs, num_adv_em) = self.catalog.font(num_face_id).shape(&num_text, false);
-            if !num_glyphs.is_empty() {
-                let num_w = num_adv_em * BODY_SIZE;
-                let num_x = (self.page_w - num_w) * 0.5;
-                let num_y = (self.page_h - self.margin_pt * 0.5).min(self.page_h - 8.0);
-                let font = self.catalog.font(num_face_id).krilla.clone();
-                surface.set_stroke(None);
-                surface.set_fill(Some(Fill {
-                    paint: rgb_color(COLOR_TEXT).into(),
-                    ..Default::default()
-                }));
-                surface.start_tagged(ContentTag::Artifact(ArtifactType::Footer));
-                surface.draw_glyphs(
-                    Point::from_xy(num_x, num_y),
-                    &num_glyphs,
-                    font,
-                    &num_text,
-                    BODY_SIZE,
-                    false,
-                );
-                surface.end_tagged();
-            }
-
-            surface.finish();
-            page.finish();
-        }
-
-        debug_assert!(stack.is_empty());
-        doc.set_tag_tree(tree);
-        if !self.outline.is_empty() {
-            doc.set_outline(build_outline(&self.outline));
-        }
-
-        doc.finish().map_err(|e| format!("{e:?}"))
+    pub fn into_pdf(self) -> Result<Vec<u8>, String> {
+        let Self {
+            krilla_doc,
+            pages,
+            destinations,
+            outline,
+            catalog,
+            emitted_pictures,
+            emitted_links,
+            emitted_texts,
+            ..
+        } = self;
+        drop((
+            pages,
+            destinations,
+            outline,
+            catalog,
+            emitted_pictures,
+            emitted_links,
+            emitted_texts,
+        ));
+        media::clear_scratch_pool();
+        krilla_doc.finish().map_err(|e| format!("{e:?}"))
     }
 }
 
@@ -520,9 +420,44 @@ fn build_outline(entries: &[(u8, String, XyzDestination)]) -> Outline {
 
 #[derive(Default)]
 struct PreRenderedMedia {
-    math: HashMap<String, Option<Picture>>,
-    mermaid: HashMap<String, Option<Picture>>,
-    images: HashMap<String, Option<Picture>>,
+    math: HashMap<String, (Option<Picture>, usize)>,
+    mermaid: HashMap<String, (Option<Picture>, usize)>,
+    images: HashMap<String, (Option<Picture>, usize)>,
+}
+
+impl PreRenderedMedia {
+    fn get_or_take(
+        map: &mut HashMap<String, (Option<Picture>, usize)>,
+        key: &str,
+        dry_run: bool,
+    ) -> Option<Picture> {
+        if dry_run {
+            return map.get(key).and_then(|(pic, _)| pic.clone());
+        }
+        let remove = if let Some((_, count)) = map.get_mut(key) {
+            *count = count.saturating_sub(1);
+            *count == 0
+        } else {
+            return None;
+        };
+        if remove {
+            map.remove(key).and_then(|(pic, _)| pic)
+        } else {
+            map.get(key).and_then(|(pic, _)| pic.clone())
+        }
+    }
+
+    fn take_math(&mut self, key: &str, dry_run: bool) -> Option<Picture> {
+        Self::get_or_take(&mut self.math, key, dry_run)
+    }
+
+    fn take_mermaid(&mut self, key: &str, dry_run: bool) -> Option<Picture> {
+        Self::get_or_take(&mut self.mermaid, key, dry_run)
+    }
+
+    fn take_image(&mut self, key: &str, dry_run: bool) -> Option<Picture> {
+        Self::get_or_take(&mut self.images, key, dry_run)
+    }
 }
 
 struct PreShapedBlock {
@@ -999,11 +934,6 @@ fn try_preshape_top_block(
     }
 }
 
-enum WorkItem {
-    Media(usize),
-    TextBatch(usize, usize),
-}
-
 enum MediaJob {
     Math(String),
     Mermaid(String),
@@ -1012,36 +942,48 @@ enum MediaJob {
 
 fn collect_media_jobs(
     blocks: &[Block],
-    seen_math: &mut HashSet<String>,
-    seen_mermaid: &mut HashSet<String>,
-    seen_images: &mut HashSet<String>,
+    math_counts: &mut HashMap<String, usize>,
+    mermaid_counts: &mut HashMap<String, usize>,
+    image_counts: &mut HashMap<String, usize>,
     jobs: &mut Vec<MediaJob>,
 ) {
     for block in blocks {
         match block {
             Block::Math(s) => {
-                if seen_math.insert(s.to_string()) {
+                let entry = math_counts.entry(s.to_string()).or_insert(0);
+                if *entry == 0 {
                     jobs.push(MediaJob::Math(s.to_string()));
                 }
+                *entry += 1;
             }
             Block::Mermaid(s) => {
-                if seen_mermaid.insert(s.to_string()) {
+                let entry = mermaid_counts.entry(s.to_string()).or_insert(0);
+                if *entry == 0 {
                     jobs.push(MediaJob::Mermaid(s.to_string()));
                 }
+                *entry += 1;
             }
             Block::Images(images) => {
                 for img in images {
-                    if seen_images.insert(img.url.clone()) {
+                    let entry = image_counts.entry(img.url.clone()).or_insert(0);
+                    if *entry == 0 {
                         jobs.push(MediaJob::Image(img.url.clone()));
                     }
+                    *entry += 1;
                 }
             }
             Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
-                collect_media_jobs(blocks, seen_math, seen_mermaid, seen_images, jobs);
+                collect_media_jobs(blocks, math_counts, mermaid_counts, image_counts, jobs);
             }
             Block::List { items, .. } => {
                 for item in items {
-                    collect_media_jobs(&item.blocks, seen_math, seen_mermaid, seen_images, jobs);
+                    collect_media_jobs(
+                        &item.blocks,
+                        math_counts,
+                        mermaid_counts,
+                        image_counts,
+                        jobs,
+                    );
                 }
             }
             _ => {}
@@ -1140,61 +1082,37 @@ fn collect_used_styles(blocks: &[Block], styles: &mut Vec<FontStyle>) {
     scan_blocks(blocks, &mut add);
 }
 
-fn prerender_and_preshape(
-    doc: &Document,
-    opts: &Options,
-    headings: &Headings<'_>,
-    content_width: f32,
-    used_styles: &[FontStyle],
-    catalog: &mut FontCatalog,
-) -> (PreRenderedMedia, Vec<Option<PreShapedBlock>>) {
-    let mut seen_math = HashSet::new();
-    let mut seen_mermaid = HashSet::new();
-    let mut seen_images = HashSet::new();
+const MAX_MEDIA_THREADS: usize = 2;
+const PRESHAPE_RING: usize = 16;
+const MAX_PRESHAPE_THREADS: usize = 4;
+
+fn prerender_media(doc: &Document, opts: &Options, catalog: &mut FontCatalog) -> PreRenderedMedia {
+    let mut math_counts = HashMap::new();
+    let mut mermaid_counts = HashMap::new();
+    let mut image_counts = HashMap::new();
     let mut jobs = Vec::new();
     collect_media_jobs(
         &doc.blocks,
-        &mut seen_math,
-        &mut seen_mermaid,
-        &mut seen_images,
+        &mut math_counts,
+        &mut mermaid_counts,
+        &mut image_counts,
         &mut jobs,
     );
-    // Start the largest Mermaid diagrams first so the critical-path job begins
-    // immediately while spare threads process smaller diagrams and text blocks.
+    if jobs.is_empty() {
+        return PreRenderedMedia::default();
+    }
+
+    // Start the largest Mermaid diagrams first so the critical-path diagram
+    // runs on worker 0 while worker 1 drains smaller diagrams sequentially.
     jobs.sort_by_key(|job| match job {
         MediaJob::Mermaid(s) => (0u8, std::cmp::Reverse(s.len())),
         MediaJob::Image(s) => (1u8, std::cmp::Reverse(s.len())),
         MediaJob::Math(s) => (2u8, std::cmp::Reverse(s.len())),
     });
 
-    let preshape_indices: Vec<usize> = doc
-        .blocks
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, b)| {
-            matches!(
-                b,
-                Block::Heading { .. } | Block::Paragraph(_) | Block::Code { .. }
-            )
-            .then_some(idx)
-        })
-        .collect();
-
-    let should_preshape =
-        !preshape_indices.is_empty() && (preshape_indices.len() >= 8 || !jobs.is_empty());
-
-    let primary_fonts: Option<PrimaryFonts> = should_preshape.then(|| {
-        let mut map = HashMap::with_capacity(used_styles.len());
-        for &style in used_styles {
-            let id = catalog.primary_face(style);
-            map.insert(style, (id, catalog.font(id).clone()));
-        }
-        map
-    });
-
-    let has_mermaid = !seen_mermaid.is_empty();
-    let has_local_svg_text = seen_images
-        .iter()
+    let has_mermaid = !mermaid_counts.is_empty();
+    let has_local_svg_text = image_counts
+        .keys()
         .any(|url| media::local_svg_needs_system_fonts(&opts.base, url));
 
     let diagram_font: Option<DiagramFont> = has_mermaid.then(|| catalog.diagram_font());
@@ -1212,146 +1130,233 @@ fn prerender_and_preshape(
     let svg_font_family = catalog.body_family().to_owned();
     let base_dir = &opts.base;
 
-    let run_job = |job: &MediaJob| -> Option<Picture> {
+    // When a document has several Mermaid diagrams, run merman layout first
+    // (holding only compact SVG bytes) before parsing usvg trees in parallel.
+    // This keeps the exact same critical-path latency while preventing finished
+    // usvg trees from overlapping with the largest diagram's graph-layout peak.
+    let split_mermaid_svg = mermaid_counts.len() > 2;
+    enum RawMedia {
+        Ready(Option<Picture>),
+        MermaidSvg(Option<Vec<u8>>),
+    }
+
+    let run_job = |job: &MediaJob| -> RawMedia {
         match job {
-            MediaJob::Math(s) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                mdeditor_graphics::math_svg(19.36, s, [0.1, 0.1, 0.1])
-            }))
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|svg| media::svg_with_options(svg.into_bytes(), None, None)),
+            MediaJob::Math(s) => RawMedia::Ready(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    mdeditor_graphics::math_svg(19.36, s, [0.1, 0.1, 0.1])
+                }))
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|svg| media::svg_with_options(svg.into_bytes(), None, None)),
+            ),
             MediaJob::Mermaid(s) => {
                 let df = diagram_font.as_ref().unwrap();
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| df.render(s)))
-                    .ok()
-                    .and_then(Result::ok)
-                    .and_then(|svg| {
-                        media::svg_with_options(
-                            svg.into_bytes(),
-                            Some(&svg_font_family),
-                            svg_fontdb.clone(),
-                        )
-                    })
+                let rendered =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| df.render(s)))
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(String::into_bytes);
+                if split_mermaid_svg {
+                    RawMedia::MermaidSvg(rendered)
+                } else {
+                    RawMedia::Ready(rendered.and_then(|bytes| {
+                        media::svg_with_options(bytes, Some(&svg_font_family), svg_fontdb.clone())
+                    }))
+                }
             }
-            MediaJob::Image(url) => media::local_with_svg_opts(
+            MediaJob::Image(url) => RawMedia::Ready(media::local_with_svg_opts(
                 base_dir,
                 url,
                 Some(&svg_font_family),
                 svg_fontdb.clone(),
-            ),
+            )),
         }
     };
 
-    let mut work = Vec::new();
-    for i in 0..jobs.len() {
-        work.push(WorkItem::Media(i));
-    }
-    const TEXT_BATCH: usize = 4;
-    if should_preshape {
-        let mut start = 0;
-        while start < preshape_indices.len() {
-            let end = (start + TEXT_BATCH).min(preshape_indices.len());
-            work.push(WorkItem::TextBatch(start, end));
-            start = end;
-        }
-    }
-
-    let mut preshaped: Vec<Option<PreShapedBlock>> = (0..doc.blocks.len()).map(|_| None).collect();
-
-    if work.is_empty() {
-        return (PreRenderedMedia::default(), preshaped);
-    }
-
+    // Cap media concurrency at 2 workers so at most two Mermaid layouts or two
+    // raster pixel buffers exist in memory simultaneously while keeping the
+    // critical-path latency equal or faster.
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
-        .min(work.len())
-        .min(8);
+        .min(jobs.len())
+        .min(MAX_MEDIA_THREADS);
 
-    let media_results: Vec<Option<Picture>> = if threads <= 1 {
-        let mut res = Vec::with_capacity(jobs.len());
-        for job in &jobs {
-            res.push(run_job(job));
-        }
-        if let Some(ref primary) = primary_fonts {
-            for &b_idx in &preshape_indices {
-                preshaped[b_idx] =
-                    try_preshape_top_block(&doc.blocks[b_idx], content_width, headings, primary);
-            }
-        }
-        res
+    let raw_results: Vec<RawMedia> = if threads <= 1 {
+        jobs.iter().map(run_job).collect()
     } else {
         let next = AtomicUsize::new(0);
-        let media_slots: Vec<std::sync::Mutex<Option<Picture>>> = (0..jobs.len())
-            .map(|_| std::sync::Mutex::new(None))
-            .collect();
-        let text_slots: Vec<std::sync::Mutex<Option<PreShapedBlock>>> = (0..preshape_indices.len())
-            .map(|_| std::sync::Mutex::new(None))
-            .collect();
-        let primary_ref = primary_fonts.as_ref();
+        let slots: Vec<Mutex<Option<RawMedia>>> =
+            (0..jobs.len()).map(|_| Mutex::new(None)).collect();
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 scope.spawn(|| {
                     loop {
-                        let w_idx = next.fetch_add(1, Ordering::Relaxed);
-                        if w_idx >= work.len() {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= jobs.len() {
                             break;
                         }
-                        match work[w_idx] {
-                            WorkItem::Media(i) => {
-                                *media_slots[i].lock().unwrap() = run_job(&jobs[i]);
-                            }
-                            WorkItem::TextBatch(start, end) => {
-                                if let Some(primary) = primary_ref {
-                                    for slot_i in start..end {
-                                        let b_idx = preshape_indices[slot_i];
-                                        let built = try_preshape_top_block(
-                                            &doc.blocks[b_idx],
-                                            content_width,
-                                            headings,
-                                            primary,
-                                        );
-                                        *text_slots[slot_i].lock().unwrap() = built;
-                                    }
-                                }
-                            }
-                        }
+                        *slots[i].lock().unwrap() = Some(run_job(&jobs[i]));
                     }
                 });
             }
         });
-        for (slot_i, slot) in text_slots.into_iter().enumerate() {
-            preshaped[preshape_indices[slot_i]] = slot.into_inner().unwrap();
-        }
-        media_slots
+        slots
             .into_iter()
-            .map(|m| m.into_inner().unwrap())
+            .map(|m| m.into_inner().unwrap().unwrap())
             .collect()
+    };
+    drop(diagram_font);
+
+    let media_results: Vec<Option<Picture>> = if !split_mermaid_svg {
+        raw_results
+            .into_iter()
+            .map(|r| match r {
+                RawMedia::Ready(p) => p,
+                RawMedia::MermaidSvg(_) => unreachable!(),
+            })
+            .collect()
+    } else {
+        let parse_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(jobs.len())
+            .min(MAX_MEDIA_THREADS);
+        let next = AtomicUsize::new(0);
+        let slots: Vec<Mutex<Option<Picture>>> =
+            (0..raw_results.len()).map(|_| Mutex::new(None)).collect();
+        let raw_slots: Vec<Mutex<Option<RawMedia>>> = raw_results
+            .into_iter()
+            .map(|r| Mutex::new(Some(r)))
+            .collect();
+        std::thread::scope(|scope| {
+            for _ in 0..parse_threads {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= raw_slots.len() {
+                            break;
+                        }
+                        let raw = raw_slots[i].lock().unwrap().take().unwrap();
+                        let pic = match raw {
+                            RawMedia::Ready(p) => p,
+                            RawMedia::MermaidSvg(bytes) => bytes.and_then(|b| {
+                                media::svg_with_options(
+                                    b,
+                                    Some(&svg_font_family),
+                                    svg_fontdb.clone(),
+                                )
+                            }),
+                        };
+                        *slots[i].lock().unwrap() = pic;
+                    }
+                });
+            }
+        });
+        slots.into_iter().map(|m| m.into_inner().unwrap()).collect()
     };
 
     let mut out = PreRenderedMedia::default();
     for (job, pic) in jobs.into_iter().zip(media_results) {
         match job {
             MediaJob::Math(k) => {
-                out.math.insert(k, pic);
+                let count = math_counts.get(&k).copied().unwrap_or(1);
+                out.math.insert(k, (pic, count));
             }
             MediaJob::Mermaid(k) => {
-                out.mermaid.insert(k, pic);
+                let count = mermaid_counts.get(&k).copied().unwrap_or(1);
+                out.mermaid.insert(k, (pic, count));
             }
             MediaJob::Image(k) => {
-                out.images.insert(k, pic);
+                let count = image_counts.get(&k).copied().unwrap_or(1);
+                out.images.insert(k, (pic, count));
             }
         }
     }
-    (out, preshaped)
+    out
+}
+
+struct PreshapeRingState {
+    next_claim: usize,
+    consumed: usize,
+    slots: Vec<Option<Option<PreShapedBlock>>>,
+}
+
+struct PreshapeRing {
+    state: Mutex<PreshapeRingState>,
+    space_cv: Condvar,
+    ready_cv: Condvar,
+}
+
+impl PreshapeRing {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(PreshapeRingState {
+                next_claim: 0,
+                consumed: 0,
+                slots: (0..PRESHAPE_RING).map(|_| None).collect(),
+            }),
+            space_cv: Condvar::new(),
+            ready_cv: Condvar::new(),
+        }
+    }
+
+    fn claim_batch(&self, total: usize) -> Option<(usize, usize)> {
+        let mut st = self.state.lock().unwrap();
+        loop {
+            if st.next_claim >= total {
+                return None;
+            }
+            let in_flight = st.next_claim - st.consumed;
+            if in_flight < PRESHAPE_RING {
+                let avail = PRESHAPE_RING - in_flight;
+                let batch = avail.min(total - st.next_claim).min(2);
+                let start = st.next_claim;
+                st.next_claim += batch;
+                return Some((start, start + batch));
+            }
+            st = self.space_cv.wait(st).unwrap();
+        }
+    }
+
+    fn publish_batch(&self, start: usize, results: Vec<Option<PreShapedBlock>>) {
+        let mut st = self.state.lock().unwrap();
+        for (offset, res) in results.into_iter().enumerate() {
+            st.slots[(start + offset) % PRESHAPE_RING] = Some(res);
+        }
+        self.ready_cv.notify_one();
+    }
+
+    fn take_next(&self, idx: usize) -> Option<PreShapedBlock> {
+        let mut st = self.state.lock().unwrap();
+        let slot_idx = idx % PRESHAPE_RING;
+        while st.slots[slot_idx].is_none() {
+            st = self.ready_cv.wait(st).unwrap();
+        }
+        let val = st.slots[slot_idx].take().unwrap();
+        st.consumed = idx + 1;
+        self.space_cv.notify_all();
+        val
+    }
 }
 
 struct Layouter<'a> {
     opts: &'a Options,
     headings: Headings<'a>,
+    defined_footnotes: HashSet<String>,
     catalog: FontCatalog,
     media: PreRenderedMedia,
-    preshaped: Vec<Option<PreShapedBlock>>,
+    used_styles: Vec<FontStyle>,
+    next_preshaped: Option<PreShapedBlock>,
+    enable_preshape: bool,
+    dry_run: bool,
+    krilla_doc: KrillaDocument,
+    page_settings: PageSettings,
+    tag_tree: TagTree,
+    tag_stack: Vec<TagGroup>,
+    svg_fonts: SvgFontCache,
+    num_face_id: usize,
     page_w: f32,
     page_h: f32,
     margin_pt: f32,
@@ -1359,7 +1364,8 @@ struct Layouter<'a> {
     content_top: f32,
     content_width: f32,
     content_bottom: f32,
-    pages: Vec<PageContent>,
+    current_page: PageContent,
+    cur_page_idx: usize,
     cur_y: f32,
     at_top: bool,
     quote_bars: Vec<QuoteBar>,
@@ -1367,6 +1373,8 @@ struct Layouter<'a> {
     destinations: HashMap<String, XyzDestination>,
     outline: Vec<(u8, String, XyzDestination)>,
     next_link_id: usize,
+    #[cfg(test)]
+    pages: Vec<PageContent>,
     #[cfg(test)]
     emitted_pictures: Vec<(f64, Picture)>,
     #[cfg(test)]
@@ -1378,7 +1386,8 @@ struct Layouter<'a> {
 impl<'a> Layouter<'a> {
     fn new(doc: &'a Document, opts: &'a Options) -> Self {
         let mut headings = Headings::new();
-        collect_headings(&doc.blocks, &mut headings);
+        let mut defined_footnotes = HashSet::new();
+        collect_headings_and_footnotes(&doc.blocks, &mut headings, &mut defined_footnotes);
         let (page_w, page_h) = page_dimensions(opts.paper);
         let margin_pt = f32::from(opts.margin) * 72.0 / 25.4;
         let content_left = margin_pt;
@@ -1390,21 +1399,35 @@ impl<'a> Layouter<'a> {
         let mut used_styles = Vec::with_capacity(8);
         collect_used_styles(&doc.blocks, &mut used_styles);
         catalog.preload_styles(&used_styles);
-        let (media, preshaped) = prerender_and_preshape(
-            doc,
-            opts,
-            &headings,
-            content_width,
-            &used_styles,
-            &mut catalog,
-        );
+        let num_face_id = catalog.primary_face(FontStyle {
+            mono: false,
+            bold: false,
+            italic: false,
+        });
+        let media = prerender_media(doc, opts, &mut catalog);
+        let krilla_doc = KrillaDocument::new_with(SerializeSettings {
+            render_svg_glyph_fn: krilla_svg::render_svg_glyph,
+            ..Default::default()
+        });
+        let page_settings =
+            PageSettings::from_wh(page_w, page_h).expect("page dimensions are positive");
 
         Self {
             opts,
             headings,
+            defined_footnotes,
             catalog,
             media,
-            preshaped,
+            used_styles,
+            next_preshaped: None,
+            enable_preshape: true,
+            dry_run: false,
+            krilla_doc,
+            page_settings,
+            tag_tree: TagTree::new(),
+            tag_stack: Vec::new(),
+            svg_fonts: SvgFontCache::default(),
+            num_face_id,
             page_w,
             page_h,
             margin_pt,
@@ -1412,7 +1435,8 @@ impl<'a> Layouter<'a> {
             content_top,
             content_width,
             content_bottom,
-            pages: vec![PageContent::default()],
+            current_page: PageContent::default(),
+            cur_page_idx: 0,
             cur_y: content_top,
             at_top: true,
             quote_bars: Vec::new(),
@@ -1420,6 +1444,8 @@ impl<'a> Layouter<'a> {
             destinations: HashMap::new(),
             outline: Vec::new(),
             next_link_id: 1,
+            #[cfg(test)]
+            pages: Vec::new(),
             #[cfg(test)]
             emitted_pictures: Vec::new(),
             #[cfg(test)]
@@ -1429,12 +1455,256 @@ impl<'a> Layouter<'a> {
         }
     }
 
+    fn run_dry_pass_if_needed(&mut self, blocks: &[Block]) {
+        if !has_forward_anchor_links(blocks, &self.headings, &self.defined_footnotes) {
+            return;
+        }
+        self.dry_run = true;
+        let left = self.content_left;
+        let width = self.content_width;
+        self.layout_blocks(blocks, left, width, 0, None, None, false);
+        self.dry_run = false;
+        self.cur_page_idx = 0;
+        self.cur_y = self.content_top;
+        self.at_top = true;
+        self.quote_bars.clear();
+        self.pending_markers.clear();
+        self.next_link_id = 1;
+    }
+
+    fn flush_current_page(&mut self) {
+        if self.dry_run {
+            return;
+        }
+        #[cfg(test)]
+        self.pages.push(self.current_page.clone());
+
+        let page_idx = self.cur_page_idx;
+        let mut page = self.krilla_doc.start_page_with(self.page_settings.clone());
+
+        // Group link rectangles by logical link_id so wrapped links emit
+        // a single clickable PDF link annotation.
+        if !self.current_page.links.is_empty() {
+            let mut grouped: Vec<(usize, LinkDest, Vec<[f32; 4]>)> = Vec::new();
+            let mut group_idx: HashMap<usize, usize> = HashMap::new();
+            for l in self.current_page.links.drain(..) {
+                if let Some(&idx) = group_idx.get(&l.link_id) {
+                    grouped[idx].2.push(l.rect);
+                } else {
+                    let idx = grouped.len();
+                    group_idx.insert(l.link_id, idx);
+                    grouped.push((l.link_id, l.dest, vec![l.rect]));
+                }
+            }
+            for (_, dest, rects) in grouped {
+                let target = match dest {
+                    LinkDest::Url(url) => Target::Action(Action::Link(LinkAction::new(url))),
+                    LinkDest::Anchor(slug) => {
+                        let Some(xyz) = self.destinations.get(&slug).cloned() else {
+                            continue;
+                        };
+                        Target::Destination(Destination::Named(NamedDestination::new(slug, xyz)))
+                    }
+                };
+                if rects.len() == 1 {
+                    let [x0, y0, x1, y1] = rects[0];
+                    if let Some(rect) = Rect::from_ltrb(x0, y0, x1, y1) {
+                        page.add_annotation(Annotation::from(LinkAnnotation::new(rect, target)));
+                    }
+                } else {
+                    let quads: Vec<Quadrilateral> = rects
+                        .into_iter()
+                        .filter_map(|[x0, y0, x1, y1]| {
+                            let r = Rect::from_ltrb(x0, y0, x1, y1)?;
+                            Some(Quadrilateral([
+                                Point::from_xy(r.left(), r.top()),
+                                Point::from_xy(r.right(), r.top()),
+                                Point::from_xy(r.right(), r.bottom()),
+                                Point::from_xy(r.left(), r.bottom()),
+                            ]))
+                        })
+                        .collect();
+                    if !quads.is_empty() {
+                        page.add_annotation(Annotation::from(
+                            LinkAnnotation::new_with_quad_points(quads, target),
+                        ));
+                    }
+                }
+            }
+        }
+
+        let mut surface = page.surface();
+        let mut text_tagged = false;
+        let mut active_fill: Option<[u8; 3]> = None;
+        let mut stroke_is_none = false;
+        let close_text_tag = |surface: &mut Surface<'_>, text_tagged: &mut bool| {
+            if *text_tagged {
+                surface.end_tagged();
+                *text_tagged = false;
+            }
+        };
+
+        for item in self.current_page.items.drain(..) {
+            match item {
+                DrawItem::Begin(group) => {
+                    close_text_tag(&mut surface, &mut text_tagged);
+                    self.tag_stack.push(group);
+                }
+                DrawItem::End => {
+                    close_text_tag(&mut surface, &mut text_tagged);
+                    let group = self.tag_stack.pop().expect("balanced PDF structure");
+                    if let Some(parent) = self.tag_stack.last_mut() {
+                        parent.push(group);
+                    } else {
+                        self.tag_tree.push(group);
+                    }
+                }
+                DrawItem::Glyphs {
+                    x,
+                    baseline_y,
+                    face_id,
+                    size,
+                    color,
+                    text,
+                    glyphs,
+                } => {
+                    if glyphs.is_empty() {
+                        continue;
+                    }
+                    let font = self.catalog.font(face_id).krilla.clone();
+                    if !stroke_is_none {
+                        surface.set_stroke(None);
+                        stroke_is_none = true;
+                    }
+                    if active_fill != Some(color) {
+                        surface.set_fill(Some(Fill {
+                            paint: rgb_color(color).into(),
+                            ..Default::default()
+                        }));
+                        active_fill = Some(color);
+                    }
+                    if !text_tagged {
+                        self.tag_stack
+                            .last_mut()
+                            .expect("content inside a block")
+                            .push(surface.start_tagged(ContentTag::Other));
+                        text_tagged = true;
+                    }
+                    surface.draw_glyphs(
+                        Point::from_xy(x, baseline_y),
+                        &glyphs,
+                        font,
+                        &text,
+                        size,
+                        false,
+                    );
+                }
+                DrawItem::Line {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    width,
+                    color,
+                } => {
+                    close_text_tag(&mut surface, &mut text_tagged);
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(x0, y0);
+                    pb.line_to(x1, y1);
+                    if let Some(path) = pb.finish() {
+                        surface.set_fill(None);
+                        active_fill = None;
+                        surface.set_stroke(Some(Stroke {
+                            paint: rgb_color(color).into(),
+                            width,
+                            ..Default::default()
+                        }));
+                        stroke_is_none = false;
+                        surface.start_tagged(ContentTag::Artifact(ArtifactType::Other));
+                        surface.draw_path(&path);
+                        surface.end_tagged();
+                    }
+                }
+                DrawItem::Picture {
+                    x,
+                    y,
+                    width,
+                    height,
+                    picture,
+                } => {
+                    close_text_tag(&mut surface, &mut text_tagged);
+                    let Some(size) = Size::from_wh(width, height) else {
+                        continue;
+                    };
+                    self.tag_stack
+                        .last_mut()
+                        .expect("content inside a block")
+                        .push(surface.start_tagged(ContentTag::Other));
+                    match picture.kind {
+                        PictureKind::Raster { image, .. } => {
+                            surface.push_transform(&Transform::from_translate(x, y));
+                            surface.draw_image(image, size);
+                            surface.pop();
+                        }
+                        PictureKind::Svg { tree, filters, .. } => {
+                            surface.push_transform(&Transform::from_translate(x, y));
+                            svg_render::draw_svg(
+                                &mut surface,
+                                &tree,
+                                &filters,
+                                size,
+                                &mut self.svg_fonts,
+                            );
+                            surface.pop();
+                        }
+                    }
+                    surface.end_tagged();
+                    active_fill = None;
+                    stroke_is_none = false;
+                }
+            }
+        }
+        close_text_tag(&mut surface, &mut text_tagged);
+
+        // Centered page number in bottom margin.
+        let num_text = (page_idx + 1).to_string();
+        let (num_glyphs, num_adv_em) = self.catalog.font(self.num_face_id).shape(&num_text, false);
+        if !num_glyphs.is_empty() {
+            let num_w = num_adv_em * BODY_SIZE;
+            let num_x = (self.page_w - num_w) * 0.5;
+            let num_y = (self.page_h - self.margin_pt * 0.5).min(self.page_h - 8.0);
+            let font = self.catalog.font(self.num_face_id).krilla.clone();
+            surface.set_stroke(None);
+            surface.set_fill(Some(Fill {
+                paint: rgb_color(COLOR_TEXT).into(),
+                ..Default::default()
+            }));
+            surface.start_tagged(ContentTag::Artifact(ArtifactType::Footer));
+            surface.draw_glyphs(
+                Point::from_xy(num_x, num_y),
+                &num_glyphs,
+                font,
+                &num_text,
+                BODY_SIZE,
+                false,
+            );
+            surface.end_tagged();
+        }
+
+        surface.finish();
+        page.finish();
+    }
+
     fn begin_group(&mut self, group: TagGroup) {
-        self.page_mut().items.push(DrawItem::Begin(group));
+        if !self.dry_run {
+            self.current_page.items.push(DrawItem::Begin(group));
+        }
     }
 
     fn end_group(&mut self) {
-        self.page_mut().items.push(DrawItem::End);
+        if !self.dry_run {
+            self.current_page.items.push(DrawItem::End);
+        }
     }
 
     fn alloc_link_id(&mut self) -> usize {
@@ -1444,32 +1714,35 @@ impl<'a> Layouter<'a> {
     }
 
     fn page_idx(&self) -> usize {
-        self.pages.len() - 1
+        self.cur_page_idx
     }
 
     fn page_mut(&mut self) -> &mut PageContent {
-        self.pages.last_mut().unwrap()
+        &mut self.current_page
     }
 
     fn new_page(&mut self) {
-        let end_y = self.cur_y;
-        let bars: Vec<(f32, f32)> = self
-            .quote_bars
-            .iter()
-            .filter(|b| end_y > b.start_y)
-            .map(|b| (b.x, b.start_y))
-            .collect();
-        for (x, sy) in bars {
-            self.page_mut().items.push(DrawItem::Line {
-                x0: x,
-                y0: sy,
-                x1: x,
-                y1: end_y,
-                width: 2.0,
-                color: COLOR_QUOTE_BORDER,
-            });
+        if !self.dry_run {
+            let end_y = self.cur_y;
+            let bars: Vec<(f32, f32)> = self
+                .quote_bars
+                .iter()
+                .filter(|b| end_y > b.start_y)
+                .map(|b| (b.x, b.start_y))
+                .collect();
+            for (x, sy) in bars {
+                self.current_page.items.push(DrawItem::Line {
+                    x0: x,
+                    y0: sy,
+                    x1: x,
+                    y1: end_y,
+                    width: 2.0,
+                    color: COLOR_QUOTE_BORDER,
+                });
+            }
+            self.flush_current_page();
         }
-        self.pages.push(PageContent::default());
+        self.cur_page_idx += 1;
         self.cur_y = self.content_top;
         self.at_top = true;
         for bar in &mut self.quote_bars {
@@ -1517,7 +1790,9 @@ impl<'a> Layouter<'a> {
                 };
                 let id = self.alloc_link_id();
                 #[cfg(test)]
-                self.emitted_links.push(dest.clone());
+                if !self.dry_run {
+                    self.emitted_links.push(dest.clone());
+                }
                 let entry = (id, dest);
                 link_ids.insert(idx, entry.clone());
                 Some(entry)
@@ -1708,6 +1983,44 @@ impl<'a> Layouter<'a> {
         merged: Vec<InlineSegment>,
         base_line_height: f32,
     ) -> WrappedLine {
+        if self.dry_run {
+            let mut max_ascent = 0.0f32;
+            let mut max_descent = 0.0f32;
+            for seg in &merged {
+                if seg.text.is_ascii() {
+                    let face_id = self.catalog.primary_face(seg.style);
+                    let font = self.catalog.font(face_id);
+                    let asc = font.ascent_em * seg.size;
+                    let desc = (-font.descent_em).max(0.0) * seg.size;
+                    max_ascent = max_ascent.max(asc + seg.y_offset.max(0.0));
+                    max_descent = max_descent.max(desc);
+                } else {
+                    for (face_id, _) in split_font_runs(&mut self.catalog, seg.style, &seg.text) {
+                        let font = self.catalog.font(face_id);
+                        let asc = font.ascent_em * seg.size;
+                        let desc = (-font.descent_em).max(0.0) * seg.size;
+                        max_ascent = max_ascent.max(asc + seg.y_offset.max(0.0));
+                        max_descent = max_descent.max(desc);
+                    }
+                }
+            }
+            let natural_h = max_ascent + max_descent;
+            let height = base_line_height.max(natural_h + 2.0);
+            let ascent = if max_ascent > 0.0 {
+                max_ascent.max(height * 0.72)
+            } else {
+                height * 0.72
+            };
+            return WrappedLine {
+                runs: Vec::new(),
+                strikes: Vec::new(),
+                links: Vec::new(),
+                width: 0.0,
+                ascent,
+                height,
+            };
+        }
+
         // Handle RTL bidi reordering only if the line contains RTL characters.
         let has_rtl = merged
             .iter()
@@ -1803,6 +2116,9 @@ impl<'a> Layouter<'a> {
         align_width: f32,
         align: Align,
     ) {
+        if self.dry_run {
+            return;
+        }
         let shift = match align {
             Align::Center => ((align_width - line.width) * 0.5).max(0.0),
             Align::Right => (align_width - line.width).max(0.0),
@@ -1852,6 +2168,9 @@ impl<'a> Layouter<'a> {
         align_width: f32,
         align: Align,
     ) {
+        if self.dry_run {
+            return;
+        }
         let shift = match align {
             Align::Center => ((align_width - line.width) * 0.5).max(0.0),
             Align::Right => (align_width - line.width).max(0.0),
@@ -1928,31 +2247,32 @@ impl<'a> Layouter<'a> {
         let width = width_f64 as f32;
         let height = (width_f64 * pic.height / pic.width) as f32;
 
-        #[cfg(test)]
-        self.emitted_pictures.push((width_f64, pic.clone()));
-
         self.ensure_space(height);
         self.draw_markers();
-        let x = left_x + ((avail_width - width) * 0.5).max(0.0);
-        let y = self.cur_y;
-        self.begin_group(TagGroup::new(Tag::Figure(Some(alt.to_owned()))));
-        self.page_mut().items.push(DrawItem::Picture {
-            x,
-            y,
-            width,
-            height,
-            picture: pic,
-        });
-        self.end_group();
-        if let Some(d) = dest {
-            let link_id = self.alloc_link_id();
+        if !self.dry_run {
             #[cfg(test)]
-            self.emitted_links.push(d.clone());
-            self.page_mut().links.push(PageLinkRect {
-                link_id,
-                dest: d,
-                rect: [x, y, x + width, y + height],
+            self.emitted_pictures.push((width_f64, pic.clone()));
+            let x = left_x + ((avail_width - width) * 0.5).max(0.0);
+            let y = self.cur_y;
+            self.begin_group(TagGroup::new(Tag::Figure(Some(alt.to_owned()))));
+            self.page_mut().items.push(DrawItem::Picture {
+                x,
+                y,
+                width,
+                height,
+                picture: pic,
             });
+            self.end_group();
+            if let Some(d) = dest {
+                let link_id = self.alloc_link_id();
+                #[cfg(test)]
+                self.emitted_links.push(d.clone());
+                self.page_mut().links.push(PageLinkRect {
+                    link_id,
+                    dest: d,
+                    rect: [x, y, x + width, y + height],
+                });
+            }
         }
         self.cur_y += height;
         self.at_top = false;
@@ -2060,6 +2380,47 @@ impl<'a> Layouter<'a> {
         }
     }
 
+    fn measure_rich_cell(
+        &mut self,
+        cell: &RichText,
+        base_bold: bool,
+        max_word_w: f32,
+        min_w: &mut f32,
+        max_w: &mut f32,
+    ) {
+        let mut single_line = 0.0f32;
+        let mut cur_line = 0.0f32;
+        let mut longest_word = 0.0f32;
+        for span in &cell.spans {
+            let value = &cell.text[span.range.clone()];
+            if value.is_empty() {
+                continue;
+            }
+            let is_code = span.style & CODE != 0;
+            let style = FontStyle {
+                mono: is_code,
+                bold: base_bold || (span.style & BOLD != 0),
+                italic: span.style & ITALIC != 0,
+            };
+            let size = if is_code { CODE_SIZE } else { BODY_SIZE };
+            for (tok, is_ws) in TokenIter::new(value) {
+                if tok == "\n" {
+                    single_line = single_line.max(cur_line);
+                    cur_line = 0.0;
+                    continue;
+                }
+                let w = self.measure_piece(style, size, tok);
+                cur_line += w;
+                if !is_ws {
+                    longest_word = longest_word.max(w);
+                }
+            }
+        }
+        single_line = single_line.max(cur_line);
+        *max_w = (*max_w).max(single_line + TABLE_INSET * 2.0 + 1.0);
+        *min_w = (*min_w).max(longest_word.min(max_word_w) + TABLE_INSET * 2.0);
+    }
+
     fn emit_table(
         &mut self,
         aligns: &[Align],
@@ -2075,76 +2436,38 @@ impl<'a> Layouter<'a> {
             return;
         }
 
-        // Build inline segments for every cell once.
-        let header_segs: Vec<Vec<InlineSegment>> = (0..ncols)
-            .map(|c| {
-                header
-                    .get(c)
-                    .map(|cell| self.rich_segments(cell, BODY_SIZE, COLOR_TEXT, true))
-                    .unwrap_or_default()
-            })
-            .collect();
-        let body_segs: Vec<Vec<Vec<InlineSegment>>> = rows
-            .iter()
-            .map(|row| {
-                (0..ncols)
-                    .map(|c| {
-                        row.get(c)
-                            .map(|cell| self.rich_segments(cell, BODY_SIZE, COLOR_TEXT, false))
-                            .unwrap_or_default()
-                    })
-                    .collect()
-            })
-            .collect();
-
-        // Measure intrinsic min and natural max column widths.
+        // Measure intrinsic min and natural max column widths directly over
+        // the parsed cells without buffering segments or wrapped rows.
         let mut max_w = vec![TABLE_INSET * 2.0 + 12.0; ncols];
         let mut min_w = vec![TABLE_INSET * 2.0 + 12.0; ncols];
-        let mut measure_cell = |segs: &[InlineSegment], col: usize| {
-            let mut single_line = 0.0f32;
-            let mut cur_line = 0.0f32;
-            let mut longest_word = 0.0f32;
-            for seg in segs {
-                for (tok, is_ws) in TokenIter::new(&seg.text) {
-                    if tok == "\n" {
-                        single_line = single_line.max(cur_line);
-                        cur_line = 0.0;
-                        continue;
-                    }
-                    let w = self.measure_piece(seg.style, seg.size, tok);
-                    cur_line += w;
-                    if !is_ws {
-                        longest_word = longest_word.max(w);
-                    }
-                }
-            }
-            single_line = single_line.max(cur_line);
-            max_w[col] = max_w[col].max(single_line + TABLE_INSET * 2.0 + 1.0);
-            min_w[col] =
-                min_w[col].max(longest_word.min(avail_width / ncols as f32) + TABLE_INSET * 2.0);
-        };
-        for (c, segs) in header_segs.iter().enumerate() {
-            measure_cell(segs, c);
+        let max_word_w = avail_width / ncols as f32;
+        for (c, cell) in header.iter().enumerate() {
+            self.measure_rich_cell(cell, true, max_word_w, &mut min_w[c], &mut max_w[c]);
         }
-        for row in &body_segs {
-            for (c, segs) in row.iter().enumerate() {
-                measure_cell(segs, c);
+        for row in rows {
+            for (c, cell) in row.iter().enumerate() {
+                self.measure_rich_cell(cell, false, max_word_w, &mut min_w[c], &mut max_w[c]);
             }
         }
 
         let col_widths = distribute_columns(&min_w, &max_w, avail_width);
         let table_width: f32 = col_widths.iter().sum();
 
-        let wrap_row =
-            |this: &mut Self, row_segs: &[Vec<InlineSegment>]| -> (Vec<Vec<WrappedLine>>, f32) {
+        let wrap_rich_row =
+            |this: &mut Self, row: &[RichText], bold: bool| -> (Vec<Vec<WrappedLine>>, f32) {
                 let mut cells = Vec::with_capacity(ncols);
                 let mut max_h = BODY_LINE_HEIGHT;
-                for (c, segs) in row_segs.iter().enumerate() {
-                    let inner_w = (col_widths[c] - TABLE_INSET * 2.0).max(4.0);
-                    let lines = if segs.is_empty() {
-                        Vec::new()
+                for (c, &col_w) in col_widths.iter().enumerate() {
+                    let inner_w = (col_w - TABLE_INSET * 2.0).max(4.0);
+                    let lines = if let Some(cell) = row.get(c) {
+                        let segs = this.rich_segments(cell, BODY_SIZE, COLOR_TEXT, bold);
+                        if segs.is_empty() {
+                            Vec::new()
+                        } else {
+                            this.wrap_segments(&segs, inner_w, BODY_LINE_HEIGHT, false)
+                        }
                     } else {
-                        this.wrap_segments(segs, inner_w, BODY_LINE_HEIGHT, false)
+                        Vec::new()
                     };
                     let h: f32 = lines.iter().map(|l| l.height).sum();
                     max_h = max_h.max(h);
@@ -2152,10 +2475,6 @@ impl<'a> Layouter<'a> {
                 }
                 (cells, max_h + TABLE_INSET * 2.0)
             };
-
-        let (mut header_cells, header_h) = wrap_row(self, &header_segs);
-        let mut body_rows: Vec<(Vec<Vec<WrappedLine>>, f32)> =
-            body_segs.iter().map(|r| wrap_row(self, r)).collect();
 
         let draw_row_slice = |this: &mut Self,
                               cells: &[Vec<WrappedLine>],
@@ -2166,34 +2485,38 @@ impl<'a> Layouter<'a> {
             this.draw_markers();
             this.begin_group(TagGroup::new(Tag::TR));
             let row_y = this.cur_y;
-            if draw_top_border {
+            if !this.dry_run {
+                if draw_top_border {
+                    this.page_mut().items.push(DrawItem::Line {
+                        x0: left_x,
+                        y0: row_y,
+                        x1: left_x + table_width,
+                        y1: row_y,
+                        width: 0.5,
+                        color: COLOR_TABLE_STROKE,
+                    });
+                }
                 this.page_mut().items.push(DrawItem::Line {
                     x0: left_x,
-                    y0: row_y,
+                    y0: row_y + row_h,
                     x1: left_x + table_width,
-                    y1: row_y,
-                    width: 0.5,
-                    color: COLOR_TABLE_STROKE,
-                });
-            }
-            this.page_mut().items.push(DrawItem::Line {
-                x0: left_x,
-                y0: row_y + row_h,
-                x1: left_x + table_width,
-                y1: row_y + row_h,
-                width: 0.5,
-                color: COLOR_TABLE_STROKE,
-            });
-            let mut cx = left_x;
-            for c in 0..=ncols {
-                this.page_mut().items.push(DrawItem::Line {
-                    x0: cx,
-                    y0: row_y,
-                    x1: cx,
                     y1: row_y + row_h,
                     width: 0.5,
                     color: COLOR_TABLE_STROKE,
                 });
+            }
+            let mut cx = left_x;
+            for c in 0..=ncols {
+                if !this.dry_run {
+                    this.page_mut().items.push(DrawItem::Line {
+                        x0: cx,
+                        y0: row_y,
+                        x1: cx,
+                        y1: row_y + row_h,
+                        width: 0.5,
+                        color: COLOR_TABLE_STROKE,
+                    });
+                }
                 if c < ncols {
                     let inner_w = (col_widths[c] - TABLE_INSET * 2.0).max(1.0);
                     let align = aligns.get(c).copied().unwrap_or(Align::Left);
@@ -2218,6 +2541,7 @@ impl<'a> Layouter<'a> {
             this.at_top = false;
         };
 
+        let (mut header_cells, header_h) = wrap_rich_row(self, header, true);
         let header_ranges: Vec<(usize, usize)> =
             header_cells.iter().map(|c| (0, c.len())).collect();
         let page_content_h = self.content_bottom - self.content_top;
@@ -2234,46 +2558,27 @@ impl<'a> Layouter<'a> {
             line_h + TABLE_INSET * 2.0
         };
 
-        // Keep header together with the first body row (or its first line slice
-        // when that row itself is taller than a page).
-        let zero_offsets = vec![0usize; ncols];
-        let first_needed = header_h
-            + body_rows.first().map_or(0.0, |(cells, h)| {
-                if header_h + *h <= page_content_h {
-                    *h
-                } else {
-                    min_row_slice_h(cells, &zero_offsets)
-                }
-            });
-        if !self.at_top && self.cur_y + first_needed > self.content_bottom {
-            self.new_page();
-        }
-        // A header taller than the printable page needs the same slicing
-        // as a long body row. Such a header is never repeated.
-        if header_h > page_content_h {
-            body_rows.insert(0, (std::mem::take(&mut header_cells), header_h));
-        } else {
-            draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
-        }
-
-        for (index, (cells, row_h)) in body_rows.iter().enumerate() {
-            let is_header = index == 0 && header_cells.is_empty();
+        let emit_one_row = |this: &mut Self,
+                            header_cells: &[Vec<WrappedLine>],
+                            cells: &[Vec<WrappedLine>],
+                            row_h: f32,
+                            is_header: bool| {
             // Fast path: the entire row fits on the current page.
-            if self.cur_y + *row_h <= self.content_bottom {
+            if this.cur_y + row_h <= this.content_bottom {
                 let full: Vec<(usize, usize)> = cells.iter().map(|c| (0, c.len())).collect();
-                draw_row_slice(self, cells, &full, *row_h, false, is_header);
-                continue;
+                draw_row_slice(this, cells, &full, row_h, false, is_header);
+                return;
             }
             // If the whole row fits on a fresh page (below the repeated header),
             // move it intact instead of splitting it.
-            if !self.at_top && repeat_header_h + *row_h <= page_content_h {
-                self.new_page();
+            if !this.at_top && repeat_header_h + row_h <= page_content_h {
+                this.new_page();
                 if can_repeat_header {
-                    draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
+                    draw_row_slice(this, header_cells, &header_ranges, header_h, true, true);
                 }
                 let full: Vec<(usize, usize)> = cells.iter().map(|c| (0, c.len())).collect();
-                draw_row_slice(self, cells, &full, *row_h, !can_repeat_header, is_header);
-                continue;
+                draw_row_slice(this, cells, &full, row_h, !can_repeat_header, is_header);
+                return;
             }
 
             // Oversized row: split wrapped cell lines across pages and repeat
@@ -2291,14 +2596,14 @@ impl<'a> Layouter<'a> {
                 }
                 let need_min = min_row_slice_h(cells, &offsets);
                 let mut drew_header = false;
-                if !fresh_page && !self.at_top && self.cur_y + need_min > self.content_bottom {
-                    self.new_page();
+                if !fresh_page && !this.at_top && this.cur_y + need_min > this.content_bottom {
+                    this.new_page();
                     if can_repeat_header {
-                        draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
+                        draw_row_slice(this, header_cells, &header_ranges, header_h, true, true);
                         drew_header = true;
                     }
                 }
-                let avail_lines_h = (self.content_bottom - self.cur_y - TABLE_INSET * 2.0).max(0.0);
+                let avail_lines_h = (this.content_bottom - this.cur_y - TABLE_INSET * 2.0).max(0.0);
                 let mut ranges = Vec::with_capacity(ncols);
                 let mut max_slice_lines_h = 0.0f32;
                 for (c, col) in cells.iter().enumerate() {
@@ -2317,8 +2622,8 @@ impl<'a> Layouter<'a> {
                     ranges.push((start, end));
                 }
                 let slice_h = max_slice_lines_h.max(BODY_LINE_HEIGHT) + TABLE_INSET * 2.0;
-                let draw_top = self.at_top && !drew_header;
-                draw_row_slice(self, cells, &ranges, slice_h, draw_top, is_header);
+                let draw_top = this.at_top && !drew_header;
+                draw_row_slice(this, cells, &ranges, slice_h, draw_top, is_header);
                 for (c, &(_, end)) in ranges.iter().enumerate() {
                     offsets[c] = end;
                 }
@@ -2328,23 +2633,56 @@ impl<'a> Layouter<'a> {
                     .enumerate()
                     .any(|(c, col)| offsets[c] < col.len());
                 if remaining {
-                    self.new_page();
+                    this.new_page();
                     if can_repeat_header {
-                        draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
+                        draw_row_slice(this, header_cells, &header_ranges, header_h, true, true);
                     }
                     fresh_page = true;
                 } else {
                     break;
                 }
             }
+        };
+
+        // Wrap only the first body row upfront so we can keep the header
+        // together with row 0, then stream all remaining rows one at a time.
+        let first_body = rows.first().map(|row| wrap_rich_row(self, row, false));
+        let zero_offsets = vec![0usize; ncols];
+        let first_needed = header_h
+            + first_body.as_ref().map_or(0.0, |(cells, h)| {
+                if header_h + *h <= page_content_h {
+                    *h
+                } else {
+                    min_row_slice_h(cells, &zero_offsets)
+                }
+            });
+        if !self.at_top && self.cur_y + first_needed > self.content_bottom {
+            self.new_page();
+        }
+
+        // A header taller than the printable page needs the same slicing as
+        // a long body row. Such a header is never repeated.
+        if header_h > page_content_h {
+            let tall_header = std::mem::take(&mut header_cells);
+            emit_one_row(self, &header_cells, &tall_header, header_h, true);
+        } else {
+            draw_row_slice(self, &header_cells, &header_ranges, header_h, true, true);
+        }
+
+        if let Some((cells, row_h)) = first_body {
+            emit_one_row(self, &header_cells, &cells, row_h, false);
+        }
+        for row in rows.iter().skip(1) {
+            let (cells, row_h) = wrap_rich_row(self, row, false);
+            emit_one_row(self, &header_cells, &cells, row_h, false);
         }
     }
 
-    fn take_preshaped(&mut self, top_level: bool, idx: usize) -> Option<Vec<WrappedLine>> {
-        if !top_level {
+    fn take_preshaped(&mut self, top_level: bool, _idx: usize) -> Option<Vec<WrappedLine>> {
+        if !top_level || self.dry_run {
             return None;
         }
-        let mut pre = self.preshaped.get_mut(idx)?.take()?;
+        let mut pre = self.next_preshaped.take()?;
         if !pre.links.is_empty() {
             let mut remapped = Vec::with_capacity(pre.links.len());
             for dest in pre.links {
@@ -2364,8 +2702,116 @@ impl<'a> Layouter<'a> {
         Some(pre.lines)
     }
 
+    fn layout_top_level(&mut self, blocks: &[Block]) {
+        let left = self.content_left;
+        let width = self.content_width;
+        if self.dry_run || !self.enable_preshape || blocks.len() < 8 {
+            self.layout_blocks(blocks, left, width, 0, None, None, false);
+            return;
+        }
+
+        let eligible: Vec<usize> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                matches!(
+                    b,
+                    Block::Heading { .. } | Block::Paragraph(_) | Block::Code { .. }
+                )
+                .then_some(i)
+            })
+            .collect();
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(eligible.len().div_ceil(4))
+            .min(MAX_PRESHAPE_THREADS);
+        if eligible.len() < 12 || threads <= 1 {
+            self.layout_blocks(blocks, left, width, 0, None, None, false);
+            return;
+        }
+
+        let mut primary = HashMap::with_capacity(self.used_styles.len());
+        for &style in &self.used_styles {
+            let id = self.catalog.primary_face(style);
+            primary.insert(style, (id, self.catalog.font(id).clone()));
+        }
+
+        // Single pipelined worker scope with a bounded 32-block ring buffer:
+        // worker threads shape up to 32 blocks ahead while the main thread
+        // streams finished pages into KrillaDocument concurrently.
+        let ring = PreshapeRing::new();
+        let headings = self.headings.clone();
+        let headings_ref = &headings;
+        let primary_ref = &primary;
+        let eligible_ref = &eligible;
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some((start, end)) = ring.claim_batch(eligible_ref.len()) {
+                        let mut results = Vec::with_capacity(end - start);
+                        for &b_idx in &eligible_ref[start..end] {
+                            results.push(try_preshape_top_block(
+                                &blocks[b_idx],
+                                width,
+                                headings_ref,
+                                primary_ref,
+                            ));
+                        }
+                        ring.publish_batch(start, results);
+                    }
+                });
+            }
+
+            let mut prev_heading = false;
+            let mut elig_cursor = 0usize;
+            for (idx, block) in blocks.iter().enumerate() {
+                if elig_cursor < eligible_ref.len() && eligible_ref[elig_cursor] == idx {
+                    self.next_preshaped = ring.take_next(elig_cursor);
+                    elig_cursor += 1;
+                }
+                prev_heading = self.layout_blocks_inner(
+                    std::slice::from_ref(block),
+                    left,
+                    width,
+                    0,
+                    None,
+                    None,
+                    true,
+                    idx > 0,
+                    prev_heading,
+                );
+                self.next_preshaped = None;
+            }
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layout_blocks(
+        &mut self,
+        blocks: &[Block],
+        left_x: f32,
+        avail_width: f32,
+        list_depth: usize,
+        first_prefix: Option<Vec<InlineSegment>>,
+        compact_gap: Option<f32>,
+        top_level: bool,
+    ) {
+        let _ = self.layout_blocks_inner(
+            blocks,
+            left_x,
+            avail_width,
+            list_depth,
+            first_prefix,
+            compact_gap,
+            top_level,
+            false,
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_blocks_inner(
         &mut self,
         blocks: &[Block],
         left_x: f32,
@@ -2374,11 +2820,12 @@ impl<'a> Layouter<'a> {
         mut first_prefix: Option<Vec<InlineSegment>>,
         compact_gap: Option<f32>,
         top_level: bool,
-    ) {
+        has_preceding: bool,
+        mut prev_heading: bool,
+    ) -> bool {
         let gap = compact_gap.unwrap_or(BLOCK_GAP);
-        let mut prev_heading = false;
         for (idx, block) in blocks.iter().enumerate() {
-            if idx > 0 && !prev_heading {
+            if (has_preceding || idx > 0) && !prev_heading {
                 self.add_gap(gap);
             }
             prev_heading = false;
@@ -2435,7 +2882,9 @@ impl<'a> Layouter<'a> {
                             .entry(slug.clone())
                             .or_insert_with(|| dest.clone());
                     }
-                    self.outline.push((*level, text.text.clone(), dest));
+                    if !self.dry_run {
+                        self.outline.push((*level, text.text.clone(), dest));
+                    }
                     self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     self.cur_y += below;
                     prev_heading = true;
@@ -2461,14 +2910,16 @@ impl<'a> Layouter<'a> {
                     self.ensure_space(8.0);
                     self.draw_markers();
                     let y = self.cur_y + 4.0;
-                    self.page_mut().items.push(DrawItem::Line {
-                        x0: left_x,
-                        y0: y,
-                        x1: left_x + avail_width,
-                        y1: y,
-                        width: 0.75,
-                        color: COLOR_RULE,
-                    });
+                    if !self.dry_run {
+                        self.page_mut().items.push(DrawItem::Line {
+                            x0: left_x,
+                            y0: y,
+                            x1: left_x + avail_width,
+                            y1: y,
+                            width: 0.75,
+                            color: COLOR_RULE,
+                        });
+                    }
                     self.cur_y += 8.0;
                     self.at_top = false;
                 }
@@ -2520,14 +2971,16 @@ impl<'a> Layouter<'a> {
                         && self.cur_y > bar.start_y
                     {
                         let end_y = self.cur_y;
-                        self.page_mut().items.push(DrawItem::Line {
-                            x0: bar.x,
-                            y0: bar.start_y,
-                            x1: bar.x,
-                            y1: end_y,
-                            width: 2.0,
-                            color: COLOR_QUOTE_BORDER,
-                        });
+                        if !self.dry_run {
+                            self.page_mut().items.push(DrawItem::Line {
+                                x0: bar.x,
+                                y0: bar.start_y,
+                                x1: bar.x,
+                                y1: end_y,
+                                width: 2.0,
+                                color: COLOR_QUOTE_BORDER,
+                            });
+                        }
                     }
                 }
                 Block::Footnote { label, blocks } => {
@@ -2688,9 +3141,9 @@ impl<'a> Layouter<'a> {
                         self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     }
                     let pic = if matches!(block, Block::Math(_)) {
-                        self.media.math.get(s.as_ref()).and_then(Clone::clone)
+                        self.media.take_math(s.as_ref(), self.dry_run)
                     } else {
-                        self.media.mermaid.get(s.as_ref()).and_then(Clone::clone)
+                        self.media.take_mermaid(s.as_ref(), self.dry_run)
                     };
                     if let Some(img) = pic {
                         self.emit_picture(img, s, None, left_x, avail_width);
@@ -2717,14 +3170,16 @@ impl<'a> Layouter<'a> {
                             .link
                             .as_deref()
                             .and_then(|url| target(url, &self.headings));
-                        let pic = self.media.images.get(&image.url).and_then(Clone::clone);
+                        let pic = self.media.take_image(&image.url, self.dry_run);
                         if let Some(pic) = pic {
                             self.emit_picture(pic, alt, dest, left_x, avail_width);
                         } else {
                             let link = dest.map(|d| {
                                 let id = self.alloc_link_id();
                                 #[cfg(test)]
-                                self.emitted_links.push(d.clone());
+                                if !self.dry_run {
+                                    self.emitted_links.push(d.clone());
+                                }
                                 (id, d)
                             });
                             let color = if link.is_some() {
@@ -2754,32 +3209,61 @@ impl<'a> Layouter<'a> {
             }
             self.end_group();
         }
+        prev_heading
     }
 
-    fn finish(self) -> RenderedDocument {
+    fn finalize_krilla(mut self) -> KrillaDocument {
+        self.flush_current_page();
+        debug_assert!(self.tag_stack.is_empty());
+        self.krilla_doc.set_tag_tree(self.tag_tree);
+        if !self.outline.is_empty() {
+            self.krilla_doc.set_outline(build_outline(&self.outline));
+        }
+        self.krilla_doc
+    }
+
+    #[cfg(test)]
+    fn finish(mut self) -> RenderedDocument {
+        self.flush_current_page();
+        debug_assert!(self.tag_stack.is_empty());
+        self.krilla_doc.set_tag_tree(self.tag_tree);
+        if !self.outline.is_empty() {
+            self.krilla_doc.set_outline(build_outline(&self.outline));
+        }
         RenderedDocument {
+            krilla_doc: self.krilla_doc,
             pages: self.pages,
             destinations: self.destinations,
             outline: self.outline,
-            page_w: self.page_w,
             page_h: self.page_h,
             margin_pt: self.margin_pt,
             catalog: self.catalog,
-            #[cfg(test)]
             emitted_pictures: self.emitted_pictures,
-            #[cfg(test)]
             emitted_links: self.emitted_links,
-            #[cfg(test)]
             emitted_texts: self.emitted_texts,
         }
     }
 }
 
+/// Streams a parsed Markdown document directly into a PDF byte buffer,
+/// dropping layout state, fonts, and the AST before final PDF serialization.
+pub fn export_pdf(doc: Document, opts: &Options) -> Result<Vec<u8>, String> {
+    let krilla_doc = {
+        let mut layouter = Layouter::new(&doc, opts);
+        layouter.run_dry_pass_if_needed(&doc.blocks);
+        layouter.layout_top_level(&doc.blocks);
+        layouter.finalize_krilla()
+    };
+    drop(doc);
+    media::clear_scratch_pool();
+    krilla_doc.finish().map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(test)]
 pub fn document(doc: &Document, opts: &Options) -> RenderedDocument {
     let mut layouter = Layouter::new(doc, opts);
-    let left = layouter.content_left;
-    let width = layouter.content_width;
-    layouter.layout_blocks(&doc.blocks, left, width, 0, None, None, true);
+    layouter.run_dry_pass_if_needed(&doc.blocks);
+    layouter.layout_top_level(&doc.blocks);
     layouter.finish()
 }
 
@@ -3035,8 +3519,9 @@ mod tests {
         let mut layout = Layouter::new(&doc, &opts);
         layout.content_bottom = BODY_LINE_HEIGHT + 2.0 * TABLE_INSET;
         layout.layout_blocks(&doc.blocks, 0., layout.content_width, 0, None, None, false);
-        assert_eq!(layout.pages.len(), 2);
-        for page in &layout.pages {
+        let rendered = layout.finish();
+        assert_eq!(rendered.pages.len(), 2);
+        for page in &rendered.pages {
             assert!(page.items.iter().any(|item| matches!(item,
                 DrawItem::Line { y0, y1, .. } if *y0 == 0. && *y1 == 0.
             )));
@@ -3458,16 +3943,50 @@ mod tests {
         let parallel_doc = document(&parsed, &opts);
         // Run the exact same document without any preshaped entries.
         let mut seq = Layouter::new(&parsed, &opts);
-        seq.preshaped.iter_mut().for_each(|slot| *slot = None);
-        let left = seq.content_left;
-        let width = seq.content_width;
-        seq.layout_blocks(&parsed.blocks, left, width, 0, None, None, true);
+        seq.enable_preshape = false;
+        seq.run_dry_pass_if_needed(&parsed.blocks);
+        seq.layout_top_level(&parsed.blocks);
         let sequential_doc = seq.finish();
 
         assert_eq!(parallel_doc.pages.len(), sequential_doc.pages.len());
         assert_eq!(parallel_doc.emitted_texts, sequential_doc.emitted_texts);
         assert_eq!(parallel_doc.emitted_links, sequential_doc.emitted_links);
         assert!(parallel_doc.into_pdf().unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn streaming_export_pdf_resolves_forward_and_backward_links_and_streaming_tables() {
+        let mut src = String::from("# Contents\n\n");
+        for i in 0..20 {
+            src.push_str(&format!("- [Section {i}](#section-{i})\n"));
+        }
+        src.push_str("\nSee footnote[^end].\n\n| Col 1 | Col 2 |\n|---|---|\n");
+        for i in 0..45 {
+            src.push_str(&format!("| Row {i} | Value {i} |\n"));
+        }
+        src.push('\n');
+        for i in 0..20 {
+            src.push_str(&format!(
+                "## Section {i}\n\nParagraph {i} [back to contents](#contents).\n\n"
+            ));
+        }
+        src.push_str("[^end]: Final footnote definition.\n");
+        let parsed = parse_editor(&src);
+        let opts = Options {
+            base: ".".into(),
+            font: DEFAULT_BODY_FONT.into(),
+            mono: DEFAULT_MONO_FONT.into(),
+            margin: 20,
+            paper: "a4",
+        };
+        let pdf = export_pdf(parsed, &opts).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        let text = String::from_utf8_lossy(&pdf);
+        // 20 forward TOC links + 1 forward footnote link + 20 backward links = 41 link annotations.
+        assert_eq!(text.matches("/Subtype /Link").count(), 41);
+        assert!(text.contains("/Dest (section-19)"));
+        assert!(text.contains("/Dest (contents)"));
+        assert!(text.contains("/Dest (footnote:end)"));
     }
 }
 

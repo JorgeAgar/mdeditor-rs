@@ -33,6 +33,9 @@ pub fn prerasterize_filters(
     tree: &usvg::Tree,
     display_scale: f32,
 ) -> Arc<Vec<Option<RasterizedFilter>>> {
+    if !can_fast_render_group(tree.root()) {
+        return Arc::new(Vec::new());
+    }
     let mut out = Vec::new();
     collect_filters(tree.root(), display_scale, &mut out);
     Arc::new(out)
@@ -82,12 +85,17 @@ fn rasterize_filter_group(group: &usvg::Group, display_scale: f32) -> Option<Ras
         &mut pixmap.as_mut(),
     );
 
-    let mut demultiplied = Vec::with_capacity(pixmap.pixels().len() * 4);
-    for p in pixmap.pixels() {
-        let c = p.demultiply();
-        demultiplied.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    // Demultiply RGBA pixels in place so we don't allocate a second full bitmap.
+    for px in pixmap.data_mut().as_chunks_mut::<4>().0 {
+        if let Some(p) = tiny_skia::PremultipliedColorU8::from_rgba(px[0], px[1], px[2], px[3]) {
+            let c = p.demultiply();
+            px[0] = c.red();
+            px[1] = c.green();
+            px[2] = c.blue();
+            px[3] = c.alpha();
+        }
     }
-    let image = KrillaImage::from_rgba8(demultiplied, width, height);
+    let image = KrillaImage::from_rgba8(pixmap.take(), width, height);
     Some(RasterizedFilter {
         x: layer_bbox.x(),
         y: layer_bbox.y(),
@@ -146,21 +154,28 @@ pub fn draw_svg(
 
     let tw = tree.size().width();
     let th = tree.size().height();
-    let scale = Transform::from_scale(size.width() / tw, size.height() / th);
+    let display_scale = size.width() / tw;
+    let scale = Transform::from_scale(display_scale, size.height() / th);
     surface.push_transform(&scale);
-    if let Some(clip) = rect_to_path(Rect::from_xywh(0.0, 0.0, tw, th)) {
+    let clipped = if let Some(clip) = rect_to_path(Rect::from_xywh(0.0, 0.0, tw, th)) {
         surface.push_clip_path(&clip, &FillRule::NonZero);
-    }
+        true
+    } else {
+        false
+    };
     let mut filter_cursor = 0usize;
     render_group(
         tree.root(),
         tree.fontdb(),
         filters,
         &mut filter_cursor,
+        display_scale,
         surface,
         font_cache,
     );
-    surface.pop();
+    if clipped {
+        surface.pop();
+    }
     surface.pop();
 
     surface.set_fill(old_fill);
@@ -379,17 +394,23 @@ fn render_group(
     db: &Database,
     filters: &[Option<RasterizedFilter>],
     filter_cursor: &mut usize,
+    display_scale: f32,
     surface: &mut Surface<'_>,
     font_cache: &mut SvgFontCache,
 ) {
     if !group.filters().is_empty() {
-        let entry = filters.get(*filter_cursor).and_then(Option::as_ref);
-        *filter_cursor += 1;
-        if let Some(rf) = entry
+        let rf = if *filter_cursor < filters.len() {
+            let entry = filters[*filter_cursor].clone();
+            *filter_cursor += 1;
+            entry
+        } else {
+            rasterize_filter_group(group, display_scale)
+        };
+        if let Some(rf) = rf
             && let Some(size) = Size::from_wh(rf.width, rf.height)
         {
             surface.push_transform(&Transform::from_translate(rf.x, rf.y));
-            surface.draw_image(rf.image.clone(), size);
+            surface.draw_image(rf.image, size);
             surface.pop();
         }
         return;
@@ -427,7 +448,15 @@ fn render_group(
 
     for child in group.children() {
         match child {
-            Node::Group(g) => render_group(g, db, filters, filter_cursor, surface, font_cache),
+            Node::Group(g) => render_group(
+                g,
+                db,
+                filters,
+                filter_cursor,
+                display_scale,
+                surface,
+                font_cache,
+            ),
             Node::Path(p) => render_path(p, surface),
             Node::Text(t) => render_text(t, db, surface, font_cache),
             Node::Image(_) => {}
@@ -695,6 +724,7 @@ mod tests {
         </svg>"##;
         let grad_tree = usvg::Tree::from_str(grad_svg, &opts).unwrap();
         assert!(!can_fast_render_group(grad_tree.root()));
+        assert!(prerasterize_filters(&grad_tree, 1.0).is_empty());
         let mut doc2 = Document::new();
         let mut page2 = doc2.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
         let mut surface2 = page2.surface();

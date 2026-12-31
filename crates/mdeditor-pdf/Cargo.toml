@@ -22,5 +22,9 @@ tempfile = "3"
 serde_json = "1"
 percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+png = { version = "0.18", default-features = false }
 avif-decode = { version = "3", default-features = false }
 unicase = "2"
+
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

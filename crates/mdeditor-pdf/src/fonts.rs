@@ -1,13 +1,11 @@
-//! Bundled font decompression, on-demand system font discovery, glyph lookup,
+//! Zero-copy bundled font tables, on-demand system font discovery, glyph lookup,
 //! text shaping and Mermaid font measurement.
-use flate2::read::ZlibDecoder;
 use fontdb::{Database, Family, ID, Query, Source, Style, Weight};
 use krilla::text::{Font as KrillaFont, GlyphId, KrillaGlyph};
 use rustybuzz::{Direction, Script, ShapePlan, UnicodeBuffer};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -19,41 +17,33 @@ thread_local! {
 pub const DEFAULT_BODY_FONT: &str = "Libertinus Serif";
 pub const DEFAULT_MONO_FONT: &str = "DejaVu Sans Mono";
 
+struct StaticBytes(&'static [u8]);
+
+impl AsRef<[u8]> for StaticBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0
+    }
+}
+
 struct BundledFace {
     family: &'static str,
     bold: bool,
     italic: bool,
-    compressed: &'static [u8],
-    decoded: OnceLock<Arc<Vec<u8>>>,
+    raw: &'static [u8],
 }
 
 impl BundledFace {
-    const fn new(
-        family: &'static str,
-        bold: bool,
-        italic: bool,
-        compressed: &'static [u8],
-    ) -> Self {
+    const fn new(family: &'static str, bold: bool, italic: bool, raw: &'static [u8]) -> Self {
         Self {
             family,
             bold,
             italic,
-            compressed,
-            decoded: OnceLock::new(),
+            raw,
         }
     }
 
-    fn bytes(&self) -> Arc<Vec<u8>> {
-        self.decoded
-            .get_or_init(|| {
-                let mut decoder = ZlibDecoder::new(self.compressed);
-                let mut out = Vec::with_capacity(self.compressed.len() * 2);
-                decoder
-                    .read_to_end(&mut out)
-                    .expect("bundled zlib font data is valid");
-                Arc::new(out)
-            })
-            .clone()
+    fn shared(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
+        Arc::new(StaticBytes(self.raw))
     }
 }
 
@@ -62,49 +52,49 @@ static BUNDLED_FACES: [BundledFace; 8] = [
         DEFAULT_BODY_FONT,
         false,
         false,
-        include_bytes!("../assets/fonts/LibertinusSerif-Regular.otf.zlib"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/LibertinusSerif-Regular.otf")),
     ),
     BundledFace::new(
         DEFAULT_BODY_FONT,
         true,
         false,
-        include_bytes!("../assets/fonts/LibertinusSerif-Bold.otf.zlib"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/LibertinusSerif-Bold.otf")),
     ),
     BundledFace::new(
         DEFAULT_BODY_FONT,
         false,
         true,
-        include_bytes!("../assets/fonts/LibertinusSerif-Italic.otf.zlib"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/LibertinusSerif-Italic.otf")),
     ),
     BundledFace::new(
         DEFAULT_BODY_FONT,
         true,
         true,
-        include_bytes!("../assets/fonts/LibertinusSerif-BoldItalic.otf.zlib"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/LibertinusSerif-BoldItalic.otf")),
     ),
     BundledFace::new(
         DEFAULT_MONO_FONT,
         false,
         false,
-        include_bytes!("../assets/fonts/DejaVuSansMono.ttf.zlib"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/DejaVuSansMono.ttf")),
     ),
     BundledFace::new(
         DEFAULT_MONO_FONT,
         true,
         false,
-        include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf.zlib"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/DejaVuSansMono-Bold.ttf")),
     ),
     BundledFace::new(
         DEFAULT_MONO_FONT,
         false,
         true,
-        include_bytes!("../assets/fonts/DejaVuSansMono-Oblique.ttf.zlib"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/DejaVuSansMono-Oblique.ttf")),
     ),
     BundledFace::new(
         DEFAULT_MONO_FONT,
         true,
         true,
-        include_bytes!("../assets/fonts/DejaVuSansMono-BoldOblique.ttf.zlib"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/DejaVuSansMono-BoldOblique.ttf")),
     ),
 ];
 
@@ -374,15 +364,15 @@ pub fn embedded_covers(font: &str, mono: &str, text: &str) -> bool {
     if !is_bundled_family(font) || !is_bundled_family(mono) {
         return false;
     }
-    let Some(body_raw) = find_bundled(font, false, false).map(BundledFace::bytes) else {
+    let Some(body_raw) = find_bundled(font, false, false).map(|f| f.raw) else {
         return false;
     };
-    let Some(mono_raw) = find_bundled(mono, false, false).map(BundledFace::bytes) else {
+    let Some(mono_raw) = find_bundled(mono, false, false).map(|f| f.raw) else {
         return false;
     };
     let (Ok(body_face), Ok(mono_face)) = (
-        ttf_parser::Face::parse(&body_raw, 0),
-        ttf_parser::Face::parse(&mono_raw, 0),
+        ttf_parser::Face::parse(body_raw, 0),
+        ttf_parser::Face::parse(mono_raw, 0),
     ) else {
         return false;
     };
@@ -700,7 +690,8 @@ impl FontCatalog {
     }
 
     pub fn preload_styles(&mut self, styles: &[FontStyle]) {
-        // Pre-decompress and parse all bundled faces needed by this document in parallel.
+        // Parse used bundled faces and warm their Latin OpenType ShapePlans in
+        // parallel directly from static .rodata (zero font buffer allocation).
         let mut to_load: Vec<(&'static str, bool, bool, FontStyle)> = Vec::new();
         for &style in styles {
             if self.style_cache.contains_key(&style) {
@@ -729,6 +720,11 @@ impl FontCatalog {
             }
         }
         if to_load.len() <= 1 {
+            if let Some((family, bold, italic, style)) = to_load.into_iter().next() {
+                let idx = self.load_bundled(family, bold, italic);
+                self.faces[idx].warm_latin_plan();
+                self.style_cache.insert(style, idx);
+            }
             return;
         }
         let loaded: Vec<_> = std::thread::scope(|scope| {
@@ -739,8 +735,8 @@ impl FontCatalog {
                         let face = find_bundled(family, bold, italic)
                             .or_else(|| find_bundled(family, false, false))
                             .expect("bundled font family exists");
-                        let data: Arc<dyn AsRef<[u8]> + Send + Sync> = face.bytes();
-                        let loaded = LoadedFont::from_shared(data, 0).expect("bundled font parses");
+                        let loaded =
+                            LoadedFont::from_shared(face.shared(), 0).expect("bundled font parses");
                         loaded.warm_latin_plan();
                         (item, loaded)
                     })
@@ -760,16 +756,8 @@ impl FontCatalog {
         if self.bundled_loaded_in_db {
             return;
         }
-        // Decompress all bundled faces in parallel when populating fontdb for SVG rendering.
-        let decoded: Vec<Arc<Vec<u8>>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = BUNDLED_FACES
-                .iter()
-                .map(|face| scope.spawn(|| face.bytes()))
-                .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-        for bytes in decoded {
-            self.db.load_font_source(Source::Binary(bytes));
+        for face in &BUNDLED_FACES {
+            self.db.load_font_source(Source::Binary(face.shared()));
         }
         self.db.set_serif_family(DEFAULT_BODY_FONT);
         self.db.set_sans_serif_family(DEFAULT_BODY_FONT);
@@ -797,7 +785,7 @@ impl FontCatalog {
         let face = find_bundled(family, bold, italic)
             .or_else(|| find_bundled(family, false, false))
             .expect("bundled font family exists");
-        let data: Arc<dyn AsRef<[u8]> + Send + Sync> = face.bytes();
+        let data = face.shared();
         let loaded = LoadedFont::from_shared(data, 0).expect("bundled font parses");
         let idx = self.faces.len();
         self.faces.push(loaded);
@@ -1217,16 +1205,10 @@ impl FontCatalog {
             None
         };
         if let Some(fam) = canonical {
-            let decoded: Vec<Arc<Vec<u8>>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = [(false, false), (true, false), (false, true)]
-                    .into_iter()
-                    .filter_map(|(b, i)| find_bundled(fam, b, i))
-                    .map(|face| scope.spawn(|| face.bytes()))
-                    .collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
-            });
-            for bytes in decoded {
-                db.load_font_source(Source::Binary(bytes));
+            for (b, i) in [(false, false), (true, false), (false, true)] {
+                if let Some(face) = find_bundled(fam, b, i) {
+                    db.load_font_source(Source::Binary(face.shared()));
+                }
             }
             db.set_serif_family(fam);
             db.set_sans_serif_family(fam);

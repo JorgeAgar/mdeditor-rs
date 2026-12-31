@@ -103,16 +103,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or(std::path::Path::new("."))
             .to_owned()
     });
-    let bytes = if stdin {
-        let mut b = vec![];
-        io::stdin().read_to_end(&mut b)?;
-        b
-    } else {
-        fs::read(input)?
+    let doc = {
+        let bytes = if stdin {
+            let mut b = vec![];
+            io::stdin().read_to_end(&mut b)?;
+            b
+        } else {
+            fs::read(input)?
+        };
+        mdview_core::markdown::parse_editor(&String::from_utf8_lossy(&bytes))
     };
-    let doc = mdview_core::markdown::parse_editor(&String::from_utf8_lossy(&bytes));
-    let pdf = layout::document(
-        &doc,
+    let pdf = layout::export_pdf(
+        doc,
         &Options {
             font,
             mono,
@@ -120,8 +122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             margin,
             base,
         },
-    )
-    .into_pdf()?;
+    )?;
     if stdout {
         io::stdout().lock().write_all(&pdf)?;
     } else {
@@ -132,7 +133,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_allocator() {
+    // Limit glibc to at most 4 arenas so worker threads avoid lock contention
+    // without retaining dozens of dirty per-thread arenas across the export.
+    const M_ARENA_MAX: std::ffi::c_int = -8;
+    unsafe extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    unsafe {
+        let _ = mallopt(M_ARENA_MAX, 4);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn configure_allocator() {}
+
 fn main() -> ExitCode {
+    configure_allocator();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
