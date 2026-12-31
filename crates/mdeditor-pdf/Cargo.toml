@@ -9,6 +9,8 @@ mdview-core = { path = "../mdview-core" }
 mdeditor-graphics = { path = "../mdeditor-graphics" }
 krilla = { version = "0.6.0", default-features = false, features = ["raster-images"] }
 krilla-svg = "0.3.0"
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+tiny-skia = "0.11"
 usvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 fontdb = { version = "0.23", default-features = false, features = ["fontconfig", "fs", "memmap"] }
 rustybuzz = "0.20.1"

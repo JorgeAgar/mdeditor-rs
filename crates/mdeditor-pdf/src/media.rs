@@ -1,24 +1,24 @@
 //! Local image loading, SVG parsing, size capping and security path checks.
+use crate::svg_render::{self, RasterizedFilter};
+use krilla::image::{BitsPerComponent, CustomImage, Image as KrillaImage, ImageColorspace};
 use std::{
     io::Cursor,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RasterFormat {
-    Png,
-    Jpeg,
-    Gif,
-    Webp,
-}
-
 #[derive(Clone)]
 pub enum PictureKind {
-    Svg(Vec<u8>),
+    Svg {
+        tree: Arc<usvg::Tree>,
+        filters: Arc<Vec<Option<RasterizedFilter>>>,
+        #[cfg(test)]
+        raw: Vec<u8>,
+    },
     Raster {
-        bytes: Arc<Vec<u8>>,
-        format: RasterFormat,
+        image: KrillaImage,
+        #[cfg(test)]
+        raw: Arc<Vec<u8>>,
     },
 }
 
@@ -33,27 +33,62 @@ impl Picture {
     #[cfg(test)]
     pub fn raw_bytes(&self) -> &[u8] {
         match &self.kind {
-            PictureKind::Svg(b) => b,
-            PictureKind::Raster { bytes, .. } => bytes,
-        }
-    }
-
-    pub fn to_krilla_image(&self) -> Option<krilla::image::Image> {
-        let PictureKind::Raster { bytes, format } = &self.kind else {
-            return None;
-        };
-        let data: krilla::Data = bytes.clone().into();
-        match format {
-            RasterFormat::Png => krilla::image::Image::from_png(data, true).ok(),
-            RasterFormat::Jpeg => krilla::image::Image::from_jpeg(data, true).ok(),
-            RasterFormat::Gif => krilla::image::Image::from_gif(data, true).ok(),
-            RasterFormat::Webp => krilla::image::Image::from_webp(data, true).ok(),
+            PictureKind::Svg { raw, .. } => raw,
+            PictureKind::Raster { raw, .. } => raw,
         }
     }
 }
 
-pub fn svg(bytes: Vec<u8>) -> Option<Picture> {
-    let opts = usvg::Options::default();
+#[derive(Clone, Hash)]
+struct RawRaster {
+    color: Arc<Vec<u8>>,
+    alpha: Option<Arc<Vec<u8>>>,
+    width: u32,
+    height: u32,
+    color_space: ImageColorspace,
+}
+
+impl CustomImage for RawRaster {
+    fn color_channel(&self) -> &[u8] {
+        &self.color
+    }
+
+    fn alpha_channel(&self) -> Option<&[u8]> {
+        self.alpha.as_deref().map(Vec::as_slice)
+    }
+
+    fn bits_per_component(&self) -> BitsPerComponent {
+        BitsPerComponent::Eight
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn icc_profile(&self) -> Option<&[u8]> {
+        None
+    }
+
+    fn color_space(&self) -> ImageColorspace {
+        self.color_space
+    }
+}
+
+pub fn svg_with_options(
+    bytes: Vec<u8>,
+    font_family: Option<&str>,
+    fontdb: Option<Arc<fontdb::Database>>,
+) -> Option<Picture> {
+    let has_text = bytes.windows(5).any(|w| w == b"<text");
+    let opts = if let Some(db) = fontdb.filter(|_| has_text || font_family.is_some()) {
+        usvg::Options {
+            font_family: font_family.unwrap_or_default().to_owned(),
+            fontdb: db,
+            ..Default::default()
+        }
+    } else {
+        usvg::Options::default()
+    };
     let tree = usvg::Tree::from_data(&bytes, &opts).ok()?;
     let size = tree.size();
     let width = f64::from(size.width());
@@ -61,8 +96,16 @@ pub fn svg(bytes: Vec<u8>) -> Option<Picture> {
     if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
         return None;
     }
+    let max_display_w = 450.0f64.min(width * 0.75);
+    let display_scale = (max_display_w / width) as f32;
+    let filters = svg_render::prerasterize_filters(&tree, display_scale);
     Some(Picture {
-        kind: PictureKind::Svg(bytes),
+        kind: PictureKind::Svg {
+            tree: Arc::new(tree),
+            filters,
+            #[cfg(test)]
+            raw: bytes,
+        },
         width,
         height,
     })
@@ -93,7 +136,27 @@ pub fn local_path(base: &Path, url: &str) -> Option<PathBuf> {
     Some(base.join(decoded.as_ref()))
 }
 
+pub fn local_svg_needs_system_fonts(base: &Path, url: &str) -> bool {
+    local_path(base, url).is_some_and(|path| {
+        path.is_file()
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+            && std::fs::read(&path).is_ok_and(|bytes| bytes.windows(5).any(|w| w == b"<text"))
+    })
+}
+
+#[cfg(test)]
 pub fn local(base: &Path, url: &str) -> Option<Picture> {
+    local_with_svg_opts(base, url, None, None)
+}
+
+pub fn local_with_svg_opts(
+    base: &Path,
+    url: &str,
+    font_family: Option<&str>,
+    fontdb: Option<Arc<fontdb::Database>>,
+) -> Option<Picture> {
     let path = local_path(base, url)?;
     if !path.is_file() {
         return None;
@@ -102,7 +165,7 @@ pub fn local(base: &Path, url: &str) -> Option<Picture> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
     {
-        return svg(std::fs::read(path).ok()?);
+        return svg_with_options(std::fs::read(path).ok()?, font_family, fontdb);
     }
     let mut raw = std::fs::read(path).ok()?;
     if matches!(raw.get(4..12), Some(b"ftypmif1" | b"ftypavis")) {
@@ -113,7 +176,7 @@ pub fn local(base: &Path, url: &str) -> Option<Picture> {
         }
     }
     if raw.get(4..12) == Some(b"ftypavif") {
-        return as_png(decode_avif(&raw)?);
+        return from_dynamic_image(decode_avif(&raw)?, None);
     }
     let reader = image::ImageReader::new(Cursor::new(&raw))
         .with_guessed_format()
@@ -123,51 +186,101 @@ pub fn local(base: &Path, url: &str) -> Option<Picture> {
     if w == 0 || h == 0 {
         return None;
     }
-    if w <= 1200
-        && h <= 1600
-        && let Some(raster_fmt) = match format {
-            image::ImageFormat::Png => Some(RasterFormat::Png),
-            image::ImageFormat::Jpeg => Some(RasterFormat::Jpeg),
-            image::ImageFormat::Gif => Some(RasterFormat::Gif),
-            image::ImageFormat::WebP => Some(RasterFormat::Webp),
-            _ => None,
-        }
-    {
-        // Fully validate the image before passing original bytes to krilla
-        // (which decodes lazily on finish) so corrupt/truncated files fall back.
-        image::load_from_memory(&raw).ok()?;
-        let pic = Picture {
+    // Fully validate/decode once so corrupt/truncated files fall back cleanly.
+    let decoded = image::load_from_memory(&raw).ok()?;
+    if w <= 1200 && h <= 1600 && format == image::ImageFormat::Jpeg {
+        let shared = Arc::new(raw);
+        let image = KrillaImage::from_jpeg(shared.clone().into(), true).ok()?;
+        return Some(Picture {
             kind: PictureKind::Raster {
-                bytes: Arc::new(raw),
-                format: raster_fmt,
+                image,
+                #[cfg(test)]
+                raw: shared,
             },
             width: f64::from(w),
             height: f64::from(h),
-        };
-        pic.to_krilla_image()?;
-        return Some(pic);
+        });
     }
-    as_png(image::load_from_memory(&raw).ok()?)
+    let original = (w <= 1200
+        && h <= 1600
+        && matches!(
+            format,
+            image::ImageFormat::Png | image::ImageFormat::Gif | image::ImageFormat::WebP
+        ))
+    .then(|| Arc::new(raw));
+    from_dynamic_image(decoded, original)
 }
 
-fn as_png(img: image::DynamicImage) -> Option<Picture> {
+fn from_dynamic_image(
+    img: image::DynamicImage,
+    #[cfg_attr(not(test), allow(unused_variables))] original: Option<Arc<Vec<u8>>>,
+) -> Option<Picture> {
     let img = if img.width() > 1200 || img.height() > 1600 {
         img.thumbnail(1200, 1600)
     } else {
         img
     };
-    let mut png = Cursor::new(Vec::new());
-    img.write_to(&mut png, image::ImageFormat::Png).ok()?;
-    let pic = Picture {
-        kind: PictureKind::Raster {
-            bytes: Arc::new(png.into_inner()),
-            format: RasterFormat::Png,
-        },
-        width: f64::from(img.width()),
-        height: f64::from(img.height()),
+    let width = img.width();
+    let height = img.height();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    #[cfg(test)]
+    let raw = match original {
+        Some(bytes) => bytes,
+        None => {
+            let mut png = Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+            Arc::new(png.into_inner())
+        }
     };
-    pic.to_krilla_image()?;
-    Some(pic)
+    let raster = match img {
+        image::DynamicImage::ImageLuma8(gray) => RawRaster {
+            color: Arc::new(gray.into_raw()),
+            alpha: None,
+            width,
+            height,
+            color_space: ImageColorspace::Luma,
+        },
+        image::DynamicImage::ImageRgb8(rgb) => RawRaster {
+            color: Arc::new(rgb.into_raw()),
+            alpha: None,
+            width,
+            height,
+            color_space: ImageColorspace::Rgb,
+        },
+        other => {
+            let rgba = other.into_rgba8().into_raw();
+            let pixels = (width as usize) * (height as usize);
+            let mut color = Vec::with_capacity(pixels * 3);
+            let mut alpha = Vec::with_capacity(pixels);
+            let mut has_transparency = false;
+            for px in rgba.as_chunks::<4>().0 {
+                color.extend_from_slice(&px[..3]);
+                alpha.push(px[3]);
+                if px[3] != 255 {
+                    has_transparency = true;
+                }
+            }
+            RawRaster {
+                color: Arc::new(color),
+                alpha: has_transparency.then(|| Arc::new(alpha)),
+                width,
+                height,
+                color_space: ImageColorspace::Rgb,
+            }
+        }
+    };
+    let image = KrillaImage::from_custom(raster, true).ok()?;
+    Some(Picture {
+        kind: PictureKind::Raster {
+            image,
+            #[cfg(test)]
+            raw,
+        },
+        width: f64::from(width),
+        height: f64::from(height),
+    })
 }
 
 // Match the editor's AVIF still conversion without depending on GPUI.
@@ -246,5 +359,23 @@ mod tests {
         ] {
             assert_eq!(local_path(base, rejected), None, "{rejected}");
         }
+    }
+
+    #[test]
+    fn local_svg_system_font_check_skips_text_free_svgs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("shape.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("label.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text x="1" y="8">Hi</text></svg>"#,
+        )
+        .unwrap();
+        assert!(!local_svg_needs_system_fonts(dir.path(), "shape.svg"));
+        assert!(local_svg_needs_system_fonts(dir.path(), "label.svg"));
+        assert!(!local_svg_needs_system_fonts(dir.path(), "missing.svg"));
     }
 }

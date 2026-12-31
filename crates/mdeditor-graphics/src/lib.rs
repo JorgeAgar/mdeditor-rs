@@ -73,6 +73,88 @@ pub fn mermaid_svg_with_titles(
     mermaid_svg(source, config, measure).map(|svg| align_flowchart_titles(&svg, background))
 }
 
+/// Lock-free text width callback `(text, is_bold, font_size_px) -> width_px`.
+pub type TextWidthFn = std::sync::Arc<dyn Fn(&str, bool, f64) -> f64 + Send + Sync>;
+
+/// Reusable Mermaid renderer configured with a site config and lock-free text
+/// width callback `(text, is_bold, font_size_px) -> width_px`.
+///
+/// Constructing `merman::Renderer` + `Engine` once and sharing it across
+/// diagrams avoids repeated initialization overhead and eliminates per-label
+/// `usvg` XML parsing and mutex serialization inside `NativeFontContext`.
+pub struct MermaidRenderer {
+    renderer: merman::Renderer,
+    policy: merman::svg::TextMeasurementPolicy,
+    background: String,
+}
+
+impl MermaidRenderer {
+    pub fn new(
+        mut config: serde_json::Value,
+        width_px: TextWidthFn,
+        background: impl Into<String>,
+    ) -> Result<Self, String> {
+        use merman::{
+            Engine, MermaidConfig, Renderer,
+            svg::{
+                DeterministicTextMeasurer, MeasurementProfileId, TextMeasurementPolicy,
+                TextMeasurementProfile, TextMeasurementProfileIdentity,
+            },
+        };
+
+        if let Some(obj) = config.as_object_mut() {
+            obj.entry("flowchart").or_insert_with(
+                || serde_json::json!({ "subGraphTitleMargin": { "top": 8, "bottom": 22 } }),
+            );
+        }
+
+        let measurer =
+            DeterministicTextMeasurer::default().with_width_callback(move |text, style| {
+                let is_bold = style.font_weight.as_deref().is_some_and(|w| {
+                    w.eq_ignore_ascii_case("bold")
+                        || w.eq_ignore_ascii_case("bolder")
+                        || w.parse::<u16>().is_ok_and(|n| n >= 600)
+                });
+                let w = width_px(text, is_bold, style.font_size);
+                if w.is_finite() && w >= 0.0 { w } else { 0.0 }
+            });
+        let id = MeasurementProfileId::new("mdeditor-fonts").map_err(|e| e.to_string())?;
+        let identity = TextMeasurementProfileIdentity::new(id, "1").map_err(|e| e.to_string())?;
+        let profile = TextMeasurementProfile::new(identity, measurer);
+        let policy = TextMeasurementPolicy::uniform(profile);
+        let config = MermaidConfig::from_value(config);
+        let renderer = Renderer::new().with_engine(Engine::new().with_site_config(config));
+        Ok(Self {
+            renderer,
+            policy,
+            background: background.into(),
+        })
+    }
+
+    pub fn render(&self, source: &str) -> Result<String, String> {
+        use merman::{OperationControl, RenderOutput, RenderRequest, SvgRequest, svg::SvgPipeline};
+
+        let control = OperationControl::new();
+        let mut request = SvgRequest {
+            pipeline: Some(SvgPipeline::resvg_safe()),
+            ..Default::default()
+        };
+        request.environment = request
+            .environment
+            .with_text_measurement_policy(self.policy.clone());
+        match self
+            .renderer
+            .render(RenderRequest::svg(source, control, request))
+        {
+            Ok(RenderOutput::Svg(Some(svg))) => {
+                Ok(align_flowchart_titles(svg.svg(), &self.background))
+            }
+            Ok(_) => Err("Not a Mermaid diagram".into()),
+            Err(e) => Err(format!("Mermaid error: {e}")),
+        }
+    }
+}
+
 /// Merman centers subgraph titles and paints edges over them. Its resvg
 /// pipeline stores each measured label as an SVG referenced by a <use>.
 /// Paint the title after its local edges, with a backing the size of the

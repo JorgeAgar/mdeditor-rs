@@ -2,6 +2,7 @@
 mod fonts;
 mod layout;
 mod media;
+mod svg_render;
 
 use std::{
     env, fs,

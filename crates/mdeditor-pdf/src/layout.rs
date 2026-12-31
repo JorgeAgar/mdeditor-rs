@@ -1,8 +1,9 @@
 //! Direct Markdown-to-PDF layout and rendering engine built on krilla.
 use crate::{
     Options,
-    fonts::{DiagramFont, FontCatalog, FontStyle},
+    fonts::{DiagramFont, FontCatalog, FontStyle, LoadedFont},
     media::{self, Picture, PictureKind},
+    svg_render::{self, SvgFontCache},
 };
 use krilla::{
     Document as KrillaDocument, SerializeSettings,
@@ -18,12 +19,14 @@ use krilla::{
     tagging::{ArtifactType, ContentTag, ListNumbering, TableHeaderScope, Tag, TagGroup, TagTree},
     text::KrillaGlyph,
 };
-use krilla_svg::{SurfaceExt, SvgSettings};
 use mdview_core::{
     highlight::{Highlight, Tok},
     markdown::{Align, BOLD, Block, CODE, Document, ITALIC, Link, RichText, STRIKE},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use unicode_bidi::{BidiClass, BidiInfo, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -203,7 +206,6 @@ enum DrawItem {
         width: f32,
         height: f32,
         picture: Picture,
-        local_svg: bool,
     },
 }
 
@@ -260,6 +262,7 @@ impl RenderedDocument {
         // belong to a particular page, so keep the group stack across pages.
         let mut tree = TagTree::new();
         let mut stack = Vec::<TagGroup>::new();
+        let mut svg_fonts = SvgFontCache::default();
         for (page_idx, content) in self.pages.iter().enumerate() {
             let mut page = doc.start_page_with(page_settings.clone());
 
@@ -313,10 +316,26 @@ impl RenderedDocument {
             }
 
             let mut surface = page.surface();
+            // Keep a single marked-content span open across consecutive glyph
+            // runs inside the same logical TagGroup to avoid emitting a
+            // separate BDC/EMC and TagTree leaf per line or inline span.
+            let mut text_tagged = false;
+            let mut active_fill: Option<[u8; 3]> = None;
+            let mut stroke_is_none = false;
+            let close_text_tag = |surface: &mut Surface<'_>, text_tagged: &mut bool| {
+                if *text_tagged {
+                    surface.end_tagged();
+                    *text_tagged = false;
+                }
+            };
             for item in &content.items {
                 match item {
-                    DrawItem::Begin(group) => stack.push(group.clone()),
+                    DrawItem::Begin(group) => {
+                        close_text_tag(&mut surface, &mut text_tagged);
+                        stack.push(group.clone());
+                    }
                     DrawItem::End => {
+                        close_text_tag(&mut surface, &mut text_tagged);
                         let group = stack.pop().expect("balanced PDF structure");
                         if let Some(parent) = stack.last_mut() {
                             parent.push(group);
@@ -337,15 +356,24 @@ impl RenderedDocument {
                             continue;
                         }
                         let font = self.catalog.font(*face_id).krilla.clone();
-                        surface.set_stroke(None);
-                        surface.set_fill(Some(Fill {
-                            paint: rgb_color(*color).into(),
-                            ..Default::default()
-                        }));
-                        stack
-                            .last_mut()
-                            .expect("content inside a block")
-                            .push(surface.start_tagged(ContentTag::Other));
+                        if !stroke_is_none {
+                            surface.set_stroke(None);
+                            stroke_is_none = true;
+                        }
+                        if active_fill != Some(*color) {
+                            surface.set_fill(Some(Fill {
+                                paint: rgb_color(*color).into(),
+                                ..Default::default()
+                            }));
+                            active_fill = Some(*color);
+                        }
+                        if !text_tagged {
+                            stack
+                                .last_mut()
+                                .expect("content inside a block")
+                                .push(surface.start_tagged(ContentTag::Other));
+                            text_tagged = true;
+                        }
                         surface.draw_glyphs(
                             Point::from_xy(*x, *baseline_y),
                             glyphs,
@@ -354,7 +382,6 @@ impl RenderedDocument {
                             *size,
                             false,
                         );
-                        surface.end_tagged();
                     }
                     DrawItem::Line {
                         x0,
@@ -364,16 +391,19 @@ impl RenderedDocument {
                         width,
                         color,
                     } => {
+                        close_text_tag(&mut surface, &mut text_tagged);
                         let mut pb = PathBuilder::new();
                         pb.move_to(*x0, *y0);
                         pb.line_to(*x1, *y1);
                         if let Some(path) = pb.finish() {
                             surface.set_fill(None);
+                            active_fill = None;
                             surface.set_stroke(Some(Stroke {
                                 paint: rgb_color(*color).into(),
                                 width: *width,
                                 ..Default::default()
                             }));
+                            stroke_is_none = false;
                             surface.start_tagged(ContentTag::Artifact(ArtifactType::Other));
                             surface.draw_path(&path);
                             surface.end_tagged();
@@ -385,8 +415,8 @@ impl RenderedDocument {
                         width,
                         height,
                         picture,
-                        local_svg,
                     } => {
+                        close_text_tag(&mut surface, &mut text_tagged);
                         let Some(size) = Size::from_wh(*width, *height) else {
                             continue;
                         };
@@ -395,29 +425,30 @@ impl RenderedDocument {
                             .expect("content inside a block")
                             .push(surface.start_tagged(ContentTag::Other));
                         match &picture.kind {
-                            PictureKind::Raster { .. } => {
-                                if let Some(img) = picture.to_krilla_image() {
-                                    surface.push_transform(&Transform::from_translate(*x, *y));
-                                    surface.draw_image(img, size);
-                                    surface.pop();
-                                }
+                            PictureKind::Raster { image, .. } => {
+                                surface.push_transform(&Transform::from_translate(*x, *y));
+                                surface.draw_image(image.clone(), size);
+                                surface.pop();
                             }
-                            PictureKind::Svg(bytes) => {
-                                draw_svg(
+                            PictureKind::Svg { tree, filters, .. } => {
+                                surface.push_transform(&Transform::from_translate(*x, *y));
+                                svg_render::draw_svg(
                                     &mut surface,
-                                    &mut self.catalog,
-                                    bytes,
-                                    *local_svg,
-                                    *x,
-                                    *y,
+                                    tree,
+                                    filters,
                                     size,
+                                    &mut svg_fonts,
                                 );
+                                surface.pop();
                             }
                         }
                         surface.end_tagged();
+                        active_fill = None;
+                        stroke_is_none = false;
                     }
                 }
             }
+            close_text_tag(&mut surface, &mut text_tagged);
 
             // Centered page number in bottom margin.
             let num_text = (page_idx + 1).to_string();
@@ -458,37 +489,6 @@ impl RenderedDocument {
     }
 }
 
-fn draw_svg(
-    surface: &mut Surface<'_>,
-    catalog: &mut FontCatalog,
-    bytes: &[u8],
-    local_svg: bool,
-    x: f32,
-    y: f32,
-    size: Size,
-) {
-    let has_text = bytes.windows(5).any(|w| w == b"<text");
-    if local_svg {
-        // Local SVG text can request installed fonts absent from the Markdown markup.
-        catalog.ensure_system_fonts();
-    }
-    let opts = if has_text || local_svg {
-        usvg::Options {
-            font_family: catalog.body_family().to_owned(),
-            fontdb: catalog.svg_fontdb(),
-            ..Default::default()
-        }
-    } else {
-        usvg::Options::default()
-    };
-    let Ok(tree) = usvg::Tree::from_data(bytes, &opts) else {
-        return;
-    };
-    surface.push_transform(&Transform::from_translate(x, y));
-    surface.draw_svg(&tree, size, SvgSettings::default());
-    surface.pop();
-}
-
 fn build_outline(entries: &[(u8, String, XyzDestination)]) -> Outline {
     let mut roots: Vec<(u8, OutlineNode)> = Vec::new();
     let mut stack: Vec<(u8, OutlineNode)> = Vec::new();
@@ -518,11 +518,840 @@ fn build_outline(entries: &[(u8, String, XyzDestination)]) -> Outline {
     outline
 }
 
+#[derive(Default)]
+struct PreRenderedMedia {
+    math: HashMap<String, Option<Picture>>,
+    mermaid: HashMap<String, Option<Picture>>,
+    images: HashMap<String, Option<Picture>>,
+}
+
+struct PreShapedBlock {
+    lines: Vec<WrappedLine>,
+    links: Vec<LinkDest>,
+}
+
+type PrimaryFonts = HashMap<FontStyle, (usize, LoadedFont)>;
+
+fn all_covered_ltr(text: &str, font: &LoadedFont) -> bool {
+    if text.is_ascii() {
+        return true;
+    }
+    for ch in text.chars() {
+        if is_rtl_char(ch) {
+            return false;
+        }
+        if !ch.is_control()
+            && !ch.is_whitespace()
+            && ch != '\u{200b}'
+            && ch != '\u{feff}'
+            && !font.has_glyph(ch)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn build_visual_line_primary(
+    merged: Vec<InlineSegment>,
+    base_line_height: f32,
+    primary: &PrimaryFonts,
+) -> WrappedLine {
+    let mut runs = Vec::with_capacity(merged.len());
+    let mut strikes = Vec::new();
+    let mut links = Vec::new();
+    let mut cur_x = 0.0f32;
+    let mut max_ascent = 0.0f32;
+    let mut max_descent = 0.0f32;
+
+    for seg in merged {
+        let seg_x0 = cur_x;
+        let (face_id, font) = &primary[&seg.style];
+        let (glyphs, adv_em) = font.shape(&seg.text, false);
+        let width = adv_em * seg.size;
+        let asc = font.ascent_em * seg.size;
+        let desc = (-font.descent_em).max(0.0) * seg.size;
+        max_ascent = max_ascent.max(asc + seg.y_offset.max(0.0));
+        max_descent = max_descent.max(desc);
+        if seg.strike && width > 0.0 {
+            strikes.push(StrikeSpan {
+                x0: cur_x,
+                x1: cur_x + width,
+                y_above_baseline: font.strikeout_pos_em * seg.size + seg.y_offset,
+                thickness: (font.strikeout_size_em * seg.size).max(0.5),
+                color: seg.color,
+            });
+        }
+        runs.push(GlyphRun {
+            x_offset: cur_x,
+            y_offset: seg.y_offset,
+            face_id: *face_id,
+            size: seg.size,
+            color: seg.color,
+            text: seg.text,
+            glyphs,
+        });
+        cur_x += width;
+        if let Some((link_id, dest)) = seg.link
+            && cur_x > seg_x0
+        {
+            links.push(LineLinkSpan {
+                link_id,
+                dest,
+                x0: seg_x0,
+                x1: cur_x,
+            });
+        }
+    }
+
+    let natural_h = max_ascent + max_descent;
+    let height = base_line_height.max(natural_h + 2.0);
+    let ascent = if max_ascent > 0.0 {
+        max_ascent.max(height * 0.72)
+    } else {
+        height * 0.72
+    };
+
+    WrappedLine {
+        runs,
+        strikes,
+        links,
+        width: cur_x,
+        ascent,
+        height,
+    }
+}
+
+fn wrap_hard_line_primary(
+    hard_line: &[InlineSegment],
+    max_width: f32,
+    base_line_height: f32,
+    preserve_spaces: bool,
+    primary: &PrimaryFonts,
+    visual_lines: &mut Vec<WrappedLine>,
+) {
+    if hard_line.is_empty() {
+        visual_lines.push(WrappedLine {
+            runs: Vec::new(),
+            strikes: Vec::new(),
+            links: Vec::new(),
+            width: 0.0,
+            ascent: base_line_height * 0.72,
+            height: base_line_height,
+        });
+        return;
+    }
+    let mut current: Vec<InlineSegment> = Vec::new();
+    let mut cur_w = 0.0f32;
+
+    for seg in hard_line {
+        let (_, font) = &primary[&seg.style];
+        for (tok, is_ws) in TokenIter::new(&seg.text) {
+            let tok_w = font.measure_em(tok) * seg.size;
+            if !is_ws && cur_w > 0.0 && cur_w + tok_w > max_width {
+                if !preserve_spaces {
+                    trim_trailing_spaces(&mut current);
+                }
+                if !current.is_empty() {
+                    let line_segs = std::mem::take(&mut current);
+                    visual_lines.push(build_visual_line_primary(
+                        line_segs,
+                        base_line_height,
+                        primary,
+                    ));
+                    cur_w = 0.0;
+                }
+            }
+            if is_ws && !preserve_spaces && current.is_empty() {
+                continue;
+            }
+            if !is_ws && cur_w + tok_w > max_width {
+                let mut piece = String::new();
+                let mut piece_w = 0.0f32;
+                for g in tok.graphemes(true) {
+                    let gw = font.measure_em(g) * seg.size;
+                    if !piece.is_empty() && cur_w + piece_w + gw > max_width {
+                        push_segment_text(&mut current, seg, &piece);
+                        piece.clear();
+                        let line_segs = std::mem::take(&mut current);
+                        visual_lines.push(build_visual_line_primary(
+                            line_segs,
+                            base_line_height,
+                            primary,
+                        ));
+                        cur_w = 0.0;
+                        piece_w = 0.0;
+                    }
+                    piece.push_str(g);
+                    piece_w += gw;
+                }
+                if !piece.is_empty() {
+                    push_segment_text(&mut current, seg, &piece);
+                    cur_w += piece_w;
+                }
+            } else {
+                if is_ws && preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
+                    let line_segs = std::mem::take(&mut current);
+                    visual_lines.push(build_visual_line_primary(
+                        line_segs,
+                        base_line_height,
+                        primary,
+                    ));
+                    cur_w = 0.0;
+                }
+                push_segment_text(&mut current, seg, tok);
+                cur_w += tok_w;
+            }
+        }
+    }
+    if !preserve_spaces {
+        trim_trailing_spaces(&mut current);
+    }
+    if !current.is_empty() || visual_lines.is_empty() {
+        visual_lines.push(build_visual_line_primary(
+            current,
+            base_line_height,
+            primary,
+        ));
+    }
+}
+
+fn wrap_segments_primary(
+    segments: &[InlineSegment],
+    max_width: f32,
+    base_line_height: f32,
+    preserve_spaces: bool,
+    primary: &PrimaryFonts,
+) -> Vec<WrappedLine> {
+    if !segments.iter().any(|s| s.text.contains('\n')) {
+        let mut visual_lines = Vec::new();
+        wrap_hard_line_primary(
+            segments,
+            max_width,
+            base_line_height,
+            preserve_spaces,
+            primary,
+            &mut visual_lines,
+        );
+        return visual_lines;
+    }
+    let mut hard_lines: Vec<Vec<InlineSegment>> = vec![Vec::new()];
+    for seg in segments {
+        let mut parts = seg.text.split('\n').peekable();
+        while let Some(part) = parts.next() {
+            if !part.is_empty() {
+                let mut s = seg.clone();
+                s.text = part.to_owned();
+                hard_lines.last_mut().unwrap().push(s);
+            }
+            if parts.peek().is_some() {
+                hard_lines.push(Vec::new());
+            }
+        }
+    }
+    let mut visual_lines = Vec::new();
+    for hard_line in hard_lines {
+        wrap_hard_line_primary(
+            &hard_line,
+            max_width,
+            base_line_height,
+            preserve_spaces,
+            primary,
+            &mut visual_lines,
+        );
+    }
+    visual_lines
+}
+
+struct RichBlockStyle {
+    size: f32,
+    color: [u8; 3],
+    bold: bool,
+    line_h: f32,
+}
+
+fn try_preshape_rich_block(
+    text: &RichText,
+    block_style: RichBlockStyle,
+    max_width: f32,
+    headings: &Headings<'_>,
+    primary: &PrimaryFonts,
+) -> Option<PreShapedBlock> {
+    let RichBlockStyle {
+        size: base_size,
+        color: base_color,
+        bold: base_bold,
+        line_h,
+    } = block_style;
+    let mut segs = Vec::with_capacity(text.spans.len());
+    let mut link_ids: HashMap<u32, (usize, LinkDest)> = HashMap::new();
+    let mut links = Vec::new();
+    for span in &text.spans {
+        let value = &text.text[span.range.clone()];
+        if value.is_empty() {
+            continue;
+        }
+        let is_code = span.style & CODE != 0;
+        let bold = base_bold || (span.style & BOLD != 0);
+        let italic = span.style & ITALIC != 0;
+        let style = FontStyle {
+            mono: is_code,
+            bold,
+            italic,
+        };
+        let (_, font) = primary.get(&style)?;
+        if !all_covered_ltr(value, font) {
+            return None;
+        }
+        let strike = span.style & STRIKE != 0;
+        let link = span.link.and_then(|idx| {
+            if let Some(existing) = link_ids.get(&idx) {
+                return Some(existing.clone());
+            }
+            let dest = match text.links.get(idx as usize)? {
+                Link::Url(url) => target(url, headings)?,
+                Link::Footnote(label) => LinkDest::Anchor(footnote_key(label)),
+            };
+            let local_id = links.len();
+            links.push(dest.clone());
+            let entry = (local_id, dest);
+            link_ids.insert(idx, entry.clone());
+            Some(entry)
+        });
+        let color = if link.is_some() {
+            COLOR_LINK
+        } else {
+            base_color
+        };
+        let size = if is_code {
+            CODE_SIZE * (base_size / BODY_SIZE)
+        } else {
+            base_size
+        };
+        segs.push(InlineSegment {
+            text: value.to_owned(),
+            style,
+            size,
+            color,
+            strike,
+            y_offset: 0.0,
+            link,
+        });
+    }
+    let lines = wrap_segments_primary(&segs, max_width, line_h, false, primary);
+    Some(PreShapedBlock { lines, links })
+}
+
+fn try_preshape_code_block(
+    code: &str,
+    highlights: &[Highlight],
+    max_width: f32,
+    primary: &PrimaryFonts,
+) -> Option<PreShapedBlock> {
+    let style = FontStyle {
+        mono: true,
+        bold: false,
+        italic: false,
+    };
+    let (_, font) = primary.get(&style)?;
+    let trimmed = code.strip_suffix('\n').unwrap_or(code);
+    if !all_covered_ltr(trimmed, font) {
+        return None;
+    }
+    let mut all_lines = Vec::new();
+    let mut line_start = 0usize;
+    let mut hl_idx = 0usize;
+
+    for raw_line in trimmed.split('\n') {
+        let line_end = line_start + raw_line.len();
+        while hl_idx < highlights.len() && highlights[hl_idx].range.end <= line_start {
+            hl_idx += 1;
+        }
+        let mut segs = Vec::new();
+        let mut pos = line_start;
+        let mut i = hl_idx;
+        while i < highlights.len() && highlights[i].range.start < line_end {
+            let h = &highlights[i];
+            let s = h.range.start.max(line_start);
+            let e = h.range.end.min(line_end);
+            if s > pos {
+                segs.push(InlineSegment {
+                    text: trimmed[pos..s].to_owned(),
+                    style,
+                    size: CODE_SIZE,
+                    color: COLOR_TEXT,
+                    strike: false,
+                    y_offset: 0.0,
+                    link: None,
+                });
+            }
+            if e > s {
+                segs.push(InlineSegment {
+                    text: trimmed[s..e].to_owned(),
+                    style,
+                    size: CODE_SIZE,
+                    color: token_color(h.tok),
+                    strike: false,
+                    y_offset: 0.0,
+                    link: None,
+                });
+                pos = e;
+            }
+            i += 1;
+        }
+        if pos < line_end {
+            segs.push(InlineSegment {
+                text: trimmed[pos..line_end].to_owned(),
+                style,
+                size: CODE_SIZE,
+                color: COLOR_TEXT,
+                strike: false,
+                y_offset: 0.0,
+                link: None,
+            });
+        }
+        if raw_line.contains('\t') {
+            let mut column = 0;
+            for seg in &mut segs {
+                let mut expanded = String::new();
+                for g in seg.text.graphemes(true) {
+                    if g == "\t" {
+                        let spaces = 4 - column % 4;
+                        expanded.push_str(&" ".repeat(spaces));
+                        column += spaces;
+                    } else {
+                        expanded.push_str(g);
+                        column += 1;
+                    }
+                }
+                seg.text = expanded;
+            }
+        }
+        if segs.is_empty() {
+            all_lines.push(WrappedLine {
+                runs: Vec::new(),
+                strikes: Vec::new(),
+                links: Vec::new(),
+                width: 0.0,
+                ascent: CODE_LINE_HEIGHT * 0.75,
+                height: CODE_LINE_HEIGHT,
+            });
+        } else {
+            all_lines.extend(wrap_segments_primary(
+                &segs,
+                max_width,
+                CODE_LINE_HEIGHT,
+                true,
+                primary,
+            ));
+        }
+        line_start = line_end + 1;
+    }
+    Some(PreShapedBlock {
+        lines: all_lines,
+        links: Vec::new(),
+    })
+}
+
+fn try_preshape_top_block(
+    block: &Block,
+    max_width: f32,
+    headings: &Headings<'_>,
+    primary: &PrimaryFonts,
+) -> Option<PreShapedBlock> {
+    match block {
+        Block::Heading { level, text, .. } => {
+            let size = match level {
+                1 => BODY_SIZE * 1.4,
+                2 => BODY_SIZE * 1.2,
+                3 => BODY_SIZE * 1.1,
+                _ => BODY_SIZE,
+            };
+            try_preshape_rich_block(
+                text,
+                RichBlockStyle {
+                    size,
+                    color: COLOR_HEADING,
+                    bold: true,
+                    line_h: size * 1.3,
+                },
+                max_width,
+                headings,
+                primary,
+            )
+        }
+        Block::Paragraph(text) => try_preshape_rich_block(
+            text,
+            RichBlockStyle {
+                size: BODY_SIZE,
+                color: COLOR_TEXT,
+                bold: false,
+                line_h: BODY_LINE_HEIGHT,
+            },
+            max_width,
+            headings,
+            primary,
+        ),
+        Block::Code {
+            code, highlights, ..
+        } => try_preshape_code_block(code, highlights, max_width, primary),
+        _ => None,
+    }
+}
+
+enum WorkItem {
+    Media(usize),
+    TextBatch(usize, usize),
+}
+
+enum MediaJob {
+    Math(String),
+    Mermaid(String),
+    Image(String),
+}
+
+fn collect_media_jobs(
+    blocks: &[Block],
+    seen_math: &mut HashSet<String>,
+    seen_mermaid: &mut HashSet<String>,
+    seen_images: &mut HashSet<String>,
+    jobs: &mut Vec<MediaJob>,
+) {
+    for block in blocks {
+        match block {
+            Block::Math(s) => {
+                if seen_math.insert(s.to_string()) {
+                    jobs.push(MediaJob::Math(s.to_string()));
+                }
+            }
+            Block::Mermaid(s) => {
+                if seen_mermaid.insert(s.to_string()) {
+                    jobs.push(MediaJob::Mermaid(s.to_string()));
+                }
+            }
+            Block::Images(images) => {
+                for img in images {
+                    if seen_images.insert(img.url.clone()) {
+                        jobs.push(MediaJob::Image(img.url.clone()));
+                    }
+                }
+            }
+            Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
+                collect_media_jobs(blocks, seen_math, seen_mermaid, seen_images, jobs);
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    collect_media_jobs(&item.blocks, seen_math, seen_mermaid, seen_images, jobs);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_used_styles(blocks: &[Block], styles: &mut Vec<FontStyle>) {
+    let mut add = |style: FontStyle| {
+        if !styles.contains(&style) {
+            styles.push(style);
+        }
+    };
+    fn scan_rich(text: &RichText, base_bold: bool, add: &mut impl FnMut(FontStyle)) {
+        for span in &text.spans {
+            if span.range.is_empty() {
+                continue;
+            }
+            add(FontStyle {
+                mono: span.style & CODE != 0,
+                bold: base_bold || (span.style & BOLD != 0),
+                italic: span.style & ITALIC != 0,
+            });
+        }
+    }
+    fn scan_blocks(blocks: &[Block], add: &mut impl FnMut(FontStyle)) {
+        for block in blocks {
+            match block {
+                Block::Heading { text, .. } => scan_rich(text, true, add),
+                Block::Paragraph(text) => scan_rich(text, false, add),
+                Block::Code { .. } => add(FontStyle {
+                    mono: true,
+                    bold: false,
+                    italic: false,
+                }),
+                Block::Quote { callout, blocks } => {
+                    if callout.is_some() {
+                        add(FontStyle {
+                            mono: false,
+                            bold: true,
+                            italic: false,
+                        });
+                    }
+                    scan_blocks(blocks, add);
+                }
+                Block::Footnote { blocks, .. } => {
+                    add(FontStyle {
+                        mono: false,
+                        bold: false,
+                        italic: false,
+                    });
+                    scan_blocks(blocks, add);
+                }
+                Block::List { items, .. } => {
+                    add(FontStyle {
+                        mono: false,
+                        bold: false,
+                        italic: false,
+                    });
+                    for item in items {
+                        scan_blocks(&item.blocks, add);
+                    }
+                }
+                Block::Table { header, rows, .. } => {
+                    for cell in header {
+                        scan_rich(cell, true, add);
+                    }
+                    for row in rows {
+                        for cell in row {
+                            scan_rich(cell, false, add);
+                        }
+                    }
+                }
+                Block::Mermaid(_) => {
+                    add(FontStyle {
+                        mono: false,
+                        bold: false,
+                        italic: false,
+                    });
+                    add(FontStyle {
+                        mono: false,
+                        bold: true,
+                        italic: false,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    // Page numbers always use regular body font.
+    add(FontStyle {
+        mono: false,
+        bold: false,
+        italic: false,
+    });
+    scan_blocks(blocks, &mut add);
+}
+
+fn prerender_and_preshape(
+    doc: &Document,
+    opts: &Options,
+    headings: &Headings<'_>,
+    content_width: f32,
+    used_styles: &[FontStyle],
+    catalog: &mut FontCatalog,
+) -> (PreRenderedMedia, Vec<Option<PreShapedBlock>>) {
+    let mut seen_math = HashSet::new();
+    let mut seen_mermaid = HashSet::new();
+    let mut seen_images = HashSet::new();
+    let mut jobs = Vec::new();
+    collect_media_jobs(
+        &doc.blocks,
+        &mut seen_math,
+        &mut seen_mermaid,
+        &mut seen_images,
+        &mut jobs,
+    );
+    // Start the largest Mermaid diagrams first so the critical-path job begins
+    // immediately while spare threads process smaller diagrams and text blocks.
+    jobs.sort_by_key(|job| match job {
+        MediaJob::Mermaid(s) => (0u8, std::cmp::Reverse(s.len())),
+        MediaJob::Image(s) => (1u8, std::cmp::Reverse(s.len())),
+        MediaJob::Math(s) => (2u8, std::cmp::Reverse(s.len())),
+    });
+
+    let preshape_indices: Vec<usize> = doc
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, b)| {
+            matches!(
+                b,
+                Block::Heading { .. } | Block::Paragraph(_) | Block::Code { .. }
+            )
+            .then_some(idx)
+        })
+        .collect();
+
+    let should_preshape =
+        !preshape_indices.is_empty() && (preshape_indices.len() >= 8 || !jobs.is_empty());
+
+    let primary_fonts: Option<PrimaryFonts> = should_preshape.then(|| {
+        let mut map = HashMap::with_capacity(used_styles.len());
+        for &style in used_styles {
+            let id = catalog.primary_face(style);
+            map.insert(style, (id, catalog.font(id).clone()));
+        }
+        map
+    });
+
+    let has_mermaid = !seen_mermaid.is_empty();
+    let has_local_svg_text = seen_images
+        .iter()
+        .any(|url| media::local_svg_needs_system_fonts(&opts.base, url));
+
+    let diagram_font: Option<DiagramFont> = has_mermaid.then(|| catalog.diagram_font());
+    if has_local_svg_text {
+        // Local SVG text can request installed fonts absent from the Markdown source.
+        catalog.ensure_system_fonts();
+    }
+    let svg_fontdb = if has_local_svg_text {
+        Some(catalog.svg_fontdb())
+    } else if has_mermaid {
+        Some(catalog.svg_fontdb_for_mermaid())
+    } else {
+        None
+    };
+    let svg_font_family = catalog.body_family().to_owned();
+    let base_dir = &opts.base;
+
+    let run_job = |job: &MediaJob| -> Option<Picture> {
+        match job {
+            MediaJob::Math(s) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                mdeditor_graphics::math_svg(19.36, s, [0.1, 0.1, 0.1])
+            }))
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|svg| media::svg_with_options(svg.into_bytes(), None, None)),
+            MediaJob::Mermaid(s) => {
+                let df = diagram_font.as_ref().unwrap();
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| df.render(s)))
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|svg| {
+                        media::svg_with_options(
+                            svg.into_bytes(),
+                            Some(&svg_font_family),
+                            svg_fontdb.clone(),
+                        )
+                    })
+            }
+            MediaJob::Image(url) => media::local_with_svg_opts(
+                base_dir,
+                url,
+                Some(&svg_font_family),
+                svg_fontdb.clone(),
+            ),
+        }
+    };
+
+    let mut work = Vec::new();
+    for i in 0..jobs.len() {
+        work.push(WorkItem::Media(i));
+    }
+    const TEXT_BATCH: usize = 4;
+    if should_preshape {
+        let mut start = 0;
+        while start < preshape_indices.len() {
+            let end = (start + TEXT_BATCH).min(preshape_indices.len());
+            work.push(WorkItem::TextBatch(start, end));
+            start = end;
+        }
+    }
+
+    let mut preshaped: Vec<Option<PreShapedBlock>> = (0..doc.blocks.len()).map(|_| None).collect();
+
+    if work.is_empty() {
+        return (PreRenderedMedia::default(), preshaped);
+    }
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(work.len())
+        .min(8);
+
+    let media_results: Vec<Option<Picture>> = if threads <= 1 {
+        let mut res = Vec::with_capacity(jobs.len());
+        for job in &jobs {
+            res.push(run_job(job));
+        }
+        if let Some(ref primary) = primary_fonts {
+            for &b_idx in &preshape_indices {
+                preshaped[b_idx] =
+                    try_preshape_top_block(&doc.blocks[b_idx], content_width, headings, primary);
+            }
+        }
+        res
+    } else {
+        let next = AtomicUsize::new(0);
+        let media_slots: Vec<std::sync::Mutex<Option<Picture>>> = (0..jobs.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        let text_slots: Vec<std::sync::Mutex<Option<PreShapedBlock>>> = (0..preshape_indices.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        let primary_ref = primary_fonts.as_ref();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    loop {
+                        let w_idx = next.fetch_add(1, Ordering::Relaxed);
+                        if w_idx >= work.len() {
+                            break;
+                        }
+                        match work[w_idx] {
+                            WorkItem::Media(i) => {
+                                *media_slots[i].lock().unwrap() = run_job(&jobs[i]);
+                            }
+                            WorkItem::TextBatch(start, end) => {
+                                if let Some(primary) = primary_ref {
+                                    for slot_i in start..end {
+                                        let b_idx = preshape_indices[slot_i];
+                                        let built = try_preshape_top_block(
+                                            &doc.blocks[b_idx],
+                                            content_width,
+                                            headings,
+                                            primary,
+                                        );
+                                        *text_slots[slot_i].lock().unwrap() = built;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        for (slot_i, slot) in text_slots.into_iter().enumerate() {
+            preshaped[preshape_indices[slot_i]] = slot.into_inner().unwrap();
+        }
+        media_slots
+            .into_iter()
+            .map(|m| m.into_inner().unwrap())
+            .collect()
+    };
+
+    let mut out = PreRenderedMedia::default();
+    for (job, pic) in jobs.into_iter().zip(media_results) {
+        match job {
+            MediaJob::Math(k) => {
+                out.math.insert(k, pic);
+            }
+            MediaJob::Mermaid(k) => {
+                out.mermaid.insert(k, pic);
+            }
+            MediaJob::Image(k) => {
+                out.images.insert(k, pic);
+            }
+        }
+    }
+    (out, preshaped)
+}
+
 struct Layouter<'a> {
     opts: &'a Options,
     headings: Headings<'a>,
     catalog: FontCatalog,
-    diagram: Option<DiagramFont>,
+    media: PreRenderedMedia,
+    preshaped: Vec<Option<PreShapedBlock>>,
     page_w: f32,
     page_h: f32,
     margin_pt: f32,
@@ -557,11 +1386,25 @@ impl<'a> Layouter<'a> {
         let content_width = (page_w - 2.0 * margin_pt).max(1.0);
         let content_bottom = (page_h - margin_pt).max(content_top + 1.0);
 
+        let mut catalog = FontCatalog::new(opts.font.clone(), opts.mono.clone());
+        let mut used_styles = Vec::with_capacity(8);
+        collect_used_styles(&doc.blocks, &mut used_styles);
+        catalog.preload_styles(&used_styles);
+        let (media, preshaped) = prerender_and_preshape(
+            doc,
+            opts,
+            &headings,
+            content_width,
+            &used_styles,
+            &mut catalog,
+        );
+
         Self {
             opts,
             headings,
-            catalog: FontCatalog::new(opts.font.clone(), opts.mono.clone()),
-            diagram: None,
+            catalog,
+            media,
+            preshaped,
             page_w,
             page_h,
             margin_pt,
@@ -646,13 +1489,6 @@ impl<'a> Layouter<'a> {
         }
     }
 
-    fn diagram_font(&mut self) -> &DiagramFont {
-        if self.diagram.is_none() {
-            self.diagram = Some(self.catalog.diagram_font());
-        }
-        self.diagram.as_ref().unwrap()
-    }
-
     fn rich_segments(
         &mut self,
         text: &RichText,
@@ -732,6 +1568,19 @@ impl<'a> Layouter<'a> {
         base_line_height: f32,
         preserve_spaces: bool,
     ) -> Vec<WrappedLine> {
+        let has_newline = segments.iter().any(|s| s.text.contains('\n'));
+        if !has_newline {
+            let mut visual_lines = Vec::new();
+            self.wrap_hard_line(
+                segments,
+                max_width,
+                base_line_height,
+                preserve_spaces,
+                &mut visual_lines,
+            );
+            return visual_lines;
+        }
+
         // Split into hard lines on '\n'.
         let mut hard_lines: Vec<Vec<InlineSegment>> = vec![Vec::new()];
         for seg in segments {
@@ -750,84 +1599,96 @@ impl<'a> Layouter<'a> {
 
         let mut visual_lines = Vec::new();
         for hard_line in hard_lines {
-            if hard_line.is_empty() {
-                visual_lines.push(WrappedLine {
-                    runs: Vec::new(),
-                    strikes: Vec::new(),
-                    links: Vec::new(),
-                    width: 0.0,
-                    ascent: base_line_height * 0.72,
-                    height: base_line_height,
-                });
-                continue;
-            }
-            let mut current: Vec<InlineSegment> = Vec::new();
-            let mut cur_w = 0.0f32;
-
-            for seg in hard_line {
-                // Tokenize into alternating whitespace / non-whitespace chunks.
-                let tokens = split_tokens(&seg.text);
-                for (tok, is_ws) in tokens {
-                    let tok_w = self.measure_piece(seg.style, seg.size, tok);
-                    if !is_ws && cur_w > 0.0 && cur_w + tok_w > max_width {
-                        if !preserve_spaces {
-                            trim_trailing_spaces(&mut current);
-                        }
-                        if !current.is_empty() {
-                            visual_lines.push(self.build_visual_line(&current, base_line_height));
-                            current.clear();
-                            cur_w = 0.0;
-                        }
-                    }
-                    if is_ws && !preserve_spaces && current.is_empty() {
-                        continue;
-                    }
-                    if !is_ws && cur_w + tok_w > max_width {
-                        // Break oversized token at grapheme cluster boundaries.
-                        let mut piece = String::new();
-                        let mut piece_w = 0.0f32;
-                        for g in tok.graphemes(true) {
-                            let gw = self.measure_piece(seg.style, seg.size, g);
-                            if !piece.is_empty() && cur_w + piece_w + gw > max_width {
-                                let mut s = seg.clone();
-                                s.text = std::mem::take(&mut piece);
-                                current.push(s);
-                                visual_lines
-                                    .push(self.build_visual_line(&current, base_line_height));
-                                current.clear();
-                                cur_w = 0.0;
-                                piece_w = 0.0;
-                            }
-                            piece.push_str(g);
-                            piece_w += gw;
-                        }
-                        if !piece.is_empty() {
-                            let mut s = seg.clone();
-                            s.text = piece;
-                            current.push(s);
-                            cur_w += piece_w;
-                        }
-                    } else {
-                        if is_ws && preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
-                            visual_lines.push(self.build_visual_line(&current, base_line_height));
-                            current.clear();
-                            cur_w = 0.0;
-                        }
-                        let mut s = seg.clone();
-                        s.text = tok.to_owned();
-                        current.push(s);
-                        cur_w += tok_w;
-                    }
-                }
-            }
-            if !preserve_spaces {
-                trim_trailing_spaces(&mut current);
-            }
-            if !current.is_empty() || visual_lines.is_empty() {
-                visual_lines.push(self.build_visual_line(&current, base_line_height));
-            }
+            self.wrap_hard_line(
+                &hard_line,
+                max_width,
+                base_line_height,
+                preserve_spaces,
+                &mut visual_lines,
+            );
         }
         visual_lines
+    }
+
+    fn wrap_hard_line(
+        &mut self,
+        hard_line: &[InlineSegment],
+        max_width: f32,
+        base_line_height: f32,
+        preserve_spaces: bool,
+        visual_lines: &mut Vec<WrappedLine>,
+    ) {
+        if hard_line.is_empty() {
+            visual_lines.push(WrappedLine {
+                runs: Vec::new(),
+                strikes: Vec::new(),
+                links: Vec::new(),
+                width: 0.0,
+                ascent: base_line_height * 0.72,
+                height: base_line_height,
+            });
+            return;
+        }
+        let mut current: Vec<InlineSegment> = Vec::new();
+        let mut cur_w = 0.0f32;
+
+        for seg in hard_line {
+            for (tok, is_ws) in TokenIter::new(&seg.text) {
+                let tok_w = self.measure_piece(seg.style, seg.size, tok);
+                if !is_ws && cur_w > 0.0 && cur_w + tok_w > max_width {
+                    if !preserve_spaces {
+                        trim_trailing_spaces(&mut current);
+                    }
+                    if !current.is_empty() {
+                        let line_segs = std::mem::take(&mut current);
+                        visual_lines
+                            .push(self.build_visual_line_owned(line_segs, base_line_height));
+                        cur_w = 0.0;
+                    }
+                }
+                if is_ws && !preserve_spaces && current.is_empty() {
+                    continue;
+                }
+                if !is_ws && cur_w + tok_w > max_width {
+                    // Break oversized token at grapheme cluster boundaries.
+                    let mut piece = String::new();
+                    let mut piece_w = 0.0f32;
+                    for g in tok.graphemes(true) {
+                        let gw = self.measure_piece(seg.style, seg.size, g);
+                        if !piece.is_empty() && cur_w + piece_w + gw > max_width {
+                            push_segment_text(&mut current, seg, &piece);
+                            piece.clear();
+                            let line_segs = std::mem::take(&mut current);
+                            visual_lines
+                                .push(self.build_visual_line_owned(line_segs, base_line_height));
+                            cur_w = 0.0;
+                            piece_w = 0.0;
+                        }
+                        piece.push_str(g);
+                        piece_w += gw;
+                    }
+                    if !piece.is_empty() {
+                        push_segment_text(&mut current, seg, &piece);
+                        cur_w += piece_w;
+                    }
+                } else {
+                    if is_ws && preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
+                        let line_segs = std::mem::take(&mut current);
+                        visual_lines
+                            .push(self.build_visual_line_owned(line_segs, base_line_height));
+                        cur_w = 0.0;
+                    }
+                    push_segment_text(&mut current, seg, tok);
+                    cur_w += tok_w;
+                }
+            }
+        }
+        if !preserve_spaces {
+            trim_trailing_spaces(&mut current);
+        }
+        if !current.is_empty() || visual_lines.is_empty() {
+            visual_lines.push(self.build_visual_line_owned(current, base_line_height));
+        }
     }
 
     fn build_visual_line(
@@ -835,29 +1696,25 @@ impl<'a> Layouter<'a> {
         segments: &[InlineSegment],
         base_line_height: f32,
     ) -> WrappedLine {
-        // Coalesce adjacent segments with identical styling so shaping and PDF
-        // text objects stay contiguous across spaces.
         let mut merged: Vec<InlineSegment> = Vec::with_capacity(segments.len());
         for seg in segments {
-            if let Some(last) = merged.last_mut()
-                && last.style == seg.style
-                && (last.size - seg.size).abs() < 1e-4
-                && last.color == seg.color
-                && last.strike == seg.strike
-                && (last.y_offset - seg.y_offset).abs() < 1e-4
-                && last.link.as_ref().map(|l| l.0) == seg.link.as_ref().map(|l| l.0)
-            {
-                last.text.push_str(&seg.text);
-                continue;
-            }
-            merged.push(seg.clone());
+            push_segment_text(&mut merged, seg, &seg.text);
         }
+        self.build_visual_line_owned(merged, base_line_height)
+    }
 
+    fn build_visual_line_owned(
+        &mut self,
+        merged: Vec<InlineSegment>,
+        base_line_height: f32,
+    ) -> WrappedLine {
         // Handle RTL bidi reordering only if the line contains RTL characters.
-        let full_text: String = merged.iter().map(|s| s.text.as_str()).collect();
-        let has_rtl = full_text.chars().any(is_rtl_char);
+        let has_rtl = merged
+            .iter()
+            .any(|s| !s.text.is_ascii() && s.text.chars().any(is_rtl_char));
 
         let ordered_runs: Vec<(InlineSegment, bool)> = if has_rtl {
+            let full_text: String = merged.iter().map(|s| s.text.as_str()).collect();
             reorder_bidi_segments(&merged, &full_text)
         } else {
             merged.into_iter().map(|s| (s, false)).collect()
@@ -934,7 +1791,57 @@ impl<'a> Layouter<'a> {
     // only once the page for that block is known, including nested lists.
     fn draw_markers(&mut self) {
         for (line, x) in std::mem::take(&mut self.pending_markers) {
-            self.draw_wrapped_line(&line, x, line.width, Align::Left);
+            let width = line.width;
+            self.draw_wrapped_line_owned(line, x, width, Align::Left);
+        }
+    }
+
+    fn draw_wrapped_line_owned(
+        &mut self,
+        line: WrappedLine,
+        left_x: f32,
+        align_width: f32,
+        align: Align,
+    ) {
+        let shift = match align {
+            Align::Center => ((align_width - line.width) * 0.5).max(0.0),
+            Align::Right => (align_width - line.width).max(0.0),
+            _ => 0.0,
+        };
+        let x0 = left_x + shift;
+        let top_y = self.cur_y;
+        let baseline_y = top_y + line.ascent;
+
+        for run in line.runs {
+            #[cfg(test)]
+            self.emitted_texts.push(run.text.clone());
+            self.page_mut().items.push(DrawItem::Glyphs {
+                x: x0 + run.x_offset,
+                baseline_y: baseline_y - run.y_offset,
+                face_id: run.face_id,
+                size: run.size,
+                color: run.color,
+                text: run.text,
+                glyphs: run.glyphs,
+            });
+        }
+        for s in line.strikes {
+            let y = baseline_y - s.y_above_baseline;
+            self.page_mut().items.push(DrawItem::Line {
+                x0: x0 + s.x0,
+                y0: y,
+                x1: x0 + s.x1,
+                y1: y,
+                width: s.thickness,
+                color: s.color,
+            });
+        }
+        for l in line.links {
+            self.page_mut().links.push(PageLinkRect {
+                link_id: l.link_id,
+                dest: l.dest,
+                rect: [x0 + l.x0, top_y, x0 + l.x1, top_y + line.height],
+            });
         }
     }
 
@@ -989,16 +1896,17 @@ impl<'a> Layouter<'a> {
 
     fn emit_wrapped_lines(
         &mut self,
-        lines: &[WrappedLine],
+        lines: Vec<WrappedLine>,
         left_x: f32,
         avail_width: f32,
         align: Align,
     ) {
         for line in lines {
-            self.ensure_space(line.height);
+            let height = line.height;
+            self.ensure_space(height);
             self.draw_markers();
-            self.draw_wrapped_line(line, left_x, avail_width, align);
-            self.cur_y += line.height;
+            self.draw_wrapped_line_owned(line, left_x, avail_width, align);
+            self.cur_y += height;
             self.at_top = false;
         }
     }
@@ -1008,7 +1916,6 @@ impl<'a> Layouter<'a> {
         pic: Picture,
         alt: &str,
         dest: Option<LinkDest>,
-        local_svg: bool,
         left_x: f32,
         avail_width: f32,
     ) {
@@ -1024,11 +1931,6 @@ impl<'a> Layouter<'a> {
         #[cfg(test)]
         self.emitted_pictures.push((width_f64, pic.clone()));
 
-        if local_svg {
-            // Local SVG text can request system fonts absent from the Markdown source.
-            self.catalog.ensure_system_fonts();
-        }
-
         self.ensure_space(height);
         self.draw_markers();
         let x = left_x + ((avail_width - width) * 0.5).max(0.0);
@@ -1040,7 +1942,6 @@ impl<'a> Layouter<'a> {
             width,
             height,
             picture: pic,
-            local_svg,
         });
         self.end_group();
         if let Some(d) = dest {
@@ -1154,7 +2055,7 @@ impl<'a> Layouter<'a> {
             } else {
                 self.wrap_segments(&segs, avail_width, CODE_LINE_HEIGHT, true)
             };
-            self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+            self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
             line_start = line_end + 1;
         }
     }
@@ -1204,7 +2105,7 @@ impl<'a> Layouter<'a> {
             let mut cur_line = 0.0f32;
             let mut longest_word = 0.0f32;
             for seg in segs {
-                for (tok, is_ws) in split_tokens(&seg.text) {
+                for (tok, is_ws) in TokenIter::new(&seg.text) {
                     if tok == "\n" {
                         single_line = single_line.max(cur_line);
                         cur_line = 0.0;
@@ -1439,6 +2340,31 @@ impl<'a> Layouter<'a> {
         }
     }
 
+    fn take_preshaped(&mut self, top_level: bool, idx: usize) -> Option<Vec<WrappedLine>> {
+        if !top_level {
+            return None;
+        }
+        let mut pre = self.preshaped.get_mut(idx)?.take()?;
+        if !pre.links.is_empty() {
+            let mut remapped = Vec::with_capacity(pre.links.len());
+            for dest in pre.links {
+                let id = self.alloc_link_id();
+                #[cfg(test)]
+                self.emitted_links.push(dest);
+                #[cfg(not(test))]
+                let _ = dest;
+                remapped.push(id);
+            }
+            for line in &mut pre.lines {
+                for link in &mut line.links {
+                    link.link_id = remapped[link.link_id];
+                }
+            }
+        }
+        Some(pre.lines)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn layout_blocks(
         &mut self,
         blocks: &[Block],
@@ -1447,6 +2373,7 @@ impl<'a> Layouter<'a> {
         list_depth: usize,
         mut first_prefix: Option<Vec<InlineSegment>>,
         compact_gap: Option<f32>,
+        top_level: bool,
     ) {
         let gap = compact_gap.unwrap_or(BLOCK_GAP);
         let mut prev_heading = false;
@@ -1484,10 +2411,16 @@ impl<'a> Layouter<'a> {
                     if !self.at_top {
                         self.cur_y += (above - gap).max(0.0);
                     }
-                    let mut segs = first_prefix.take().unwrap_or_default();
-                    segs.extend(self.rich_segments(text, size, COLOR_HEADING, true));
-                    let line_h = size * 1.3;
-                    let wrapped = self.wrap_segments(&segs, avail_width, line_h, false);
+                    let wrapped = if first_prefix.is_none()
+                        && let Some(pre) = self.take_preshaped(top_level, idx)
+                    {
+                        pre
+                    } else {
+                        let mut segs = first_prefix.take().unwrap_or_default();
+                        segs.extend(self.rich_segments(text, size, COLOR_HEADING, true));
+                        let line_h = size * 1.3;
+                        self.wrap_segments(&segs, avail_width, line_h, false)
+                    };
                     let heading_h: f32 = wrapped.iter().map(|l| l.height).sum();
                     // Keep heading with at least one line of following content.
                     if !self.at_top
@@ -1503,21 +2436,27 @@ impl<'a> Layouter<'a> {
                             .or_insert_with(|| dest.clone());
                     }
                     self.outline.push((*level, text.text.clone(), dest));
-                    self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                    self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     self.cur_y += below;
                     prev_heading = true;
                 }
                 Block::Paragraph(text) => {
-                    let mut segs = first_prefix.take().unwrap_or_default();
-                    segs.extend(self.rich_segments(text, BODY_SIZE, COLOR_TEXT, false));
-                    let wrapped = self.wrap_segments(&segs, avail_width, BODY_LINE_HEIGHT, false);
-                    self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                    let wrapped = if first_prefix.is_none()
+                        && let Some(pre) = self.take_preshaped(top_level, idx)
+                    {
+                        pre
+                    } else {
+                        let mut segs = first_prefix.take().unwrap_or_default();
+                        segs.extend(self.rich_segments(text, BODY_SIZE, COLOR_TEXT, false));
+                        self.wrap_segments(&segs, avail_width, BODY_LINE_HEIGHT, false)
+                    };
+                    self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                 }
                 Block::Rule => {
                     if let Some(prefix) = first_prefix.take() {
                         let wrapped =
                             self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     }
                     self.ensure_space(8.0);
                     self.draw_markers();
@@ -1539,9 +2478,13 @@ impl<'a> Layouter<'a> {
                     if let Some(prefix) = first_prefix.take() {
                         let wrapped =
                             self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
+                        self.emit_code(code, highlights, left_x, avail_width);
+                    } else if let Some(pre) = self.take_preshaped(top_level, idx) {
+                        self.emit_wrapped_lines(pre, left_x, avail_width, Align::Left);
+                    } else {
+                        self.emit_code(code, highlights, left_x, avail_width);
                     }
-                    self.emit_code(code, highlights, left_x, avail_width);
                 }
                 Block::Quote { callout, blocks } => {
                     let mut prefix = first_prefix.take().unwrap_or_default();
@@ -1571,6 +2514,7 @@ impl<'a> Layouter<'a> {
                         list_depth,
                         (!prefix.is_empty()).then_some(prefix),
                         Some(BLOCK_GAP),
+                        false,
                     );
                     if let Some(bar) = self.quote_bars.pop()
                         && self.cur_y > bar.start_y
@@ -1625,13 +2569,14 @@ impl<'a> Layouter<'a> {
                         list_depth,
                         Some(prefix),
                         Some(LIST_ITEM_GAP),
+                        false,
                     );
                 }
                 Block::List { start, items } => {
                     if let Some(prefix) = first_prefix.take() {
                         let wrapped =
                             self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     }
                     let bullet = match list_depth % 3 {
                         0 => "•",
@@ -1702,7 +2647,7 @@ impl<'a> Layouter<'a> {
                             if let Some(p) = task_prefix {
                                 let wrapped =
                                     self.wrap_segments(&p, item_w, BODY_LINE_HEIGHT, false);
-                                self.emit_wrapped_lines(&wrapped, item_x, item_w, Align::Left);
+                                self.emit_wrapped_lines(wrapped, item_x, item_w, Align::Left);
                             } else {
                                 self.draw_markers();
                                 self.cur_y += BODY_LINE_HEIGHT;
@@ -1716,6 +2661,7 @@ impl<'a> Layouter<'a> {
                                 list_depth + 1,
                                 task_prefix,
                                 Some(LIST_ITEM_GAP),
+                                false,
                             );
                             self.draw_markers();
                         }
@@ -1731,7 +2677,7 @@ impl<'a> Layouter<'a> {
                     if let Some(prefix) = first_prefix.take() {
                         let wrapped =
                             self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     }
                     self.emit_table(aligns, header, rows, left_x, avail_width);
                 }
@@ -1739,23 +2685,15 @@ impl<'a> Layouter<'a> {
                     if let Some(prefix) = first_prefix.take() {
                         let wrapped =
                             self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     }
-                    let is_math = matches!(block, Block::Math(_));
-                    let rendered = if is_math {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            mdeditor_graphics::math_svg(19.36, s, [0.1, 0.1, 0.1])
-                        }))
+                    let pic = if matches!(block, Block::Math(_)) {
+                        self.media.math.get(s.as_ref()).and_then(Clone::clone)
                     } else {
-                        let df = self.diagram_font();
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| df.render(s)))
+                        self.media.mermaid.get(s.as_ref()).and_then(Clone::clone)
                     };
-                    let pic = rendered
-                        .ok()
-                        .and_then(Result::ok)
-                        .and_then(|svg| media::svg(svg.into_bytes()));
                     if let Some(img) = pic {
-                        self.emit_picture(img, s, None, false, left_x, avail_width);
+                        self.emit_picture(img, s, None, left_x, avail_width);
                     } else {
                         self.emit_code(s, &[], left_x, avail_width);
                     }
@@ -1764,7 +2702,7 @@ impl<'a> Layouter<'a> {
                     if let Some(prefix) = first_prefix.take() {
                         let wrapped =
                             self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     }
                     for (img_idx, image) in images.iter().enumerate() {
                         if img_idx > 0 {
@@ -1779,9 +2717,9 @@ impl<'a> Layouter<'a> {
                             .link
                             .as_deref()
                             .and_then(|url| target(url, &self.headings));
-                        if let Some(pic) = media::local(&self.opts.base, &image.url) {
-                            let local_svg = matches!(pic.kind, PictureKind::Svg(_));
-                            self.emit_picture(pic, alt, dest, local_svg, left_x, avail_width);
+                        let pic = self.media.images.get(&image.url).and_then(Clone::clone);
+                        if let Some(pic) = pic {
+                            self.emit_picture(pic, alt, dest, left_x, avail_width);
                         } else {
                             let link = dest.map(|d| {
                                 let id = self.alloc_link_id();
@@ -1809,7 +2747,7 @@ impl<'a> Layouter<'a> {
                             }];
                             let wrapped =
                                 self.wrap_segments(&segs, avail_width, BODY_LINE_HEIGHT, false);
-                            self.emit_wrapped_lines(&wrapped, left_x, avail_width, Align::Left);
+                            self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                         }
                     }
                 }
@@ -1841,35 +2779,51 @@ pub fn document(doc: &Document, opts: &Options) -> RenderedDocument {
     let mut layouter = Layouter::new(doc, opts);
     let left = layouter.content_left;
     let width = layouter.content_width;
-    layouter.layout_blocks(&doc.blocks, left, width, 0, None, None);
+    layouter.layout_blocks(&doc.blocks, left, width, 0, None, None, true);
     layouter.finish()
 }
 
-fn split_tokens(s: &str) -> Vec<(&str, bool)> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut cur_ws: Option<bool> = None;
-    for (idx, ch) in s.char_indices() {
-        let ws = ch.is_whitespace();
-        match cur_ws {
-            Some(prev) if prev != ws => {
-                out.push((&s[start..idx], prev));
-                start = idx;
-                cur_ws = Some(ws);
-            }
-            None => {
-                start = idx;
-                cur_ws = Some(ws);
-            }
-            _ => {}
-        }
-    }
-    if let Some(ws) = cur_ws
-        && start < s.len()
+fn push_segment_text(target: &mut Vec<InlineSegment>, template: &InlineSegment, text: &str) {
+    if let Some(last) = target.last_mut()
+        && last.style == template.style
+        && (last.size - template.size).abs() < 1e-4
+        && last.color == template.color
+        && last.strike == template.strike
+        && (last.y_offset - template.y_offset).abs() < 1e-4
+        && last.link.as_ref().map(|l| l.0) == template.link.as_ref().map(|l| l.0)
     {
-        out.push((&s[start..], ws));
+        last.text.push_str(text);
+        return;
     }
-    out
+    let mut s = template.clone();
+    s.text = text.to_owned();
+    target.push(s);
+}
+
+struct TokenIter<'a> {
+    rest: &'a str,
+}
+
+impl<'a> TokenIter<'a> {
+    fn new(s: &'a str) -> Self {
+        Self { rest: s }
+    }
+}
+
+impl<'a> Iterator for TokenIter<'a> {
+    type Item = (&'a str, bool);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut chars = self.rest.char_indices();
+        let (_, first) = chars.next()?;
+        let is_ws = first.is_whitespace();
+        let end = chars
+            .find(|(_, ch)| ch.is_whitespace() != is_ws)
+            .map_or(self.rest.len(), |(idx, _)| idx);
+        let tok = &self.rest[..end];
+        self.rest = &self.rest[end..];
+        Some((tok, is_ws))
+    }
 }
 
 fn trim_trailing_spaces(segments: &mut Vec<InlineSegment>) {
@@ -2080,7 +3034,7 @@ mod tests {
         };
         let mut layout = Layouter::new(&doc, &opts);
         layout.content_bottom = BODY_LINE_HEIGHT + 2.0 * TABLE_INSET;
-        layout.layout_blocks(&doc.blocks, 0., layout.content_width, 0, None, None);
+        layout.layout_blocks(&doc.blocks, 0., layout.content_width, 0, None, None, false);
         assert_eq!(layout.pages.len(), 2);
         for page in &layout.pages {
             assert!(page.items.iter().any(|item| matches!(item,
@@ -2482,6 +3436,38 @@ mod tests {
             "end marker should land on a continuation page, got {end_marker_page:?}"
         );
         assert!(doc.into_pdf().unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn parallel_preshaping_matches_sequential_layout_and_skips_rtl_blocks() {
+        let mut src = String::new();
+        for i in 0..10 {
+            src.push_str(&format!(
+                "## Heading {i}\n\nParagraph {i} with **bold**, *italic*, `code`, and [link](https://example.org/{i}).\n\n```rust\nlet x_{i} = {i};\n```\n\n"
+            ));
+        }
+        src.push_str("Arabic fallback: مرحبا بالعالم\n");
+        let parsed = parse_editor(&src);
+        let opts = Options {
+            base: ".".into(),
+            font: DEFAULT_BODY_FONT.into(),
+            mono: DEFAULT_MONO_FONT.into(),
+            margin: 20,
+            paper: "a4",
+        };
+        let parallel_doc = document(&parsed, &opts);
+        // Run the exact same document without any preshaped entries.
+        let mut seq = Layouter::new(&parsed, &opts);
+        seq.preshaped.iter_mut().for_each(|slot| *slot = None);
+        let left = seq.content_left;
+        let width = seq.content_width;
+        seq.layout_blocks(&parsed.blocks, left, width, 0, None, None, true);
+        let sequential_doc = seq.finish();
+
+        assert_eq!(parallel_doc.pages.len(), sequential_doc.pages.len());
+        assert_eq!(parallel_doc.emitted_texts, sequential_doc.emitted_texts);
+        assert_eq!(parallel_doc.emitted_links, sequential_doc.emitted_links);
+        assert!(parallel_doc.into_pdf().unwrap().starts_with(b"%PDF-"));
     }
 }
 

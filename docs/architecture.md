@@ -25,7 +25,7 @@
 │       ├── highlight.rs   Syntax highlighting for code blocks (hand-written lexers)
 │       └── latex.rs       Inline math: LaTeX → Unicode text
 ├── crates/mdeditor-graphics/  RaTeX and merman SVG generation shared by both binaries
-├── crates/mdeditor-pdf/       Standalone CLI, font catalog, media loader and direct krilla PDF engine
+├── crates/mdeditor-pdf/       Standalone CLI, font catalog, media loader, batched SVG renderer and direct krilla PDF engine
 ├── crates/gpu-alloc/  Vulkan allocator with smaller pools for the editor
 ├── crates/gpui/       Vendored GPUI 0.2.2 with startup fixes (see gpui-fork.md)
 ├── patches/           Those fixes as a diff against upstream GPUI
@@ -357,36 +357,44 @@ or the default `bottom-right`).
 
 The helper calls `parse_editor` to reuse `mdview-core`'s built-in syntax
 highlighter, then `layout.rs` lays out blocks directly into pages and emits
-PDF through `krilla` and `krilla-svg`. The layout records group boundaries
-for headings, paragraphs, lists, tables, quotes and code. The PDF writer
-keeps the tag stack across pages and marks page numbers and rules as artifacts.
-Figures carry the image description or the source of a diagram or formula.
-Arabic fallback prefers Noto Sans Arabic when installed so PDF readers can
-extract words on one baseline. Heading slugs become PDF named
-destinations and outline bookmarks. Footnote links use a separate namespace
-with Unicode case folding. Resolved fragments and supported external links
-also work on standalone images. Tab expansion runs after syntax slicing
-at four-column stops. List markers wait for the first block to paginate.
-Oversized table headers use the same page slices as oversized body rows.
-Text is shaped with `rustybuzz` (with bidirectional reordering via
-`unicode-bidi`), and long unbroken words or code lines wrap at grapheme
-boundaries without inserting invisible characters.
+PDF through `krilla` and `svg_render.rs` (falling back to `krilla-svg` for
+gradients, masks, patterns, blend modes and embedded SVG images). The layout
+records group boundaries for headings, paragraphs, lists, tables, quotes and
+code, batching consecutive glyph runs inside the same group under one marked
+content span. The PDF writer keeps the tag stack across pages and marks page
+numbers and rules as artifacts. Figures carry the image description or the
+source of a diagram or formula. Arabic fallback prefers Noto Sans Arabic when
+installed so PDF readers can extract words on one baseline. Heading slugs
+become PDF named destinations and outline bookmarks. Footnote links use a
+separate namespace with Unicode case folding. Resolved fragments and supported
+external links also work on standalone images. Tab expansion runs after syntax
+slicing at four-column stops. List markers wait for the first block to
+paginate. Oversized table headers use the same page slices as oversized body
+rows. Text is shaped with cached `rustybuzz` faces and `ShapePlan`s (reusing
+per-thread buffers, with bidirectional reordering via `unicode-bidi`), and
+long unbroken words or code lines wrap at grapheme boundaries without
+inserting invisible characters.
 `media.rs` reads local images relative to the document and never downloads
-remote images. Valid PNG, JPEG, GIF and WebP images within 1200 × 1600 pixels
-keep their original encoding. AVIF stills use the same decoder as Preview
-and are converted to PNG for embedding. Shared SVG generation handles display math and diagrams,
-with source text as fallback. Both renderers reposition subgraph titles
-after layout. `fonts.rs` bundles zlib-compressed Libertinus Serif and
-DejaVu Sans Mono faces, decompressing each lazily on demand and scanning
-system fonts via `fontdb` only when a requested family or glyph is outside
-bundled coverage. Local SVGs also load the system font catalog because their
-text is absent from the Markdown source, reusing any system catalog already
-loaded for diagrams or document text. External links match HTTP, HTTPS and
-mailto without regard to ASCII case and retain the original destination.
-The first Mermaid block creates a native measurement context from the
-selected regular and bold faces, and the same font catalog feeds `krilla-svg`
-and text shaping. GPUI never crosses the process boundary, and the default
-Cargo build targets the editor only.
+remote images. Valid JPEG images within 1200 × 1600 pixels keep their original
+encoding; other raster formats and AVIF stills (using the same decoder as
+Preview) decode once and pass pixels directly to `krilla` via `CustomImage`
+without PNG re-encoding. Deduplicated math, Mermaid diagrams, SVGs (parsed
+once into `usvg::Tree` with `<filter>` groups pre-rasterized in parallel),
+local images and top-level LTR text blocks pre-render and pre-shape across
+worker threads before pagination. Shared SVG generation handles display math
+and diagrams, with source text as fallback; both renderers reposition subgraph
+titles after layout. `fonts.rs` bundles zlib-compressed Libertinus Serif and
+DejaVu Sans Mono faces, pre-decompressing used styles in parallel on demand,
+probing targeted system font paths and caching per-face cmap page coverage
+before scanning all system fonts via `fontdb`. Local SVGs containing `<text>`
+load the system font catalog because their text is absent from the Markdown
+source, reusing any system catalog already loaded. External links match HTTP,
+HTTPS and mailto without regard to ASCII case and retain the original
+destination. Mermaid blocks share a reusable `MermaidRenderer` with a
+lock-free width callback backed by the selected regular and bold faces, and
+the same font catalog feeds `svg_render.rs` and text shaping. GPUI never
+crosses the process boundary, and the default Cargo build targets the editor
+only.
 
 ### Settings and input
 
