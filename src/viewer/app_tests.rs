@@ -8359,3 +8359,35 @@ fn source_mode_and_keyboard_selections_update_primary() {
     cx.simulate_keystrokes("home shift-right shift-right");
     assert_eq!(read_primary(cx), "al");
 }
+
+#[test]
+fn clicking_image_completion_inserts_suggestion_without_clicking_through() {
+    let dir = TempDir::new("completion-click");
+    std::fs::create_dir(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("assets/photo.png"), []).unwrap();
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "Top\n\nBottom paragraph underneath popup").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let top = text_point(&v, cx, &[0], 3);
+    cx.simulate_click(top, Default::default());
+    cx.simulate_input(" ![img](");
+    cx.run_until_parked();
+    let folder = cx.debug_bounds("image-completion-0").unwrap().center();
+    cx.simulate_click(folder, Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        buffer_text(&v, cx),
+        "Top ![img](assets/)\n\nBottom paragraph underneath popup"
+    );
+    // Caret stayed on row 0 (did not click through to Bottom paragraph) and listed folder contents.
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+    let file = cx.debug_bounds("image-completion-0").unwrap().center();
+    cx.simulate_click(file, Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        buffer_text(&v, cx),
+        "Top ![img](assets/photo.png)\n\nBottom paragraph underneath popup"
+    );
+    assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
+    assert!(cx.debug_bounds("image-completions").is_none());
+}

@@ -216,6 +216,18 @@ impl Viewer {
         .then_some((menu, ed))
     }
 
+    fn accept_completion(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.completion = None;
+        if let Some(ed) = self.editor() {
+            accept(&mut ed.buffer, name);
+            self.reveal_caret();
+            if name.ends_with('/') {
+                self.complete_image(cx);
+            }
+            cx.notify();
+        }
+    }
+
     pub(super) fn completion_key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
         if self.completion.is_none() {
             return false;
@@ -244,12 +256,8 @@ impl Viewer {
             "up" => menu.selected = menu.selected.checked_sub(1).unwrap_or(count - 1),
             "tab" | "enter" => {
                 let name = menu.entries[menu.matches[menu.selected]].name.clone();
-                self.completion = None;
-                accept(&mut self.editor().unwrap().buffer, &name);
-                self.reveal_caret();
-                if name.ends_with('/') {
-                    self.complete_image(cx);
-                }
+                self.accept_completion(&name, cx);
+                return true;
             }
             "escape" => {
                 self.completion = None;
@@ -291,14 +299,16 @@ impl Viewer {
         }
         let (menu, ed) = self.active_menu()?;
         let caret = ed.caret_bounds(menu.head)?;
-        let first = menu.selected.saturating_sub(5);
-        let rows = menu
+        let selected = menu.selected;
+        let first = selected.saturating_sub(5);
+        let rows: Vec<(usize, String)> = menu
             .matches
             .iter()
-            .map(|&i| &menu.entries[i].name)
+            .map(|&i| menu.entries[i].name.clone())
             .enumerate()
             .skip(first)
-            .take(6);
+            .take(6)
+            .collect();
         let above = caret.bottom() + px(160.) > window.viewport_size().height;
         Some(deferred(
             anchored()
@@ -315,28 +325,44 @@ impl Viewer {
                 .snap_to_window_with_margin(px(6.))
                 .child(
                     div()
+                        .id("image-completions")
                         .debug_selector(|| "image-completions".into())
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .bg(theme.bar_bg)
                         .border_1()
                         .border_color(theme.border)
                         .rounded_md()
                         .shadow_md()
                         .p_1()
-                        .children(rows.map(|(i, name)| {
+                        .children(rows.into_iter().map(|(i, name)| {
+                            let chosen = name.clone();
                             div()
+                                .id(("image-completion", i))
+                                .debug_selector(move || format!("image-completion-{i}"))
                                 .w(px(280.))
                                 .h(px(24.))
                                 .line_height(px(24.))
                                 .text_sm()
                                 .px_2()
                                 .truncate()
+                                .rounded_sm()
+                                .cursor_pointer()
                                 .text_color(if name.ends_with('/') {
                                     theme.link
                                 } else {
                                     theme.fg
                                 })
-                                .when(i == menu.selected, |d| d.bg(theme.selection).rounded_sm())
-                                .child(name.clone())
+                                .when(i == selected, |d| d.bg(theme.selection))
+                                .when(i != selected, |d| d.hover(move |s| s.bg(theme.hover)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.accept_completion(&chosen, cx);
+                                    }),
+                                )
+                                .child(name)
                         })),
                 ),
         ))
