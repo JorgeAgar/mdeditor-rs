@@ -429,19 +429,22 @@ impl Viewer {
                         ed.select_at(at, e);
                         ed.vim.reset_insert(&ed.buffer);
                         this.editor_drag = (e.click_count <= 1).then_some(tab_id).flatten();
+                        this.share_primary(cx);
                         cx.notify();
                     }
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                let tab_id = this.tabs.active().map(|t| t.id);
                 if e.dragging()
                     && this.thumb_drag.is_none()
                     && this.editor_drag.is_some()
-                    && this.editor_drag == this.tabs.active().map(|t| t.id)
+                    && this.editor_drag == tab_id
                     && let Some(ed) = this.editor()
                     && let Some(at) = ed.hit(e.position)
                 {
                     ed.buffer.goto(at, true);
+                    this.live_drag_tab = tab_id;
                     cx.notify();
                 }
             }))
@@ -536,6 +539,9 @@ impl Viewer {
         if let Some(tab) = self.tabs.active_mut()
             && tab.grid_key(key, m.shift, m.control || m.platform, cx)
         {
+            if m.shift || ((m.control || m.platform) && key == "a") {
+                self.share_primary(cx);
+            }
             cx.stop_propagation();
             cx.notify();
             return;
@@ -562,6 +568,9 @@ impl Viewer {
                 b.goto(at, m.shift);
                 ed.vim.reset_insert(b);
                 self.reveal_caret();
+                if m.shift {
+                    self.share_primary(cx);
+                }
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -578,6 +587,12 @@ impl Viewer {
                     ed.vim.reset_insert(b);
                 }
                 self.reveal_caret();
+                if m.shift
+                    || ((m.control || m.platform) && key == "a")
+                    || matches!(key, "tab" | "enter")
+                {
+                    self.share_primary(cx);
+                }
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -717,6 +732,9 @@ impl Viewer {
             ed.vim.reset_insert(&ed.buffer);
         }
         self.reveal_caret();
+        if (moved && m.shift) || ((m.control || m.platform) && key == "a") {
+            self.share_primary(cx);
+        }
         if matches!(key, "backspace" | "delete") {
             self.complete_image(cx);
         }
