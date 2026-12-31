@@ -1244,13 +1244,13 @@ impl FontCatalog {
         arc
     }
 
-    pub fn diagram_font(&mut self) -> DiagramFont {
-        let requested = self.body_family.clone();
-        let family = if self.has_family(&requested) {
-            requested
-        } else {
-            DEFAULT_BODY_FONT.to_owned()
-        };
+    /// Returns `true` if any Mermaid source contains a visible character missing
+    /// from the primary regular or bold body font, requiring system fonts for
+    /// SVG text shaping and label measurement.
+    pub fn mermaid_needs_system_fonts<'a>(
+        &mut self,
+        sources: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
         let regular_id = self.primary_face(FontStyle {
             mono: false,
             bold: false,
@@ -1261,11 +1261,111 @@ impl FontCatalog {
             bold: true,
             italic: false,
         });
+        let mut checked = HashSet::new();
+        for src in sources {
+            if src.is_ascii() {
+                continue;
+            }
+            for ch in src.chars() {
+                if ch.is_ascii()
+                    || ch.is_control()
+                    || ch.is_whitespace()
+                    || ch == '\u{200b}'
+                    || ch == '\u{feff}'
+                    || !checked.insert(ch)
+                {
+                    continue;
+                }
+                if !self.has_glyph(regular_id, ch) || !self.has_glyph(bold_id, ch) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn diagram_font<'a>(&mut self, sources: impl IntoIterator<Item = &'a str>) -> DiagramFont {
+        let requested = self.body_family.clone();
+        let family = if self.has_family(&requested) {
+            requested
+        } else {
+            DEFAULT_BODY_FONT.to_owned()
+        };
+        let regular_style = FontStyle {
+            mono: false,
+            bold: false,
+            italic: false,
+        };
+        let bold_style = FontStyle {
+            mono: false,
+            bold: true,
+            italic: false,
+        };
+        let regular_id = self.primary_face(regular_style);
+        let bold_id = self.primary_face(bold_style);
+        let mut regular_fallbacks: Vec<LoadedFont> = Vec::new();
+        let mut bold_fallbacks: Vec<LoadedFont> = Vec::new();
+        let mut seen_reg = HashSet::from([regular_id]);
+        let mut seen_bold = HashSet::from([bold_id]);
+        let mut checked = HashSet::new();
+        for src in sources {
+            if src.is_ascii() {
+                continue;
+            }
+            for ch in src.chars() {
+                if ch.is_ascii()
+                    || ch.is_control()
+                    || ch.is_whitespace()
+                    || ch == '\u{200b}'
+                    || ch == '\u{feff}'
+                    || !checked.insert(ch)
+                {
+                    continue;
+                }
+                if !self.has_glyph(regular_id, ch) {
+                    let fb = self.face_for_char(regular_style, ch);
+                    if seen_reg.insert(fb) {
+                        regular_fallbacks.push(self.faces[fb].clone());
+                    }
+                }
+                if !self.has_glyph(bold_id, ch) {
+                    let fb = self.face_for_char(bold_style, ch);
+                    if seen_bold.insert(fb) {
+                        bold_fallbacks.push(self.faces[fb].clone());
+                    }
+                }
+            }
+        }
         let regular = self.faces[regular_id].clone();
         let bold = self.faces[bold_id].clone();
         let width_px: mdeditor_graphics::TextWidthFn = Arc::new(move |text, is_bold, font_size| {
             let face = if is_bold { &bold } else { &regular };
-            f64::from(face.measure_em(text)) * font_size
+            let fallbacks = if is_bold {
+                &bold_fallbacks
+            } else {
+                &regular_fallbacks
+            };
+            if text.is_ascii() || fallbacks.is_empty() {
+                return f64::from(face.measure_em(text)) * font_size;
+            }
+            let mut em = 0.0f32;
+            let mut buf = [0u8; 4];
+            for ch in text.chars() {
+                if ch == '\u{00ad}' {
+                    continue;
+                }
+                let s = ch.encode_utf8(&mut buf);
+                if ch.is_ascii() || ch.is_whitespace() || face.has_glyph(ch) {
+                    em += face.measure_em(s);
+                } else if let Some(fb) = fallbacks.iter().find(|f| f.has_glyph(ch)) {
+                    em += fb.measure_em(s);
+                } else if is_cjk_char(ch) || matches!(ch as u32, 0x1F000..=0x1FFFF) {
+                    em += 1.0;
+                } else if !ch.is_control() {
+                    em += 0.6;
+                }
+            }
+            f64::from(em) * font_size
         });
         let background = "#ffffde";
         let config = serde_json::json!({
