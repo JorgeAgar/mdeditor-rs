@@ -8153,3 +8153,53 @@ fn table_tab_selection_unwraps_existing_bold_and_italic() {
         "| A | Title | Note |\n| --- | --- | --- |\n| 1 | 2 | 3 |"
     );
 }
+
+#[test]
+fn preview_ctrl_right_and_empty_fence_word_motion_skip_language_labels() {
+    let dir = TempDir::new("ctrl-right-fence");
+    let path = dir.join("doc.md");
+    let src = "before\n\n```rust\nlet x = 1;\n```\n\nafter";
+    std::fs::write(&path, src).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let p = text_point(&v, cx, &[0], 6);
+    cx.simulate_click(p, Default::default());
+    // Ctrl+Right skips the hidden `rust` language label and lands after `let`.
+    cx.simulate_keystrokes("ctrl-right");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        src.find("let").unwrap() + 3
+    );
+
+    // Ctrl+Shift+Right selects visibly into `let`, never leaving an invisible fence-only selection.
+    cx.simulate_click(p, Default::default());
+    cx.simulate_keystrokes("ctrl-shift-right");
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            b.text[b.selection()].to_owned()
+        }),
+        "\n\n```rust\nlet"
+    );
+    assert!(with_tab(&v, cx, |t| t
+        .selection
+        .as_ref()
+        .is_some_and(|s| !s.is_empty())));
+
+    // Entering an empty fenced code block from after skips the hidden language label too.
+    let empty_path = dir.join("empty.md");
+    let empty_src = "before\n\n```rust\n```\n\nafter";
+    std::fs::write(&empty_path, empty_src).unwrap();
+    let (v, cx) = open(vec![load(empty_path)]);
+    let after = text_point(&v, cx, &[2], 0);
+    cx.simulate_click(after, Default::default());
+    cx.simulate_keystrokes("ctrl-left");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        0
+    );
+    cx.simulate_keystrokes("end ctrl-right");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.head),
+        empty_src.len()
+    );
+}

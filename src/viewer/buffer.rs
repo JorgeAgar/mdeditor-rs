@@ -103,10 +103,13 @@ impl Buffer {
             .map_or(0, |(i, _)| i)
     }
     pub fn word_right(&self) -> usize {
-        self.text[self.head..]
+        self.word_right_from(self.head)
+    }
+    pub fn word_right_from(&self, at: usize) -> usize {
+        self.text[at..]
             .unicode_word_indices()
             .next()
-            .map_or(self.text.len(), |(i, w)| self.head + i + w.len())
+            .map_or(self.text.len(), |(i, w)| at + i + w.len())
     }
     pub fn vertical(&self, delta: isize) -> usize {
         let row = self.row(self.head);
