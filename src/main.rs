@@ -61,6 +61,7 @@ fn main() {
 
     #[cfg(target_os = "linux")]
     platform::ipc::configure_vulkan_drivers();
+    platform::configure_allocator();
 
     // Parse in parallel with GPUI start-up.
     let preload = std::thread::spawn(move || {

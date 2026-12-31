@@ -209,7 +209,8 @@ slotmap::new_key_type! {
 }
 
 thread_local! {
-    pub(crate) static ELEMENT_ARENA: RefCell<Arena> = RefCell::new(Arena::new(1024 * 1024));
+    // mdview: start at 128 KiB instead of 1 MiB; Arena grows automatically on demand.
+    pub(crate) static ELEMENT_ARENA: RefCell<Arena> = RefCell::new(Arena::new(128 * 1024));
 }
 
 /// Returned when the element arena has been used and so must be cleared before the next draw.

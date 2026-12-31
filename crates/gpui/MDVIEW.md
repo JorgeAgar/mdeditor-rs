@@ -201,3 +201,23 @@ Both atlas formats now start at 1 MiB of pixel data per page. Glyphs keep
 four-channel pixels. Larger images expand either dimension as needed,
 and the shader reads the actual texture dimensions. Tile resolution,
 upload data and the glyph batching capacity stay unchanged.
+
+## 15. Lazy Blade pipelines, smaller element arena, and trimmed image codecs
+
+`platform/blade/blade_renderer.rs`, `window.rs`, `Cargo.toml`
+
+Three changes reduce memory footprint, startup shader work, and binary size
+while keeping GPU rendering unchanged:
+
+- **Lazy Blade pipelines (`platform/blade/blade_renderer.rs`)**: `BladePipelines::new`
+  compiles the four core pipelines (`quads`, `underlines`, `mono_sprites`,
+  `poly_sprites`) in parallel and defers rarely-used pipelines (`shadows`,
+  `path_rasterization`, `paths`, `surfaces`) until their first draw, avoiding
+  extra Vulkan pipeline allocations and shader-compiler threads at startup.
+- **Smaller element arena (`window.rs`)**: lowers `ELEMENT_ARENA`'s initial
+  chunk size from 1 MiB to 128 KiB (growing automatically when a frame needs
+  more).
+- **Trimmed `image` crate codecs (`Cargo.toml`)**: enables only the standard
+  raster decoders (`png`, `jpeg`, `gif`, `webp`, `bmp`, `ico`, `tiff`) alongside
+  `avif-decode`, dropping unused encoders and exotic codecs (`ravif`/`rav1e`,
+  `exr`, `hdr`, `qoi`, `pnm`, `tga`, `dds`, `ff`) from the shipped binary.
