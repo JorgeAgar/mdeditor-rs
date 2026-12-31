@@ -2272,6 +2272,29 @@ impl<'a> Layouter<'a> {
         }
     }
 
+    fn picture_height_pt(&self, pic: &Picture, avail_width: f32) -> f32 {
+        let width_f64 = media::display_width_pt(
+            pic,
+            self.opts.paper,
+            self.opts.margin,
+            f64::from(avail_width),
+        );
+        (width_f64 * pic.height / pic.width) as f32
+    }
+
+    fn emit_prefix_keeping_with(
+        &mut self,
+        prefix: Vec<InlineSegment>,
+        left_x: f32,
+        avail_width: f32,
+        follow_h: f32,
+    ) {
+        let wrapped = self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+        let prefix_h: f32 = wrapped.iter().map(|l| l.height).sum();
+        self.ensure_space(prefix_h + follow_h);
+        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
+    }
+
     fn emit_picture(
         &mut self,
         pic: Picture,
@@ -2464,6 +2487,7 @@ impl<'a> Layouter<'a> {
         *min_w = (*min_w).max(longest_word.min(max_word_w) + TABLE_INSET * 2.0);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_table(
         &mut self,
         aligns: &[Align],
@@ -2471,11 +2495,20 @@ impl<'a> Layouter<'a> {
         rows: &[Vec<RichText>],
         left_x: f32,
         avail_width: f32,
+        prefix: Option<Vec<InlineSegment>>,
     ) {
+        let prefix_lines =
+            prefix.map(|p| self.wrap_segments(&p, avail_width, BODY_LINE_HEIGHT, false));
+        let prefix_h: f32 = prefix_lines
+            .as_ref()
+            .map_or(0.0, |lines| lines.iter().map(|l| l.height).sum());
         let ncols = header
             .len()
             .max(rows.iter().map(Vec::len).max().unwrap_or(0));
         if ncols == 0 {
+            if let Some(lines) = prefix_lines {
+                self.emit_wrapped_lines(lines, left_x, avail_width, Align::Left);
+            }
             return;
         }
 
@@ -2699,8 +2732,11 @@ impl<'a> Layouter<'a> {
                     min_row_slice_h(cells, &zero_offsets)
                 }
             });
-        if !self.at_top && self.cur_y + first_needed > self.content_bottom {
+        if !self.at_top && self.cur_y + prefix_h + first_needed > self.content_bottom {
             self.new_page();
+        }
+        if let Some(lines) = prefix_lines {
+            self.emit_wrapped_lines(lines, left_x, avail_width, Align::Left);
         }
 
         // A header taller than the printable page needs the same slicing as
@@ -2946,9 +2982,7 @@ impl<'a> Layouter<'a> {
                 }
                 Block::Rule => {
                     if let Some(prefix) = first_prefix.take() {
-                        let wrapped =
-                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
+                        self.emit_prefix_keeping_with(prefix, left_x, avail_width, 8.0);
                     }
                     self.ensure_space(8.0);
                     self.draw_markers();
@@ -2970,9 +3004,12 @@ impl<'a> Layouter<'a> {
                     code, highlights, ..
                 } => {
                     if let Some(prefix) = first_prefix.take() {
-                        let wrapped =
-                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
+                        self.emit_prefix_keeping_with(
+                            prefix,
+                            left_x,
+                            avail_width,
+                            CODE_LINE_HEIGHT,
+                        );
                         self.emit_code(code, highlights, left_x, avail_width);
                     } else if let Some(pre) = self.take_preshaped(top_level, idx) {
                         self.emit_wrapped_lines(pre, left_x, avail_width, Align::Left);
@@ -3069,9 +3106,12 @@ impl<'a> Layouter<'a> {
                 }
                 Block::List { start, items } => {
                     if let Some(prefix) = first_prefix.take() {
-                        let wrapped =
-                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
+                        self.emit_prefix_keeping_with(
+                            prefix,
+                            left_x,
+                            avail_width,
+                            BODY_LINE_HEIGHT,
+                        );
                     }
                     let bullet = match list_depth % 3 {
                         0 => "•",
@@ -3169,24 +3209,27 @@ impl<'a> Layouter<'a> {
                     header,
                     rows,
                 } => {
-                    if let Some(prefix) = first_prefix.take() {
-                        let wrapped =
-                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
-                    }
-                    self.emit_table(aligns, header, rows, left_x, avail_width);
+                    self.emit_table(
+                        aligns,
+                        header,
+                        rows,
+                        left_x,
+                        avail_width,
+                        first_prefix.take(),
+                    );
                 }
                 Block::Math(s) | Block::Mermaid(s) => {
-                    if let Some(prefix) = first_prefix.take() {
-                        let wrapped =
-                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
-                    }
                     let pic = if matches!(block, Block::Math(_)) {
                         self.media.take_math(s.as_ref(), self.dry_run)
                     } else {
                         self.media.take_mermaid(s.as_ref(), self.dry_run)
                     };
+                    if let Some(prefix) = first_prefix.take() {
+                        let follow_h = pic.as_ref().map_or(CODE_LINE_HEIGHT, |img| {
+                            self.picture_height_pt(img, avail_width)
+                        });
+                        self.emit_prefix_keeping_with(prefix, left_x, avail_width, follow_h);
+                    }
                     if let Some(img) = pic {
                         self.emit_picture(img, s, None, left_x, avail_width);
                     } else {
@@ -3194,11 +3237,6 @@ impl<'a> Layouter<'a> {
                     }
                 }
                 Block::Images(images) => {
-                    if let Some(prefix) = first_prefix.take() {
-                        let wrapped =
-                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
-                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
-                    }
                     for (img_idx, image) in images.iter().enumerate() {
                         if img_idx > 0 {
                             self.add_gap(4.0);
@@ -3213,6 +3251,12 @@ impl<'a> Layouter<'a> {
                             .as_deref()
                             .and_then(|url| target(url, &self.headings));
                         let pic = self.media.take_image(&image.url, self.dry_run);
+                        if let Some(prefix) = first_prefix.take() {
+                            let follow_h = pic.as_ref().map_or(BODY_LINE_HEIGHT, |p| {
+                                self.picture_height_pt(p, avail_width)
+                            });
+                            self.emit_prefix_keeping_with(prefix, left_x, avail_width, follow_h);
+                        }
                         if let Some(pic) = pic {
                             self.emit_picture(pic, alt, dest, left_x, avail_width);
                         } else {
@@ -3246,6 +3290,11 @@ impl<'a> Layouter<'a> {
                                 self.wrap_segments(&segs, avail_width, BODY_LINE_HEIGHT, false);
                             self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                         }
+                    }
+                    if let Some(prefix) = first_prefix.take() {
+                        let wrapped =
+                            self.wrap_segments(&prefix, avail_width, BODY_LINE_HEIGHT, false);
+                        self.emit_wrapped_lines(wrapped, left_x, avail_width, Align::Left);
                     }
                 }
             }
@@ -3705,6 +3754,98 @@ mod tests {
             "expected destination on page {heading_page} (obj {}), got {dest_body}",
             pages[heading_page]
         );
+    }
+
+    #[test]
+    fn footnote_and_task_prefixes_stay_with_following_images_and_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::from_pixel(200, 200, image::Rgb([200, 50, 50]))
+            .save(dir.path().join("tall.png"))
+            .unwrap();
+
+        let fn_img = sample(
+            dir.path(),
+            &format!(
+                "See[^fn].\n\n{}[^fn]: ![tall](tall.png)\n",
+                "Padding line.\n\n".repeat(28)
+            ),
+        );
+        let pic_page = fn_img
+            .pages
+            .iter()
+            .position(|p| {
+                p.items
+                    .iter()
+                    .any(|i| matches!(i, DrawItem::Picture { .. }))
+            })
+            .unwrap();
+        let label_page = fn_img
+            .pages
+            .iter()
+            .position(|p| {
+                p.items
+                    .iter()
+                    .any(|i| matches!(i, DrawItem::Glyphs { text, .. } if text == "fn"))
+            })
+            .unwrap();
+        assert_eq!(label_page, pic_page);
+        fn_img.into_pdf().unwrap();
+
+        let task_img = sample(
+            dir.path(),
+            &format!(
+                "{}- [x] ![tall](tall.png)\n",
+                "Padding line.\n\n".repeat(25)
+            ),
+        );
+        let pic_page = task_img
+            .pages
+            .iter()
+            .position(|p| {
+                p.items
+                    .iter()
+                    .any(|i| matches!(i, DrawItem::Picture { .. }))
+            })
+            .unwrap();
+        let check_page = task_img
+            .pages
+            .iter()
+            .position(|p| {
+                p.items
+                    .iter()
+                    .any(|i| matches!(i, DrawItem::Glyphs { text, .. } if text.contains("[x]")))
+            })
+            .unwrap();
+        assert_eq!(check_page, pic_page);
+        task_img.into_pdf().unwrap();
+
+        let fn_tbl = sample(
+            dir.path(),
+            &format!(
+                "See[^tb].\n\n{}[^tb]: | H1 | H2 |\n    |---|---|\n    | A | B |\n",
+                "Padding line.\n\n".repeat(29)
+            ),
+        );
+        let tbl_page = fn_tbl
+            .pages
+            .iter()
+            .position(|p| {
+                p.items
+                    .iter()
+                    .any(|i| matches!(i, DrawItem::Glyphs { text, .. } if text == "H1"))
+            })
+            .unwrap();
+        let tb_page = fn_tbl
+            .pages
+            .iter()
+            .position(|p| {
+                p.items
+                    .iter()
+                    .any(|i| matches!(i, DrawItem::Glyphs { text, .. } if text == "tb"))
+            })
+            .unwrap();
+        assert_eq!(tb_page, tbl_page);
+        fn_tbl.into_pdf().unwrap();
     }
 
     #[test]
