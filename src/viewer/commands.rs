@@ -300,6 +300,16 @@ impl Buffer {
             self.goto(sel.start, false);
             self.goto(sel.start + result.len(), true);
             return;
+        } else if emphasis {
+            let toggled = super::table::grid::toggle_cell_marker(&self.text[sel.clone()], open);
+            if toggled.len() < len {
+                self.edit(sel, &toggled);
+                self.goto(start, false);
+                self.goto(start + toggled.len(), true);
+                return;
+            }
+            self.edit(sel, &toggled);
+            self.goto(self.head - close.len() - len, false);
         } else {
             let insert = format!("{open}{}{close}", &self.text[sel.clone()]);
             self.edit(sel, &insert);
@@ -586,5 +596,24 @@ mod tests {
         b.wrap("*", "*");
         assert_eq!(b.text, "*foo **bar***");
         assert_eq!(b.head, b.text.len());
+
+        // #185: Selecting formatted text including its markers unwraps instead of double-wrapping.
+        for (input, marker, expected) in [
+            ("**Title**", "**", "Title"),
+            ("*Note*", "*", "Note"),
+            (" **Title** ", "**", " Title "),
+            ("***Both***", "**", "*Both*"),
+            ("***Both***", "*", "**Both**"),
+            ("*Note*", "**", "***Note***"),
+            ("**Title**", "*", "***Title***"),
+        ] {
+            let mut b = Buffer::new(input.into());
+            b.goto(0, false);
+            b.goto(b.text.len(), true);
+            b.wrap(marker, marker);
+            assert_eq!(b.text, expected, "{input:?} with {marker:?}");
+            b.history(false);
+            assert_eq!(b.text, input);
+        }
     }
 }

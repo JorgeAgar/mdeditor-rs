@@ -8134,3 +8134,22 @@ fn virtual_eof_shift_up_and_vim_commands_protect_preceding_blocks() {
         fenced.find("bar").unwrap()
     );
 }
+
+#[test]
+fn table_tab_selection_unwraps_existing_bold_and_italic() {
+    let dir = TempDir::new("table-unwrap-markers");
+    let path = dir.join("t.md");
+    std::fs::write(
+        &path,
+        "| A | **Title** | *Note* |\n| --- | --- | --- |\n| 1 | 2 | 3 |",
+    )
+    .unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    let a = text_point(&v, cx, &[0, 0, 0], 0);
+    cx.simulate_click(a, Default::default());
+    cx.simulate_keystrokes("tab ctrl-b tab ctrl-i");
+    assert_eq!(
+        buffer_text(&v, cx),
+        "| A | Title | Note |\n| --- | --- | --- |\n| 1 | 2 | 3 |"
+    );
+}
