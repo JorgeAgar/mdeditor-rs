@@ -1865,6 +1865,149 @@ fn a_thumb_drag_ends_when_its_tab_is_switched() {
     assert_eq!(scroll_top(&v, cx), (0, 0.), "the other tab didn't move");
 }
 
+#[test]
+fn source_mode_dragging_the_scrollbar_thumb_scrolls_the_document() {
+    let dir = TempDir::new("source-scrollbar-drag");
+    let path = dir.join("long.md");
+    std::fs::write(&path, tall_md()).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.dispatch_action(ToggleEdit);
+    cx.run_until_parked();
+    assert!(with_tab(&v, cx, |t| t.editing()));
+
+    let (w, h, thumb) = thumb_now(&v, cx);
+    let track = h - TAB_BAR_HEIGHT;
+    assert_eq!(thumb.top, 0.);
+    let x = px(w - 5.);
+    let grab_y = TAB_BAR_HEIGHT + thumb.len / 2.;
+    cx.simulate_mouse_down(point(x, px(grab_y)), MouseButton::Left, Default::default());
+    assert_eq!(dragged_thumb(&v, cx), Some(thumb));
+    let content = cx.update(|_, cx| v.read(cx).thumb_drag.unwrap().content);
+
+    // Drag down and drift left over the source text: the thumb moves and no text is selected.
+    cx.simulate_mouse_move(
+        point(px(w / 2.), px(grab_y + 100.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    let moved = dragged_thumb(&v, cx).unwrap();
+    assert!((moved.top - 100.).abs() < 1e-3, "{moved:?}");
+    let want = scroll::position_for_thumb(100., thumb.len, content, track, track);
+    let got = with_tab(&v, cx, |t| t.extent().0);
+    assert!((got - want).abs() < 1e-2, "{got} vs {want}");
+    assert!(
+        !cx.update(|_, cx| v.read(cx).has_selection()),
+        "dragging the scrollbar thumb must not select source text"
+    );
+
+    // Past the bottom of the window: thumb stops at the end and source reaches bottom.
+    cx.simulate_mouse_move(
+        point(x, px(h + 100.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.run_until_parked();
+    assert_eq!(dragged_thumb(&v, cx).unwrap().top, track - thumb.len);
+    assert!(with_tab(&v, cx, |t| t.motion_room().down) < 1e-3);
+    cx.simulate_mouse_up(point(x, px(h)), MouseButton::Left, Default::default());
+    assert!(dragged_thumb(&v, cx).is_none());
+
+    // Back to the top.
+    let (_, _, thumb) = thumb_now(&v, cx);
+    let on_thumb = point(x, px(TAB_BAR_HEIGHT + thumb.top + thumb.len / 2.));
+    cx.simulate_mouse_down(on_thumb, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(point(x, px(-500.)), MouseButton::Left, Default::default());
+    assert_eq!(dragged_thumb(&v, cx).unwrap().top, 0.);
+    cx.simulate_mouse_up(point(x, px(0.)), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert_eq!(with_tab(&v, cx, |t| t.extent().0), 0.);
+}
+
+#[test]
+fn source_mode_clicking_the_scrollbar_track_glides_a_page() {
+    let dir = TempDir::new("source-scrollbar-track");
+    let path = dir.join("long.md");
+    std::fs::write(&path, tall_md()).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.dispatch_action(ToggleEdit);
+    cx.run_until_parked();
+
+    let (w, h, thumb) = thumb_now(&v, cx);
+    let x = px(w - 5.);
+    let page = h - 80.;
+    let below = TAB_BAR_HEIGHT + thumb.top + thumb.len + 2.;
+    cx.simulate_mouse_down(point(x, px(below)), MouseButton::Left, Default::default());
+    assert!(dragged_thumb(&v, cx).is_none());
+    assert!(motion_active(&v, cx));
+    settle(&v, cx);
+    let got = with_tab(&v, cx, |t| t.extent().0);
+    assert!((got - page).abs() < 0.5, "{got} vs {page}");
+
+    let (_, _, thumb) = thumb_now(&v, cx);
+    let above = TAB_BAR_HEIGHT + thumb.top - 2.;
+    cx.simulate_mouse_down(point(x, px(above)), MouseButton::Left, Default::default());
+    settle(&v, cx);
+    let got = with_tab(&v, cx, |t| t.extent().0);
+    assert!(got.abs() < 0.5, "{got}");
+}
+
+#[test]
+fn source_mode_short_document_has_no_scrollbar() {
+    let dir = TempDir::new("source-scrollbar-short");
+    let path = dir.join("short.md");
+    std::fs::write(&path, "# Hello\n\nShort file.\n").unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.dispatch_action(ToggleEdit);
+    cx.run_until_parked();
+
+    let (w, _) = cx.update(|window, _| {
+        let s = window.viewport_size();
+        (f32::from(s.width), f32::from(s.height))
+    });
+    cx.simulate_mouse_down(
+        point(px(w - 5.), px(TAB_BAR_HEIGHT + 5.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    assert!(cx.update(|_, cx| v.read(cx).thumb_drag.is_none()));
+    assert!(!motion_active(&v, cx));
+}
+
+#[test]
+fn source_mode_scrollbar_track_click_above_thumb_pages_up_with_warning_banner() {
+    let dir = TempDir::new("source-scrollbar-notice");
+    let path = dir.join("long.md");
+    std::fs::write(&path, tall_md()).unwrap();
+    let (v, cx) = open(vec![load(path)]);
+    cx.dispatch_action(ToggleEdit);
+    cx.run_until_parked();
+
+    v.update(cx, |v, cx| {
+        let tab = v.tabs.active_mut().unwrap();
+        tab.warning = Some("Save failed: File changed on disk".into());
+        tab.scroll_to_estimate(1200., 24.);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let click = with_tab(&v, cx, |t| {
+        let viewport = t.viewport_bounds();
+        assert!(f32::from(viewport.top()) > TAB_BAR_HEIGHT);
+        let (top, content, _) = t.extent();
+        let track = f32::from(viewport.size.height);
+        let thumb = scroll::thumb(top, content, track, track).unwrap();
+        let click_y = viewport.top() + px((thumb.top - 10.).max(2.));
+        let click_x = viewport.right() - px(4.);
+        point(click_x, click_y)
+    });
+    cx.simulate_mouse_down(click, MouseButton::Left, Default::default());
+    let dir = with_tab(&v, cx, |t| t.motion.direction());
+    assert_eq!(
+        dir, -1.,
+        "clicking track above thumb in Source mode with warning banner should page up"
+    );
+}
+
 /// Runs `f` on the active tab, with no frame drawn in between.
 fn with_tab<R>(v: &Entity<Viewer>, cx: &mut VisualTestContext, f: impl FnOnce(&mut Tab) -> R) -> R {
     cx.update(|_, cx| v.update(cx, |v, _| f(v.tabs.active_mut().unwrap())))

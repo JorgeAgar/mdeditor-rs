@@ -298,10 +298,21 @@ impl Tab {
         self.replace(parse_file(bytes, mtime)).0
     }
 
+    /// The painted viewport bounds of the active view (Source or Preview).
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        match self.editor.as_deref() {
+            Some(ed) if ed.source => ed.bounds(),
+            _ => self.list.viewport_bounds(),
+        }
+    }
+
     /// The estimated height above the viewport and of the whole document,
     /// and the row height estimate behind them: unmeasured rows count as
     /// the average measured one.
     fn extent(&self) -> (f32, f32, f32) {
+        if let Some(ed) = self.editor.as_deref().filter(|e| e.source) {
+            return ed.extent();
+        }
         let all = measured(&self.list, usize::MAX);
         let avg = all.average();
         let top = self.list.logical_scroll_top();
@@ -425,6 +436,11 @@ impl Tab {
 
     /// Scrolls to the row and offset at estimated position `pos`.
     fn scroll_to_estimate(&mut self, pos: f32, avg: f32) {
+        if let Some(ed) = self.editor.as_deref_mut().filter(|e| e.source) {
+            ed.scroll_to(pos);
+            self.scroll_rest = 0.;
+            return;
+        }
         let (item_ix, offset) = scroll::locate(pos, self.list.item_count(), |ix| {
             measured(&self.list, ix).estimate(avg)
         });
@@ -438,7 +454,11 @@ impl Tab {
     /// To the top of the document (`Top`, or the thumb dragged up to the
     /// end of its track).
     fn scroll_to_top(&mut self) {
-        self.list.scroll_to(ListOffset::default());
+        if let Some(ed) = self.editor.as_deref_mut().filter(|e| e.source) {
+            ed.scroll_to(0.);
+        } else {
+            self.list.scroll_to(ListOffset::default());
+        }
         self.scroll_rest = 0.;
         self.motion.stop();
     }
@@ -449,10 +469,14 @@ impl Tab {
     /// middle rows are unmeasured (0 px in the SumTree) or the estimate of
     /// the last ones is far off.
     fn scroll_to_end(&mut self) {
-        self.list.scroll_to(ListOffset {
-            item_ix: self.list.item_count(),
-            offset_in_item: px(0.),
-        });
+        if let Some(ed) = self.editor.as_deref_mut().filter(|e| e.source) {
+            ed.scroll_to_end();
+        } else {
+            self.list.scroll_to(ListOffset {
+                item_ix: self.list.item_count(),
+                offset_in_item: px(0.),
+            });
+        }
         self.scroll_rest = 0.;
         self.motion.stop();
     }
@@ -1222,15 +1246,12 @@ impl Viewer {
             }
         };
         let dragging = drag.is_some();
-        // The notice may move the list during this frame. Read the painted
+        // The notice may move the view during this frame. Read the painted
         // viewport at mouse-down rather than capturing the previous layout.
         let origin = |this: &Self| {
-            this.tabs
-                .active()
-                .filter(|t| !t.editing())
-                .map_or(TAB_BAR_HEIGHT, |t| {
-                    f32::from(t.list.viewport_bounds().top()).max(TAB_BAR_HEIGHT)
-                })
+            this.tabs.active().map_or(TAB_BAR_HEIGHT, |t| {
+                f32::from(t.viewport_bounds().top()).max(TAB_BAR_HEIGHT)
+            })
         };
         let idle = theme.muted.opacity(0.45);
         let active = theme.muted.opacity(0.8);
@@ -1729,19 +1750,25 @@ impl Render for Viewer {
         let viewport = if notice {
             self.tabs
                 .active()
-                .map_or(0., |t| f32::from(t.list.viewport_bounds().size.height))
+                .map_or(0., |t| f32::from(t.viewport_bounds().size.height))
         } else {
             (f32::from(win_size.height) - TAB_BAR_HEIGHT).max(0.)
         };
         let active = self.tabs.active_index();
+        let zoom = self.zoom_factor();
         for (ix, tab) in self.tabs.iter_mut().enumerate() {
             if ix != active {
                 // A hidden tab cannot receive the release of a handle drag.
                 tab.cancel_grid_drag();
                 tab.motion.stop();
                 tab.confirm_close = None;
-            } else if tab.editing() && tab.advance_motion(Instant::now()) {
-                window.request_animation_frame();
+            } else if tab.editing() {
+                if let Some(ed) = tab.editor.as_deref_mut() {
+                    ed.sync_viewport(zoom, viewport);
+                }
+                if tab.advance_motion(Instant::now()) {
+                    window.request_animation_frame();
+                }
             }
         }
         if let Some(tab) = self.tabs.active_mut().filter(|t| !t.editing()) {
@@ -1791,11 +1818,7 @@ impl Render for Viewer {
         }
         let editing = self.tabs.active().is_some_and(Tab::editing);
         let live = self.tabs.active().and_then(Tab::live).is_some();
-        let scrollbar = if editing {
-            None
-        } else {
-            self.render_scrollbar(viewport, &theme, cx)
-        };
+        let scrollbar = self.render_scrollbar(viewport, &theme, cx);
         // live_row takes the previous layout, so read its caret first.
         let image_menu = self.image_menu(theme, window, cx);
         let content = match self.tabs.active() {

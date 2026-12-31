@@ -48,6 +48,8 @@ pub(super) struct Editor {
     pub(super) pending: Option<(usize, f32)>,
     zoom: f32,
     entry_y: Option<Pixels>,
+    bounds: Bounds<Pixels>,
+    synced_height: f32,
     max_scroll_y: Pixels,
     scroll: Point<Pixels>,
     pub(super) reveal: bool,
@@ -80,6 +82,8 @@ impl Editor {
             pending: None,
             zoom: 1.,
             entry_y: None,
+            bounds: Bounds::default(),
+            synced_height: 0.,
             max_scroll_y: px(0.),
             scroll: Default::default(),
             reveal: true,
@@ -143,6 +147,46 @@ impl Editor {
                 f32::from(self.scroll.y) / self.line_height()
             },
         )
+    }
+
+    pub(super) fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    pub(super) fn extent(&self) -> (f32, f32, f32) {
+        let line = self.line_height();
+        let content = line * self.buffer.lines.len() as f32 + PAD * 2.;
+        (f32::from(self.scroll.y), content, line)
+    }
+
+    fn clamp_scroll_y(&mut self, viewport: Pixels) {
+        let height = px(self.line_height());
+        let room = (viewport - px(PAD * 2.)).max(height);
+        if self.reveal {
+            let caret = self.buffer.row(self.buffer.head);
+            let y = height * caret as f32;
+            self.scroll.y = self.scroll.y.min(y).max(y + height - room);
+        }
+        self.max_scroll_y = (height * self.buffer.lines.len() as f32 - room).max(px(0.));
+        self.scroll.y = self.scroll.y.min(self.max_scroll_y).max(px(0.));
+    }
+
+    pub(super) fn sync_viewport(&mut self, zoom: f32, viewport: f32) {
+        self.set_zoom(zoom);
+        self.synced_height = viewport;
+        if viewport > 0. {
+            self.clamp_scroll_y(px(viewport));
+        }
+    }
+
+    pub(super) fn scroll_to(&mut self, y: f32) {
+        self.scroll.y = px(y).clamp(px(0.), self.max_scroll_y);
+        self.reveal = false;
+    }
+
+    pub(super) fn scroll_to_end(&mut self) {
+        self.scroll.y = self.max_scroll_y;
+        self.reveal = false;
     }
 
     // Source lines have fixed height, so both edges are always known.
@@ -234,24 +278,22 @@ impl Editor {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let b = &self.buffer;
+        self.bounds = bounds;
+        if (self.synced_height - f32::from(bounds.size.height)).abs() > 0.5 {
+            window.request_animation_frame();
+        }
         let height = px(self.line_height());
-        let caret = b.row(b.head);
-        let room = (bounds.size.height - px(PAD * 2.)).max(height);
+        let caret = self.buffer.row(self.buffer.head);
         let gutter = if vim {
-            px(16. + 9. * self.zoom * (b.lines.len().ilog10() + 1).max(3) as f32)
+            px(16. + 9. * self.zoom * (self.buffer.lines.len().ilog10() + 1).max(3) as f32)
         } else {
             px(0.)
         };
         let left = bounds.left() + px(PAD) + gutter;
         let width = (bounds.size.width - px(PAD * 2.) - gutter).max(px(10.));
-        if self.reveal {
-            let y = height * caret as f32;
-            self.scroll.y = self.scroll.y.min(y).max(y + height - room);
-        }
-        self.max_scroll_y = (height * b.lines.len() as f32 - room).max(px(0.));
-        self.scroll.y = self.scroll.y.min(self.max_scroll_y).max(px(0.));
+        self.clamp_scroll_y(bounds.size.height);
         self.entry_y.get_or_insert(self.scroll.y);
+        let b = &self.buffer;
         let first = (f32::from(self.scroll.y) / self.line_height()) as usize;
         let end =
             (first + (f32::from(bounds.size.height) / self.line_height()).ceil() as usize + 1)
@@ -388,6 +430,7 @@ impl Viewer {
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if e.dragging()
+                    && this.thumb_drag.is_none()
                     && let Some(ed) = this.editor()
                     && let Some(at) = ed.hit(e.position)
                 {
