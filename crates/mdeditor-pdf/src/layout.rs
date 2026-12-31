@@ -3476,15 +3476,19 @@ impl<'a> TokenIter<'a> {
     }
 }
 
+fn is_breaking_whitespace(ch: char) -> bool {
+    ch.is_whitespace() && !matches!(ch, '\u{00a0}' | '\u{2007}' | '\u{202f}')
+}
+
 impl<'a> Iterator for TokenIter<'a> {
     type Item = (&'a str, bool);
 
     fn next(&mut self) -> Option<Self::Item> {
         let mut chars = self.rest.char_indices();
         let (_, first) = chars.next()?;
-        let is_ws = first.is_whitespace();
+        let is_ws = is_breaking_whitespace(first);
         let end = chars
-            .find(|(_, ch)| ch.is_whitespace() != is_ws)
+            .find(|(_, ch)| is_breaking_whitespace(*ch) != is_ws)
             .map_or(self.rest.len(), |(idx, _)| idx);
         let tok = &self.rest[..end];
         self.rest = &self.rest[end..];
@@ -3500,7 +3504,7 @@ fn is_whitespace_only(segments: &[InlineSegment]) -> bool {
 
 fn trim_trailing_spaces(segments: &mut Vec<InlineSegment>) {
     while let Some(last) = segments.last_mut() {
-        let trimmed = last.text.trim_end_matches(char::is_whitespace);
+        let trimmed = last.text.trim_end_matches(is_breaking_whitespace);
         if trimmed.is_empty() {
             segments.pop();
         } else {
@@ -3909,6 +3913,49 @@ mod tests {
         assert!(lines.iter().any(|l| l == "link."), "{lines:?}");
         assert!(lines.iter().any(|l| l == "unbreakable"), "{lines:?}");
         doc_many.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn non_breaking_spaces_keep_adjacent_words_together() {
+        let lines_of = |doc: &RenderedDocument| -> Vec<String> {
+            let mut by_y: Vec<(f32, String)> = Vec::new();
+            for item in &doc.pages[0].items {
+                if let DrawItem::Glyphs {
+                    baseline_y, text, ..
+                } = item
+                {
+                    if let Some((_, line)) = by_y
+                        .last_mut()
+                        .filter(|(y, _)| (*y - *baseline_y).abs() < 1.0)
+                    {
+                        line.push_str(text);
+                    } else {
+                        by_y.push((*baseline_y, text.clone()));
+                    }
+                }
+            }
+            by_y.into_iter().map(|(_, s)| s).collect()
+        };
+
+        let nbsp_md = format!("{}aaaaaa 100\u{00a0}km\n", "word ".repeat(16));
+        let doc_nbsp = sample(Path::new("."), &nbsp_md);
+        let lines = lines_of(&doc_nbsp);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[1], "100\u{00a0}km",
+            "NBSP split across lines: {lines:?}"
+        );
+        doc_nbsp.into_pdf().unwrap();
+
+        let nnbsp_md = format!("{}Bonjour\u{202f}!\n", "word ".repeat(17));
+        let doc_nnbsp = sample(Path::new("."), &nnbsp_md);
+        let lines = lines_of(&doc_nnbsp);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[1], "Bonjour\u{202f}!",
+            "NNBSP split across lines: {lines:?}"
+        );
+        doc_nnbsp.into_pdf().unwrap();
     }
 
     #[test]
