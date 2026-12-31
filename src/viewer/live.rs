@@ -245,6 +245,81 @@ impl Tab {
         self.editor.as_ref()?.live.as_ref()
     }
 
+    /// Word navigation (`Ctrl+Left` / `Ctrl+Right`) in Preview live editing,
+    /// skipping hidden opening/closing fence lines and language labels.
+    pub(super) fn word_motion(&self, back: bool) -> usize {
+        let ed = self.editor.as_ref().unwrap();
+        let b = &ed.buffer;
+        let mut at = if back { b.word_left() } else { b.word_right() };
+        if let Some(live) = ed.live.as_ref()
+            && let Some(edge) = live.word_edge(b, at)
+        {
+            at = if back {
+                b.word_left_from(edge)
+            } else {
+                b.word_right_from(edge)
+            };
+        }
+        let active_closing = ed
+            .live
+            .as_ref()
+            .filter(|l| l.code.as_ref().is_some_and(|c| c.closing.is_some()))
+            .map(|l| l.ix);
+        loop {
+            if self.rows.is_empty() {
+                break;
+            }
+            let line = b.row(at);
+            let mut low = self.row_for_line(b, line);
+            while low > 0 && self.source_line(b, low - 1) == line {
+                low -= 1;
+            }
+            if active_closing == Some(low) {
+                break;
+            }
+            let Some((body, code)) = self.code_body(low) else {
+                break;
+            };
+            let next = if code.first && at < body.start {
+                if back {
+                    b.row(body.start)
+                        .checked_sub(1)
+                        .map(|r| b.word_left_from(b.lines[r]))
+                } else {
+                    let after = if code.missing_line {
+                        b.line(b.row(body.start)).end
+                    } else {
+                        body.start
+                    };
+                    Some(b.word_right_from(after))
+                }
+            } else if code.last && at > body.end {
+                if back {
+                    let before = if code.missing_line {
+                        b.row(body.start).checked_sub(1).map_or(0, |r| b.lines[r])
+                    } else {
+                        body.end
+                    };
+                    Some(b.word_left_from(before))
+                } else {
+                    let closing = b.row(body.end) + usize::from(!code.missing_line);
+                    let after = b
+                        .lines
+                        .get(closing)
+                        .map_or(b.text.len(), |_| b.line(closing).end);
+                    Some(b.word_right_from(after))
+                }
+            } else {
+                None
+            };
+            match next {
+                Some(n) if n != at => at = n,
+                _ => break,
+            }
+        }
+        at
+    }
+
     fn hit_source_offset(&self, ix: usize, h: &TextAt) -> usize {
         let range = self.text_range(ix, &h.pos.key);
         let raw = &self.editor.as_ref().unwrap().buffer.text[range.clone()];

@@ -612,16 +612,17 @@ impl Viewer {
                 }
                 "z" => b.history(m.shift),
                 "y" => b.history(true),
-                "left" => {
-                    let at = b.word_left();
-                    let dest = ed
-                        .live
-                        .as_ref()
-                        .and_then(|l| l.word_edge(b, at))
-                        .map_or(at, |edge| b.word_left_from(edge));
-                    b.goto(dest, m.shift);
+                "left" | "right" => {
+                    let back = key == "left";
+                    let dest = if ed.live.is_some() {
+                        self.tabs.active().unwrap().word_motion(back)
+                    } else if back {
+                        b.word_left()
+                    } else {
+                        b.word_right()
+                    };
+                    self.editor().unwrap().buffer.goto(dest, m.shift);
                 }
-                "right" => b.goto(b.word_right(), m.shift),
                 "home" => b.goto(0, m.shift),
                 "end" => b.goto(b.text.len(), m.shift),
                 "backspace" | "delete" => delete_key(b, ed.live.as_ref(), key, true),
@@ -707,7 +708,7 @@ impl Viewer {
             key,
             "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown"
         );
-        if moved {
+        if moved && let Some(ed) = self.editor() {
             ed.vim.reset_insert(&ed.buffer);
         }
         self.reveal_caret();
