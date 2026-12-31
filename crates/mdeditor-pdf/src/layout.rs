@@ -557,6 +557,27 @@ fn build_visual_line_primary(
     }
 }
 
+enum LineUnit<'a> {
+    Whitespace(&'a InlineSegment, &'a str),
+    Word(Vec<(&'a InlineSegment, &'a str)>),
+}
+
+fn collect_line_units(hard_line: &[InlineSegment]) -> Vec<LineUnit<'_>> {
+    let mut units: Vec<LineUnit<'_>> = Vec::new();
+    for seg in hard_line {
+        for (tok, is_ws) in TokenIter::new(&seg.text) {
+            if is_ws {
+                units.push(LineUnit::Whitespace(seg, tok));
+            } else if let Some(LineUnit::Word(parts)) = units.last_mut() {
+                parts.push((seg, tok));
+            } else {
+                units.push(LineUnit::Word(vec![(seg, tok)]));
+            }
+        }
+    }
+    units
+}
+
 fn wrap_hard_line_primary(
     hard_line: &[InlineSegment],
     max_width: f32,
@@ -579,57 +600,15 @@ fn wrap_hard_line_primary(
     let mut current: Vec<InlineSegment> = Vec::new();
     let mut cur_w = 0.0f32;
 
-    for seg in hard_line {
-        let (_, font) = &primary[&seg.style];
-        for (tok, is_ws) in TokenIter::new(&seg.text) {
-            let tok_w = font.measure_em(tok) * seg.size;
-            if !is_ws
-                && cur_w > 0.0
-                && cur_w + tok_w > max_width
-                && !(preserve_spaces && is_whitespace_only(&current))
-            {
-                if !preserve_spaces {
-                    trim_trailing_spaces(&mut current);
+    for unit in collect_line_units(hard_line) {
+        match unit {
+            LineUnit::Whitespace(seg, tok) => {
+                if !preserve_spaces && current.is_empty() {
+                    continue;
                 }
-                if !current.is_empty() {
-                    let line_segs = std::mem::take(&mut current);
-                    visual_lines.push(build_visual_line_primary(
-                        line_segs,
-                        base_line_height,
-                        primary,
-                    ));
-                    cur_w = 0.0;
-                }
-            }
-            if is_ws && !preserve_spaces && current.is_empty() {
-                continue;
-            }
-            if !is_ws && cur_w + tok_w > max_width {
-                let mut piece = String::new();
-                let mut piece_w = 0.0f32;
-                for g in tok.graphemes(true) {
-                    let gw = font.measure_em(g) * seg.size;
-                    if !piece.is_empty() && cur_w + piece_w + gw > max_width {
-                        push_segment_text(&mut current, seg, &piece);
-                        piece.clear();
-                        let line_segs = std::mem::take(&mut current);
-                        visual_lines.push(build_visual_line_primary(
-                            line_segs,
-                            base_line_height,
-                            primary,
-                        ));
-                        cur_w = 0.0;
-                        piece_w = 0.0;
-                    }
-                    piece.push_str(g);
-                    piece_w += gw;
-                }
-                if !piece.is_empty() {
-                    push_segment_text(&mut current, seg, &piece);
-                    cur_w += piece_w;
-                }
-            } else {
-                if is_ws && preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
+                let (_, font) = &primary[&seg.style];
+                let tok_w = font.measure_em(tok) * seg.size;
+                if preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
                     let line_segs = std::mem::take(&mut current);
                     visual_lines.push(build_visual_line_primary(
                         line_segs,
@@ -640,6 +619,66 @@ fn wrap_hard_line_primary(
                 }
                 push_segment_text(&mut current, seg, tok);
                 cur_w += tok_w;
+            }
+            LineUnit::Word(parts) => {
+                let word_w: f32 = parts
+                    .iter()
+                    .map(|(seg, tok)| primary[&seg.style].1.measure_em(tok) * seg.size)
+                    .sum();
+                if cur_w > 0.0
+                    && cur_w + word_w > max_width
+                    && !(preserve_spaces && is_whitespace_only(&current))
+                {
+                    if !preserve_spaces {
+                        trim_trailing_spaces(&mut current);
+                    }
+                    if !current.is_empty() {
+                        let line_segs = std::mem::take(&mut current);
+                        visual_lines.push(build_visual_line_primary(
+                            line_segs,
+                            base_line_height,
+                            primary,
+                        ));
+                        cur_w = 0.0;
+                    }
+                }
+                if cur_w + word_w > max_width {
+                    for (seg, tok) in parts {
+                        let (_, font) = &primary[&seg.style];
+                        let mut piece = String::new();
+                        let mut piece_w = 0.0f32;
+                        for g in tok.graphemes(true) {
+                            let gw = font.measure_em(g) * seg.size;
+                            if (!piece.is_empty() || !current.is_empty())
+                                && cur_w + piece_w + gw > max_width
+                            {
+                                if !piece.is_empty() {
+                                    push_segment_text(&mut current, seg, &piece);
+                                    piece.clear();
+                                }
+                                let line_segs = std::mem::take(&mut current);
+                                visual_lines.push(build_visual_line_primary(
+                                    line_segs,
+                                    base_line_height,
+                                    primary,
+                                ));
+                                cur_w = 0.0;
+                                piece_w = 0.0;
+                            }
+                            piece.push_str(g);
+                            piece_w += gw;
+                        }
+                        if !piece.is_empty() {
+                            push_segment_text(&mut current, seg, &piece);
+                            cur_w += piece_w;
+                        }
+                    }
+                } else {
+                    for (seg, tok) in parts {
+                        push_segment_text(&mut current, seg, tok);
+                    }
+                    cur_w += word_w;
+                }
             }
         }
     }
@@ -1929,57 +1968,14 @@ impl<'a> Layouter<'a> {
         let mut current: Vec<InlineSegment> = Vec::new();
         let mut cur_w = 0.0f32;
 
-        for seg in hard_line {
-            for (tok, is_ws) in TokenIter::new(&seg.text) {
-                let tok_w = self.measure_piece(seg.style, seg.size, tok);
-                if !is_ws
-                    && cur_w > 0.0
-                    && cur_w + tok_w > max_width
-                    && !(preserve_spaces && is_whitespace_only(&current))
-                {
-                    if !preserve_spaces {
-                        trim_trailing_spaces(&mut current);
+        for unit in collect_line_units(hard_line) {
+            match unit {
+                LineUnit::Whitespace(seg, tok) => {
+                    if !preserve_spaces && current.is_empty() {
+                        continue;
                     }
-                    if !current.is_empty() {
-                        let line_segs = std::mem::take(&mut current);
-                        visual_lines.push(self.build_visual_line_owned(
-                            line_segs,
-                            base_line_height,
-                            para_level,
-                        ));
-                        cur_w = 0.0;
-                    }
-                }
-                if is_ws && !preserve_spaces && current.is_empty() {
-                    continue;
-                }
-                if !is_ws && cur_w + tok_w > max_width {
-                    // Break oversized token at grapheme cluster boundaries.
-                    let mut piece = String::new();
-                    let mut piece_w = 0.0f32;
-                    for g in tok.graphemes(true) {
-                        let gw = self.measure_piece(seg.style, seg.size, g);
-                        if !piece.is_empty() && cur_w + piece_w + gw > max_width {
-                            push_segment_text(&mut current, seg, &piece);
-                            piece.clear();
-                            let line_segs = std::mem::take(&mut current);
-                            visual_lines.push(self.build_visual_line_owned(
-                                line_segs,
-                                base_line_height,
-                                para_level,
-                            ));
-                            cur_w = 0.0;
-                            piece_w = 0.0;
-                        }
-                        piece.push_str(g);
-                        piece_w += gw;
-                    }
-                    if !piece.is_empty() {
-                        push_segment_text(&mut current, seg, &piece);
-                        cur_w += piece_w;
-                    }
-                } else {
-                    if is_ws && preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
+                    let tok_w = self.measure_piece(seg.style, seg.size, tok);
+                    if preserve_spaces && cur_w > 0.0 && cur_w + tok_w > max_width {
                         let line_segs = std::mem::take(&mut current);
                         visual_lines.push(self.build_visual_line_owned(
                             line_segs,
@@ -1990,6 +1986,66 @@ impl<'a> Layouter<'a> {
                     }
                     push_segment_text(&mut current, seg, tok);
                     cur_w += tok_w;
+                }
+                LineUnit::Word(parts) => {
+                    let word_w: f32 = parts
+                        .iter()
+                        .map(|(seg, tok)| self.measure_piece(seg.style, seg.size, tok))
+                        .sum();
+                    if cur_w > 0.0
+                        && cur_w + word_w > max_width
+                        && !(preserve_spaces && is_whitespace_only(&current))
+                    {
+                        if !preserve_spaces {
+                            trim_trailing_spaces(&mut current);
+                        }
+                        if !current.is_empty() {
+                            let line_segs = std::mem::take(&mut current);
+                            visual_lines.push(self.build_visual_line_owned(
+                                line_segs,
+                                base_line_height,
+                                para_level,
+                            ));
+                            cur_w = 0.0;
+                        }
+                    }
+                    if cur_w + word_w > max_width {
+                        // Break oversized word at grapheme cluster boundaries.
+                        for (seg, tok) in parts {
+                            let mut piece = String::new();
+                            let mut piece_w = 0.0f32;
+                            for g in tok.graphemes(true) {
+                                let gw = self.measure_piece(seg.style, seg.size, g);
+                                if (!piece.is_empty() || !current.is_empty())
+                                    && cur_w + piece_w + gw > max_width
+                                {
+                                    if !piece.is_empty() {
+                                        push_segment_text(&mut current, seg, &piece);
+                                        piece.clear();
+                                    }
+                                    let line_segs = std::mem::take(&mut current);
+                                    visual_lines.push(self.build_visual_line_owned(
+                                        line_segs,
+                                        base_line_height,
+                                        para_level,
+                                    ));
+                                    cur_w = 0.0;
+                                    piece_w = 0.0;
+                                }
+                                piece.push_str(g);
+                                piece_w += gw;
+                            }
+                            if !piece.is_empty() {
+                                push_segment_text(&mut current, seg, &piece);
+                                cur_w += piece_w;
+                            }
+                        }
+                    } else {
+                        for (seg, tok) in parts {
+                            push_segment_text(&mut current, seg, tok);
+                        }
+                        cur_w += word_w;
+                    }
                 }
             }
         }
@@ -3795,6 +3851,63 @@ mod tests {
         assert_eq!(tail[0], "before");
         assert!(tail[1].starts_with("    XXXX"), "{tail:?}");
         assert_eq!(tail[3], "after");
+        doc_many.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn line_wrapping_keeps_styled_words_and_trailing_punctuation_together() {
+        let lines_of = |doc: &RenderedDocument| -> Vec<String> {
+            let mut by_y: Vec<(f32, String)> = Vec::new();
+            for item in &doc.pages[0].items {
+                if let DrawItem::Glyphs {
+                    baseline_y, text, ..
+                } = item
+                {
+                    if let Some((_, line)) = by_y
+                        .last_mut()
+                        .filter(|(y, _)| (*y - *baseline_y).abs() < 1.0)
+                    {
+                        line.push_str(text);
+                    } else {
+                        by_y.push((*baseline_y, text.clone()));
+                    }
+                }
+            }
+            by_y.into_iter().map(|(_, s)| s).collect()
+        };
+
+        let link_md = format!(
+            "{}iiiiiiiii [example link](https://example.com).\n",
+            "word ".repeat(15)
+        );
+        let doc_link = sample(Path::new("."), &link_md);
+        let lines = lines_of(&doc_link);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1], "link.", "trailing period was orphaned: {lines:?}");
+        doc_link.into_pdf().unwrap();
+
+        let bold_md = format!("{}un**break**able\n", "word ".repeat(17));
+        let doc_bold = sample(Path::new("."), &bold_md);
+        let lines = lines_of(&doc_bold);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[1], "unbreakable",
+            "word split at inline style boundary: {lines:?}"
+        );
+        doc_bold.into_pdf().unwrap();
+
+        // Also verify the parallel preshape path (>= 12 top-level blocks).
+        let mut many = String::new();
+        for i in 0..12 {
+            many.push_str(&format!("Paragraph {i}.\n\n"));
+        }
+        many.push_str(&link_md);
+        many.push('\n');
+        many.push_str(&bold_md);
+        let doc_many = sample(Path::new("."), &many);
+        let lines = lines_of(&doc_many);
+        assert!(lines.iter().any(|l| l == "link."), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "unbreakable"), "{lines:?}");
         doc_many.into_pdf().unwrap();
     }
 
