@@ -1725,29 +1725,33 @@ impl<'a> Layouter<'a> {
         }
         close_text_tag(&mut surface, &mut text_tagged);
 
-        // Centered page number in bottom margin.
-        let num_text = (page_idx + 1).to_string();
-        let (num_glyphs, num_adv_em) = self.catalog.font(self.num_face_id).shape(&num_text, false);
-        if !num_glyphs.is_empty() {
-            let num_w = num_adv_em * BODY_SIZE;
-            let num_x = (self.page_w - num_w) * 0.5;
-            let num_y = (self.page_h - self.margin_pt * 0.5).min(self.page_h - 8.0);
-            let font = self.catalog.font(self.num_face_id).krilla.clone();
-            surface.set_stroke(None);
-            surface.set_fill(Some(Fill {
-                paint: rgb_color(COLOR_TEXT).into(),
-                ..Default::default()
-            }));
-            surface.start_tagged(ContentTag::Artifact(ArtifactType::Footer));
-            surface.draw_glyphs(
-                Point::from_xy(num_x, num_y),
-                &num_glyphs,
-                font,
-                &num_text,
-                BODY_SIZE,
-                false,
-            );
-            surface.end_tagged();
+        // Centered page number in bottom margin when it fits cleanly below the content area.
+        let num_font = self.catalog.font(self.num_face_id);
+        let num_y = (self.page_h - self.margin_pt * 0.5).min(self.page_h - 8.0);
+        let num_top = num_y - num_font.ascent_em * BODY_SIZE;
+        if num_top >= self.content_bottom + 2.0 {
+            let num_text = (page_idx + 1).to_string();
+            let (num_glyphs, num_adv_em) = num_font.shape(&num_text, false);
+            if !num_glyphs.is_empty() {
+                let num_w = num_adv_em * BODY_SIZE;
+                let num_x = (self.page_w - num_w) * 0.5;
+                let font = num_font.krilla.clone();
+                surface.set_stroke(None);
+                surface.set_fill(Some(Fill {
+                    paint: rgb_color(COLOR_TEXT).into(),
+                    ..Default::default()
+                }));
+                surface.start_tagged(ContentTag::Artifact(ArtifactType::Footer));
+                surface.draw_glyphs(
+                    Point::from_xy(num_x, num_y),
+                    &num_glyphs,
+                    font,
+                    &num_text,
+                    BODY_SIZE,
+                    false,
+                );
+                surface.end_tagged();
+            }
         }
 
         surface.finish();
@@ -3956,6 +3960,64 @@ mod tests {
             "NNBSP split across lines: {lines:?}"
         );
         doc_nnbsp.into_pdf().unwrap();
+    }
+
+    #[test]
+    fn small_margins_omit_colliding_page_numbers() {
+        use flate2::read::ZlibDecoder;
+        use std::io::Read;
+
+        let has_footer_artifact = |pdf: &[u8]| -> bool {
+            let mut cursor = 0;
+            while let Some(pos) = pdf[cursor..].windows(7).position(|w| w == b"stream\n") {
+                let start = cursor + pos + 7;
+                let Some(end_rel) = pdf[start..].windows(9).position(|w| w == b"endstream") else {
+                    break;
+                };
+                let data = &pdf[start..start + end_rel];
+                let mut out = Vec::new();
+                if ZlibDecoder::new(data).read_to_end(&mut out).is_ok()
+                    && out.windows(7).any(|w| w == b"/Footer")
+                {
+                    return true;
+                }
+                cursor = start + end_rel + 9;
+            }
+            false
+        };
+
+        let parsed = parse_editor("Hello world.\n");
+        let zero_pdf = export_pdf(
+            parse_editor("Hello world.\n"),
+            &Options {
+                base: ".".into(),
+                font: DEFAULT_BODY_FONT.into(),
+                mono: DEFAULT_MONO_FONT.into(),
+                margin: 0,
+                paper: "a4",
+            },
+        )
+        .unwrap();
+        assert!(
+            !has_footer_artifact(&zero_pdf),
+            "0mm margin should omit page number that collides with content"
+        );
+
+        let default_pdf = export_pdf(
+            parsed,
+            &Options {
+                base: ".".into(),
+                font: DEFAULT_BODY_FONT.into(),
+                mono: DEFAULT_MONO_FONT.into(),
+                margin: 20,
+                paper: "a4",
+            },
+        )
+        .unwrap();
+        assert!(
+            has_footer_artifact(&default_pdf),
+            "20mm margin should keep the footer page number"
+        );
     }
 
     #[test]
