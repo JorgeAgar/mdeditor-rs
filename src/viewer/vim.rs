@@ -228,10 +228,19 @@ impl State {
                     }
                     self.history_mark = b.history_mark();
                     let at = b.head;
-                    let nl = b.line_ending().to_owned();
-                    b.edit(at..at, &nl);
-                    paste(b, reg, false);
-                    b.join_typing(self.history_mark);
+                    let text = if reg.kind == Kind::Block && b.line_ending() == "\r\n" {
+                        reg.text.replace('\n', "\r\n")
+                    } else {
+                        reg.text.clone()
+                    };
+                    // `Buffer::edit` materializes the virtual line with one line ending.
+                    b.edit(at..at, &text);
+                    let pasted_start = b.head - text.len();
+                    match reg.kind {
+                        Kind::Line => b.goto(first(b, b.row(pasted_start)), false),
+                        Kind::Char => b.goto(b.previous(), false),
+                        Kind::Block => b.goto(pasted_start, false),
+                    }
                     self.repeat_selection = None;
                     self.repeat = key.into();
                     self.typed.clear();

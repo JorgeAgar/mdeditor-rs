@@ -8391,3 +8391,29 @@ fn clicking_image_completion_inserts_suggestion_without_clicking_through() {
     assert_eq!(with_tab(&v, cx, |t| t.live().unwrap().ix), 0);
     assert!(cx.debug_bounds("image-completions").is_none());
 }
+
+#[test]
+fn vim_paste_on_virtual_lines_inserts_single_line() {
+    // 1. Virtual EOF after a fenced code block (charwise and linewise paste).
+    let fenced = "```rust\ncode\n```";
+    let (v, cx, _dir) = vim_preview_doc(fenced);
+    cx.simulate_keystrokes("y w j p");
+    assert_eq!(buffer_text(&v, cx), "```rust\ncode\n```\ncode");
+    cx.simulate_keystrokes("u");
+    assert_eq!(buffer_text(&v, cx), fenced);
+
+    let (v, cx, _dir) = vim_preview_doc(fenced);
+    cx.simulate_keystrokes("y y j p");
+    assert_eq!(buffer_text(&v, cx), "```rust\ncode\n```\ncode");
+
+    // 2. Empty fenced code block (`VirtualLine::EmptyBody`).
+    let empty_fence = "hello\n\n```rust\n```";
+    let (v, cx, _dir) = vim_preview_doc(empty_fence);
+    cx.simulate_keystrokes("y y");
+    let code_row = with_tab(&v, cx, |t| t.list.bounds_for_item(1).unwrap());
+    cx.simulate_click(code_row.center(), Default::default());
+    cx.simulate_keystrokes("p");
+    assert_eq!(buffer_text(&v, cx), "hello\n\n```rust\nhello\n```");
+    cx.simulate_keystrokes("u");
+    assert_eq!(buffer_text(&v, cx), empty_fence);
+}
