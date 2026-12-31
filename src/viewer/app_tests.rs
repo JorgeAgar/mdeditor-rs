@@ -8435,3 +8435,44 @@ fn vim_join_in_preview_code_block_protects_closing_fence() {
         "```rust\nlet x = 1; let y = 2;\n```\n\nParagraph below."
     );
 }
+
+#[test]
+fn vim_navigation_motions_and_cancelled_operators_in_table_stay_in_preview() {
+    let src = "Above\n\n| Alpha | (Beta) |\n| --- | --- |\n| one | two |\n\nBelow";
+    let (v, cx, _dir) = vim_preview_doc(src);
+    let beta = text_point(&v, cx, &[1, 0, 1], 2);
+    cx.simulate_click(beta, Default::default());
+    // `$`, `0`, `^`, and `%` stay within Preview and move inside the cell.
+    cx.simulate_keystrokes("$");
+    assert!(with_tab(&v, cx, |t| !t.editing() && t.live().is_some()));
+    assert!(with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        b.text[b.head..].starts_with(')')
+    }));
+    cx.simulate_keystrokes("0");
+    assert!(with_tab(&v, cx, |t| !t.editing()));
+    assert!(with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        b.text[b.head..].starts_with('(')
+    }));
+    cx.simulate_keystrokes("%");
+    assert!(with_tab(&v, cx, |t| !t.editing()));
+    assert!(with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        b.text[b.head..].starts_with(')')
+    }));
+    cx.simulate_keystrokes("^");
+    assert!(with_tab(&v, cx, |t| !t.editing()));
+    assert!(with_tab(&v, cx, |t| {
+        let b = &t.editor.as_ref().unwrap().buffer;
+        b.text[b.head..].starts_with('(')
+    }));
+    // Starting and cancelling a pending operator (`d` + `Esc`) stays in Preview.
+    cx.simulate_keystrokes("d escape");
+    assert!(with_tab(&v, cx, |t| !t.editing()));
+    // Paragraph motions `{` / `}` stay in Preview.
+    cx.simulate_keystrokes("}");
+    assert!(with_tab(&v, cx, |t| !t.editing()));
+    cx.simulate_keystrokes("{");
+    assert!(with_tab(&v, cx, |t| !t.editing()));
+}
