@@ -1575,12 +1575,7 @@ impl<'a> Layouter<'a> {
                         .into_iter()
                         .filter_map(|[x0, y0, x1, y1]| {
                             let r = Rect::from_ltrb(x0, y0, x1, y1)?;
-                            Some(Quadrilateral([
-                                Point::from_xy(r.left(), r.top()),
-                                Point::from_xy(r.right(), r.top()),
-                                Point::from_xy(r.right(), r.bottom()),
-                                Point::from_xy(r.left(), r.bottom()),
-                            ]))
+                            Some(Quadrilateral::from(r))
                         })
                         .collect();
                     if !quads.is_empty() {
@@ -4018,6 +4013,33 @@ mod tests {
             has_footer_artifact(&default_pdf),
             "20mm margin should keep the footer page number"
         );
+    }
+
+    #[test]
+    fn multi_span_link_quad_points_are_counterclockwise() {
+        let doc = sample(
+            Path::new("."),
+            "[foo **bar** *baz*](https://example.com/multi)",
+        );
+        let pdf = doc.into_pdf().unwrap();
+        let raw = String::from_utf8_lossy(&pdf);
+        let start = raw.find("/QuadPoints [").expect("QuadPoints present") + "/QuadPoints [".len();
+        let end = raw[start..].find(']').expect("closing bracket");
+        let nums: Vec<f32> = raw[start..start + end]
+            .split_whitespace()
+            .map(|n| n.parse::<f32>().unwrap())
+            .collect();
+        assert!(!nums.is_empty() && nums.len().is_multiple_of(8));
+        for q in nums.as_chunks::<8>().0 {
+            let (x1, y1, x2, y2, x3, y3, x4, y4) = (q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+            // Counterclockwise in PDF Y-up coordinates: BL -> BR -> TR -> TL.
+            assert!(x1 < x2, "expected x1 < x2 in {q:?}");
+            assert!((y1 - y2).abs() < 1e-2, "expected y1 == y2 in {q:?}");
+            assert!(y2 < y3, "expected bottom y < top y in {q:?}");
+            assert!((x2 - x3).abs() < 1e-2, "expected x2 == x3 in {q:?}");
+            assert!((y3 - y4).abs() < 1e-2, "expected y3 == y4 in {q:?}");
+            assert!((x4 - x1).abs() < 1e-2, "expected x4 == x1 in {q:?}");
+        }
     }
 
     #[test]
