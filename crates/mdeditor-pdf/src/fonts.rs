@@ -588,7 +588,7 @@ pub struct FontCatalog {
     style_cache: HashMap<FontStyle, usize>,
     glyph_cache: HashMap<(usize, char), bool>,
     fallback_cache: HashMap<(FontStyle, char), usize>,
-    recent_fallbacks: Vec<usize>,
+    recent_fallbacks: HashMap<FontStyle, Vec<usize>>,
     svg_db: Option<Arc<Database>>,
 }
 
@@ -611,7 +611,7 @@ impl FontCatalog {
             style_cache: HashMap::new(),
             glyph_cache: HashMap::new(),
             fallback_cache: HashMap::new(),
-            recent_fallbacks: Vec::new(),
+            recent_fallbacks: HashMap::new(),
             svg_db: None,
         }
     }
@@ -878,6 +878,13 @@ impl FontCatalog {
         idx
     }
 
+    fn record_recent_fallback(&mut self, style: FontStyle, idx: usize) {
+        let entry = self.recent_fallbacks.entry(style).or_default();
+        if !entry.contains(&idx) {
+            entry.push(idx);
+        }
+    }
+
     fn try_hinted_fallback(&mut self, style: FontStyle, ch: char) -> Option<usize> {
         let hints = fallback_stem_hints(ch);
         let want_italic = style.italic;
@@ -926,18 +933,31 @@ impl FontCatalog {
             }
         }
 
+        let want_weight = if style.bold { 700 } else { 400 };
         for (_, path) in best_per_hint.into_iter().flatten() {
             self.load_file_into_db(&path);
-            let ids: Vec<ID> = self
+            let mut ids: Vec<(i32, ID)> = self
                 .db
                 .faces()
                 .filter(|f| match &f.source {
                     Source::File(p) | Source::SharedFile(p, _) => p == &path,
                     _ => false,
                 })
-                .map(|f| f.id)
+                .map(|f| {
+                    let mut s = 0i32;
+                    if f.monospaced == style.mono {
+                        s += 4;
+                    }
+                    let is_italic = matches!(f.style, Style::Italic | Style::Oblique);
+                    if is_italic == want_italic {
+                        s += 8;
+                    }
+                    s -= (i32::from(f.weight.0) - want_weight).abs() / 100;
+                    (s, f.id)
+                })
                 .collect();
-            for id in ids {
+            ids.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+            for (_, id) in ids {
                 let has = self
                     .db
                     .with_face_data(id, |bytes, index| {
@@ -948,9 +968,7 @@ impl FontCatalog {
                     })
                     .unwrap_or(false);
                 if has && let Some(idx) = self.load_db_face(id) {
-                    if !self.recent_fallbacks.contains(&idx) {
-                        self.recent_fallbacks.push(idx);
-                    }
+                    self.record_recent_fallback(style, idx);
                     return Some(idx);
                 }
             }
@@ -987,12 +1005,15 @@ impl FontCatalog {
             return bundled_idx;
         }
 
-        // Check previously matched fallback fonts before scanning system faces.
-        for i in 0..self.recent_fallbacks.len() {
-            let idx = self.recent_fallbacks[i];
-            if self.has_glyph(idx, ch) {
-                self.fallback_cache.insert((style, ch), idx);
-                return idx;
+        // Check previously matched fallback fonts for this style before scanning system faces.
+        if let Some(recent) = self.recent_fallbacks.get(&style) {
+            for &idx in recent {
+                if self.faces[idx].has_glyph(ch) {
+                    self.glyph_cache.insert((idx, ch), true);
+                    self.fallback_cache.insert((style, ch), idx);
+                    return idx;
+                }
+                self.glyph_cache.insert((idx, ch), false);
             }
         }
 
@@ -1111,9 +1132,7 @@ impl FontCatalog {
                 && let Some(idx) = self.load_db_face(id)
             {
                 found = idx;
-                if !self.recent_fallbacks.contains(&idx) {
-                    self.recent_fallbacks.push(idx);
-                }
+                self.record_recent_fallback(style, idx);
             }
         } else {
             for (_, id) in candidates {
@@ -1133,9 +1152,7 @@ impl FontCatalog {
                 }
                 if has && let Some(idx) = self.load_db_face(id) {
                     found = idx;
-                    if !self.recent_fallbacks.contains(&idx) {
-                        self.recent_fallbacks.push(idx);
-                    }
+                    self.record_recent_fallback(style, idx);
                     break;
                 }
             }
@@ -1371,5 +1388,47 @@ mod tests {
         let cov = PageCoverage::from_face(font.rb_face());
         assert!(cov.might_have('A'));
         assert!(!cov.might_have('日'));
+    }
+
+    #[test]
+    fn fallback_cache_preserves_distinct_styles() {
+        let regular = FontStyle {
+            mono: false,
+            bold: false,
+            italic: false,
+        };
+        let bold = FontStyle {
+            mono: false,
+            bold: true,
+            italic: false,
+        };
+        // Check whether separate regular and bold Arabic faces exist on this host.
+        let mut probe_reg = FontCatalog::new(DEFAULT_BODY_FONT.into(), DEFAULT_MONO_FONT.into());
+        let reg_only = probe_reg.face_for_char(regular, 'م');
+        let reg_is_bold = probe_reg.font(reg_only).rb_face().is_bold();
+
+        let mut probe_bold = FontCatalog::new(DEFAULT_BODY_FONT.into(), DEFAULT_MONO_FONT.into());
+        let bold_only = probe_bold.face_for_char(bold, 'م');
+        let bold_is_bold = probe_bold.font(bold_only).rb_face().is_bold();
+
+        // Always verify style-keyed cache isolation directly.
+        let mut cat_bold_first =
+            FontCatalog::new(DEFAULT_BODY_FONT.into(), DEFAULT_MONO_FONT.into());
+        let b1 = cat_bold_first.face_for_char(bold, 'م');
+        let r1 = cat_bold_first.face_for_char(regular, 'م');
+
+        let mut cat_reg_first =
+            FontCatalog::new(DEFAULT_BODY_FONT.into(), DEFAULT_MONO_FONT.into());
+        let r2 = cat_reg_first.face_for_char(regular, 'م');
+        let b2 = cat_reg_first.face_for_char(bold, 'م');
+
+        assert_eq!(cat_bold_first.font(b1).rb_face().is_bold(), bold_is_bold);
+        assert_eq!(cat_bold_first.font(r1).rb_face().is_bold(), reg_is_bold);
+        assert_eq!(cat_reg_first.font(r2).rb_face().is_bold(), reg_is_bold);
+        assert_eq!(cat_reg_first.font(b2).rb_face().is_bold(), bold_is_bold);
+        if reg_is_bold != bold_is_bold {
+            assert_ne!(b1, r1);
+            assert_ne!(b2, r2);
+        }
     }
 }
