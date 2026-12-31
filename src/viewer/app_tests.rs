@@ -8493,3 +8493,77 @@ fn vim_l_stops_on_trailing_escaped_pipe_and_br_in_table_cell() {
         );
     }
 }
+
+#[test]
+fn mouse_clicks_cancel_vim_command_pending_operator_and_count() {
+    let src = "first line\n\nsecond line\n\n| A | B |\n| --- | --- |\n| 1 | 2 |";
+    let (v, cx, _dir) = vim_preview_doc(src);
+
+    // 1. Clicking another paragraph cancels `:` command mode so typing goes to the document.
+    cx.simulate_keystrokes(": s / f o o");
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .label()
+        .starts_with(":s/foo")));
+    let second = text_point(&v, cx, &[1], 0);
+    cx.simulate_click(second, Default::default());
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().vim.label()),
+        "NORMAL"
+    );
+
+    // 2. Clicking cancels a pending `d` operator and numeric count.
+    cx.simulate_keystrokes("d");
+    let first = text_point(&v, cx, &[0], 0);
+    cx.simulate_click(first, Default::default());
+    cx.simulate_keystrokes("d");
+    // Only a fresh pending `d` should be armed; `first line` must remain untouched.
+    assert_eq!(buffer_text(&v, cx), src);
+    cx.simulate_keystrokes("escape 5");
+    let second = text_point(&v, cx, &[1], 0);
+    cx.simulate_click(second, Default::default());
+    cx.simulate_keystrokes("j");
+    assert_eq!(
+        with_tab(&v, cx, |t| {
+            let b = &t.editor.as_ref().unwrap().buffer;
+            b.row(b.head)
+        }),
+        3
+    );
+
+    // 3. Clicking a table row handle cancels Visual mode.
+    cx.simulate_keystrokes("v");
+    assert!(with_tab(&v, cx, |t| t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .visual()));
+    let handle = cx.debug_bounds("grid-row-2").unwrap().center();
+    cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(handle, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    assert!(with_tab(&v, cx, |t| !t
+        .editor
+        .as_ref()
+        .unwrap()
+        .vim
+        .visual()));
+
+    // 4. Source mode click also cancels `:` command mode.
+    v.update(cx, |v, cx| v.toggle(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(": s / a");
+    let src_bounds = with_tab(&v, cx, |t| t.editor.as_ref().unwrap().bounds());
+    cx.simulate_click(
+        point(src_bounds.left() + px(24.), src_bounds.top() + px(24.)),
+        Default::default(),
+    );
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().vim.label()),
+        "NORMAL"
+    );
+}

@@ -666,7 +666,9 @@ impl Viewer {
             }
             if let Some(mut cell) = tab.table(ix) {
                 cell.col = if column { cell.cols - 1 } else { 0 };
-                let b = &mut tab.editor.as_mut().unwrap().buffer;
+                let ed = tab.editor.as_mut().unwrap();
+                ed.vim.cancel_transient(&ed.buffer);
+                let b = &mut ed.buffer;
                 if column {
                     cell.change(b, Action::Right);
                 } else {
@@ -674,7 +676,8 @@ impl Viewer {
                     cell.row += 1;
                     b.goto(cell.ranges(b)[0].start, false);
                 }
-                let at = b.head;
+                ed.vim.reset_insert(&ed.buffer);
+                let at = ed.buffer.head;
                 tab.activate(at, true);
                 cx.notify();
             }

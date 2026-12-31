@@ -549,6 +549,9 @@ impl Viewer {
         let Some(mut cell) = tab.table(ix) else {
             return;
         };
+        if let Some(ed) = tab.editor.as_mut() {
+            ed.vim.escape(&mut ed.buffer, ed.live.as_ref());
+        }
         tab.motion.stop();
         let tab_id = tab.id;
         cell.col = col.unwrap_or(0);
