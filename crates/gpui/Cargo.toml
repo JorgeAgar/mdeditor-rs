@@ -283,8 +283,20 @@ package = "gpui_http_client"
 version = "3"
 default-features = false
 
+# mdview: keep the standard raster image formats GPUI and Preview decode,
+# dropping unused encoders and exotic codecs (ravif/rav1e, exr, hdr, qoi, pnm, tga, dds, ff).
 [dependencies.image]
 version = "0.25.1"
+default-features = false
+features = [
+    "png",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+    "ico",
+    "tiff",
+]
 
 [dependencies.inventory]
 version = "0.3.19"

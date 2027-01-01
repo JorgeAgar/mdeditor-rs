@@ -123,17 +123,36 @@ struct PathRasterizationVertex {
 }
 
 struct BladePipelines {
+    // mdview: lazily compile rarely-used pipelines (shadows, paths, surfaces) on
+    // first draw to avoid compiling and retaining unused Vulkan pipelines and
+    // extra shader-compiler threads at startup.
+    surface_info: gpu::SurfaceInfo,
+    path_sample_count: u32,
     quads: gpu::RenderPipeline,
-    shadows: gpu::RenderPipeline,
-    path_rasterization: gpu::RenderPipeline,
-    paths: gpu::RenderPipeline,
+    shadows: Option<gpu::RenderPipeline>,
+    path_rasterization: Option<gpu::RenderPipeline>,
+    paths: Option<gpu::RenderPipeline>,
     underlines: gpu::RenderPipeline,
     mono_sprites: gpu::RenderPipeline,
     poly_sprites: gpu::RenderPipeline,
-    surfaces: gpu::RenderPipeline,
+    surfaces: Option<gpu::RenderPipeline>,
 }
 
 impl BladePipelines {
+    fn color_targets(surface_info: gpu::SurfaceInfo) -> [gpu::ColorTargetState; 1] {
+        // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
+        let blend_mode = match surface_info.alpha {
+            gpu::AlphaMode::Ignored => gpu::BlendState::ALPHA_BLENDING,
+            gpu::AlphaMode::PreMultiplied => gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            gpu::AlphaMode::PostMultiplied => gpu::BlendState::ALPHA_BLENDING,
+        };
+        [gpu::ColorTargetState {
+            format: surface_info.format,
+            blend: Some(blend_mode),
+            write_mask: gpu::ColorWrites::default(),
+        }]
+    }
+
     fn new(gpu: &gpu::Context, surface_info: gpu::SurfaceInfo, path_sample_count: u32) -> Self {
         use gpu::ShaderData as _;
 
@@ -154,21 +173,12 @@ impl BladePipelines {
         shader.check_struct_size::<MonochromeSprite>();
         shader.check_struct_size::<PolychromeSprite>();
 
-        // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
-        let blend_mode = match surface_info.alpha {
-            gpu::AlphaMode::Ignored => gpu::BlendState::ALPHA_BLENDING,
-            gpu::AlphaMode::PreMultiplied => gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            gpu::AlphaMode::PostMultiplied => gpu::BlendState::ALPHA_BLENDING,
-        };
-        let color_targets = &[gpu::ColorTargetState {
-            format: surface_info.format,
-            blend: Some(blend_mode),
-            write_mask: gpu::ColorWrites::default(),
-        }];
+        let color_targets = Self::color_targets(surface_info);
 
-        // mdview: compile the pipelines concurrently. Pipeline creation is
-        // thread-safe in Vulkan and dominates window-open time on cold
-        // shader caches (and always on software rasterizers).
+        // mdview: compile the core pipelines concurrently and defer rarely-used
+        // pipelines (shadows, paths, surfaces) until first draw. Pipeline creation
+        // is thread-safe in Vulkan and dominates window-open time on cold shader
+        // caches (and always on software rasterizers).
         std::thread::scope(|s| {
             let quads = s.spawn(|| {
                 gpu.create_render_pipeline(gpu::RenderPipelineDesc {
@@ -182,76 +192,7 @@ impl BladePipelines {
                     },
                     depth_stencil: None,
                     fragment: Some(shader.at("fs_quad")),
-                    color_targets,
-                    multisample_state: gpu::MultisampleState::default(),
-                })
-            });
-            let shadows = s.spawn(|| {
-                gpu.create_render_pipeline(gpu::RenderPipelineDesc {
-                    name: "shadows",
-                    data_layouts: &[&ShaderShadowsData::layout()],
-                    vertex: shader.at("vs_shadow"),
-                    vertex_fetches: &[],
-                    primitive: gpu::PrimitiveState {
-                        topology: gpu::PrimitiveTopology::TriangleStrip,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    fragment: Some(shader.at("fs_shadow")),
-                    color_targets,
-                    multisample_state: gpu::MultisampleState::default(),
-                })
-            });
-            let path_rasterization = s.spawn(|| {
-                gpu.create_render_pipeline(gpu::RenderPipelineDesc {
-                    name: "path_rasterization",
-                    data_layouts: &[&ShaderPathRasterizationData::layout()],
-                    vertex: shader.at("vs_path_rasterization"),
-                    vertex_fetches: &[],
-                    primitive: gpu::PrimitiveState {
-                        topology: gpu::PrimitiveTopology::TriangleList,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    fragment: Some(shader.at("fs_path_rasterization")),
-                    // The original implementation was using ADDITIVE blende mode,
-                    // I don't know why
-                    // color_targets: &[gpu::ColorTargetState {
-                    //     format: PATH_TEXTURE_FORMAT,
-                    //     blend: Some(gpu::BlendState::ADDITIVE),
-                    //     write_mask: gpu::ColorWrites::default(),
-                    // }],
-                    color_targets: &[gpu::ColorTargetState {
-                        format: surface_info.format,
-                        blend: Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: gpu::ColorWrites::default(),
-                    }],
-                    multisample_state: gpu::MultisampleState {
-                        sample_count: path_sample_count,
-                        ..Default::default()
-                    },
-                })
-            });
-            let paths = s.spawn(|| {
-                gpu.create_render_pipeline(gpu::RenderPipelineDesc {
-                    name: "paths",
-                    data_layouts: &[&ShaderPathsData::layout()],
-                    vertex: shader.at("vs_path"),
-                    vertex_fetches: &[],
-                    primitive: gpu::PrimitiveState {
-                        topology: gpu::PrimitiveTopology::TriangleStrip,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    fragment: Some(shader.at("fs_path")),
-                    color_targets: &[gpu::ColorTargetState {
-                        format: surface_info.format,
-                        blend: Some(gpu::BlendState {
-                            color: gpu::BlendComponent::OVER,
-                            alpha: gpu::BlendComponent::ADDITIVE,
-                        }),
-                        write_mask: gpu::ColorWrites::default(),
-                    }],
+                    color_targets: &color_targets,
                     multisample_state: gpu::MultisampleState::default(),
                 })
             });
@@ -267,7 +208,7 @@ impl BladePipelines {
                     },
                     depth_stencil: None,
                     fragment: Some(shader.at("fs_underline")),
-                    color_targets,
+                    color_targets: &color_targets,
                     multisample_state: gpu::MultisampleState::default(),
                 })
             });
@@ -283,7 +224,7 @@ impl BladePipelines {
                     },
                     depth_stencil: None,
                     fragment: Some(shader.at("fs_mono_sprite")),
-                    color_targets,
+                    color_targets: &color_targets,
                     multisample_state: gpu::MultisampleState::default(),
                 })
             });
@@ -299,50 +240,155 @@ impl BladePipelines {
                     },
                     depth_stencil: None,
                     fragment: Some(shader.at("fs_poly_sprite")),
-                    color_targets,
-                    multisample_state: gpu::MultisampleState::default(),
-                })
-            });
-            let surfaces = s.spawn(|| {
-                gpu.create_render_pipeline(gpu::RenderPipelineDesc {
-                    name: "surfaces",
-                    data_layouts: &[&ShaderSurfacesData::layout()],
-                    vertex: shader.at("vs_surface"),
-                    vertex_fetches: &[],
-                    primitive: gpu::PrimitiveState {
-                        topology: gpu::PrimitiveTopology::TriangleStrip,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    fragment: Some(shader.at("fs_surface")),
-                    color_targets,
+                    color_targets: &color_targets,
                     multisample_state: gpu::MultisampleState::default(),
                 })
             });
             Self {
+                surface_info,
+                path_sample_count,
                 quads: quads.join().expect("pipeline compilation panicked"),
-                shadows: shadows.join().expect("pipeline compilation panicked"),
-                path_rasterization: path_rasterization
-                    .join()
-                    .expect("pipeline compilation panicked"),
-                paths: paths.join().expect("pipeline compilation panicked"),
+                shadows: None,
+                path_rasterization: None,
+                paths: None,
                 underlines: underlines.join().expect("pipeline compilation panicked"),
                 mono_sprites: mono_sprites.join().expect("pipeline compilation panicked"),
                 poly_sprites: poly_sprites.join().expect("pipeline compilation panicked"),
-                surfaces: surfaces.join().expect("pipeline compilation panicked"),
+                surfaces: None,
             }
+        })
+    }
+
+    fn shadows(&mut self, gpu: &gpu::Context) -> &gpu::RenderPipeline {
+        use gpu::ShaderData as _;
+        let surface_info = self.surface_info;
+        self.shadows.get_or_insert_with(|| {
+            let shader = gpu.create_shader(gpu::ShaderDesc {
+                source: include_str!("shaders.wgsl"),
+            });
+            let color_targets = Self::color_targets(surface_info);
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "shadows",
+                data_layouts: &[&ShaderShadowsData::layout()],
+                vertex: shader.at("vs_shadow"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_shadow")),
+                color_targets: &color_targets,
+                multisample_state: gpu::MultisampleState::default(),
+            })
+        })
+    }
+
+    fn path_rasterization(&mut self, gpu: &gpu::Context) -> &gpu::RenderPipeline {
+        use gpu::ShaderData as _;
+        let surface_info = self.surface_info;
+        let path_sample_count = self.path_sample_count;
+        self.path_rasterization.get_or_insert_with(|| {
+            let shader = gpu.create_shader(gpu::ShaderDesc {
+                source: include_str!("shaders.wgsl"),
+            });
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "path_rasterization",
+                data_layouts: &[&ShaderPathRasterizationData::layout()],
+                vertex: shader.at("vs_path_rasterization"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_path_rasterization")),
+                color_targets: &[gpu::ColorTargetState {
+                    format: surface_info.format,
+                    blend: Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: gpu::ColorWrites::default(),
+                }],
+                multisample_state: gpu::MultisampleState {
+                    sample_count: path_sample_count,
+                    ..Default::default()
+                },
+            })
+        })
+    }
+
+    fn paths(&mut self, gpu: &gpu::Context) -> &gpu::RenderPipeline {
+        use gpu::ShaderData as _;
+        let surface_info = self.surface_info;
+        self.paths.get_or_insert_with(|| {
+            let shader = gpu.create_shader(gpu::ShaderDesc {
+                source: include_str!("shaders.wgsl"),
+            });
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "paths",
+                data_layouts: &[&ShaderPathsData::layout()],
+                vertex: shader.at("vs_path"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_path")),
+                color_targets: &[gpu::ColorTargetState {
+                    format: surface_info.format,
+                    blend: Some(gpu::BlendState {
+                        color: gpu::BlendComponent::OVER,
+                        alpha: gpu::BlendComponent::ADDITIVE,
+                    }),
+                    write_mask: gpu::ColorWrites::default(),
+                }],
+                multisample_state: gpu::MultisampleState::default(),
+            })
+        })
+    }
+
+    fn surfaces(&mut self, gpu: &gpu::Context) -> &gpu::RenderPipeline {
+        use gpu::ShaderData as _;
+        let surface_info = self.surface_info;
+        self.surfaces.get_or_insert_with(|| {
+            let shader = gpu.create_shader(gpu::ShaderDesc {
+                source: include_str!("shaders.wgsl"),
+            });
+            let color_targets = Self::color_targets(surface_info);
+            gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "surfaces",
+                data_layouts: &[&ShaderSurfacesData::layout()],
+                vertex: shader.at("vs_surface"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_surface")),
+                color_targets: &color_targets,
+                multisample_state: gpu::MultisampleState::default(),
+            })
         })
     }
 
     fn destroy(&mut self, gpu: &gpu::Context) {
         gpu.destroy_render_pipeline(&mut self.quads);
-        gpu.destroy_render_pipeline(&mut self.shadows);
-        gpu.destroy_render_pipeline(&mut self.path_rasterization);
-        gpu.destroy_render_pipeline(&mut self.paths);
+        if let Some(pipeline) = &mut self.shadows {
+            gpu.destroy_render_pipeline(pipeline);
+        }
+        if let Some(pipeline) = &mut self.path_rasterization {
+            gpu.destroy_render_pipeline(pipeline);
+        }
+        if let Some(pipeline) = &mut self.paths {
+            gpu.destroy_render_pipeline(pipeline);
+        }
         gpu.destroy_render_pipeline(&mut self.underlines);
         gpu.destroy_render_pipeline(&mut self.mono_sprites);
         gpu.destroy_render_pipeline(&mut self.poly_sprites);
-        gpu.destroy_render_pipeline(&mut self.surfaces);
+        if let Some(pipeline) = &mut self.surfaces {
+            gpu.destroy_render_pipeline(pipeline);
+        }
     }
 }
 
@@ -628,7 +674,7 @@ impl BladeRenderer {
                 premultiplied_alpha: 0,
                 pad: 0,
             };
-            let mut encoder = pass.with(&self.pipelines.path_rasterization);
+            let mut encoder = pass.with(self.pipelines.path_rasterization(&self.gpu));
 
             let mut vertices = Vec::new();
             for path in paths {
@@ -714,7 +760,7 @@ impl BladeRenderer {
                 PrimitiveBatch::Shadows(shadows) => {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(shadows, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.shadows);
+                    let mut encoder = pass.with(self.pipelines.shadows(&self.gpu));
                     encoder.bind(
                         0,
                         &ShaderShadowsData {
@@ -745,7 +791,7 @@ impl BladeRenderer {
                             depth_stencil: None,
                         },
                     );
-                    let mut encoder = pass.with(&self.pipelines.paths);
+                    let mut encoder = pass.with(self.pipelines.paths(&self.gpu));
                     // When copying paths from the intermediate texture to the drawable,
                     // each pixel must only be copied once, in case of transparent paths.
                     //
@@ -836,7 +882,7 @@ impl BladeRenderer {
                     encoder.draw(0, 4, 0, sprites.len() as u32);
                 }
                 PrimitiveBatch::Surfaces(surfaces) => {
-                    let mut _encoder = pass.with(&self.pipelines.surfaces);
+                    let mut _encoder = pass.with(self.pipelines.surfaces(&self.gpu));
 
                     for surface in surfaces {
                         #[cfg(not(target_os = "macos"))]
