@@ -8583,3 +8583,135 @@ fn clicking_after_inline_math_places_caret_at_clicked_occurrence() {
         src.rfind("the").unwrap()
     );
 }
+
+#[test]
+fn find_preview_tracks_visible_text_and_wraps_without_opening_source() {
+    let (v, cx) = open(vec![(
+        "find.md".into(),
+        parsed("# Ár**bol**\n\n- nada\n- árbol"),
+    )]);
+    v.update(cx, |v, cx| v.prefs.clone().install(cx));
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("ÁRBOL");
+    let check = |cx: &mut VisualTestContext, key: &[u32]| {
+        with_tab(&v, cx, |t| {
+            assert!(t.editor.is_none());
+            assert_eq!(t.selection.as_ref().unwrap().anchor.key.0, key);
+        });
+    };
+    check(cx, &[0]);
+    cx.simulate_keystrokes("shift-enter");
+    check(cx, &[1, 1, 0]);
+    cx.simulate_keystrokes("enter");
+    check(cx, &[0]);
+    cx.simulate_input("x");
+    assert!(with_tab(&v, cx, |t| t.selection.is_none()));
+    cx.simulate_keystrokes("backspace enter");
+    check(cx, &[1, 1, 0]);
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|_, cx| v.read(cx).find.is_none()));
+}
+
+#[test]
+fn find_source_uses_unsaved_markdown_and_isolates_input() {
+    let (v, cx) = open(vec![]);
+    v.update(cx, |v, cx| v.prefs.clone().install(cx));
+    cx.simulate_keystrokes("ctrl-n ctrl-e");
+    cx.simulate_input("**One** two");
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("**");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        with_tab(&v, cx, |t| t.editor.as_ref().unwrap().buffer.selection()),
+        5..7
+    );
+    cx.simulate_keystrokes("ctrl-f t w o");
+    assert_eq!(
+        cx.update(|_, cx| v.read(cx).selected_text()).as_deref(),
+        Some("two")
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(buffer_text(&v, cx), "**One** two");
+}
+
+#[test]
+fn find_reveals_distant_rows_and_closes_on_tab_switch() {
+    let doc = format!(
+        "{}\n\n| A |\n|---|\n{}| target |\n",
+        "text\n\n".repeat(150),
+        "| x |\n".repeat(100)
+    );
+    let (v, cx) = open(vec![
+        ("find.md".into(), parsed(&doc)),
+        ("second.md".into(), parsed("other")),
+    ]);
+    v.update(cx, |v, cx| v.prefs.clone().install(cx));
+    cx.simulate_keystrokes("ctrl-1 ctrl-f");
+    cx.simulate_input("target");
+    cx.run_until_parked();
+    with_tab(&v, cx, |t| {
+        let row = t.list.bounds_for_item(t.rows.len() - 1).unwrap();
+        assert!(row.bottom() <= t.list.viewport_bounds().bottom() + px(1.));
+    });
+    cx.simulate_keystrokes("ctrl-tab");
+    assert!(cx.update(|_, cx| v.read(cx).find.is_none()));
+}
+
+#[test]
+fn find_custom_binding_and_query_shortcuts() {
+    let dir = TempDir::new("custom-find");
+    let config = dir.join("settings.json");
+    std::fs::write(&config, r#"{"vim":true,"keybinds":{"ctrl-f":"f8"}}"#).unwrap();
+    let (v, cx) = open_docs(&["first second"]);
+    v.update(cx, |v, cx| {
+        v.prefs = Preferences::read(Some(config));
+        v.prefs.clone().install(cx);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("f8");
+    cx.simulate_input("first second");
+    cx.simulate_keystrokes("home ctrl-shift-right ctrl-x");
+    assert_eq!(
+        cx.update(|_, cx| v
+            .read(cx)
+            .find
+            .as_ref()
+            .unwrap()
+            .query
+            .text
+            .trim()
+            .to_owned()),
+        "second"
+    );
+    cx.simulate_keystrokes("ctrl-a ctrl-v");
+    assert_eq!(
+        cx.update(|_, cx| v
+            .read(cx)
+            .find
+            .as_ref()
+            .unwrap()
+            .query
+            .text
+            .trim()
+            .to_owned()),
+        "first"
+    );
+    cx.simulate_keystrokes("ctrl-a delete enter");
+    assert!(cx.update(|_, cx| v.read(cx).find.as_ref().unwrap().query.text.is_empty()));
+}
+
+#[test]
+fn find_finishes_live_edits_without_saving() {
+    let (v, cx) = open(vec![]);
+    v.update(cx, |v, cx| v.prefs.clone().install(cx));
+    cx.simulate_keystrokes("ctrl-n");
+    cx.simulate_input("unsaved draft");
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("draft");
+    assert_eq!(
+        cx.update(|_, cx| v.read(cx).selected_text()).as_deref(),
+        Some("draft")
+    );
+    assert!(with_tab(&v, cx, |t| t.dirty()));
+    assert_eq!(buffer_text(&v, cx), "unsaved draft");
+}

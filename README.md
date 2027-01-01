@@ -194,6 +194,7 @@ mdeditor-pdf - --base-dir examples --font "Inter" --code-font "JetBrains Mono" -
 | `Ctrl++` / `Ctrl+=` | Zoom in |
 | `Ctrl+-` | Zoom out |
 | `Ctrl+N` / `Cmd+N` | New draft |
+| `Ctrl+F` | Find in the active tab (shortcut only). Enter goes forward, Shift+Enter goes back, Esc closes. |
 | `Ctrl+E` / `Cmd+E` | Toggle Source and Preview |
 | `Ctrl+S` / `Cmd+S` | Save |
 | `Ctrl+Shift+S` / `Cmd+Shift+S` | Save As |
@@ -213,6 +214,11 @@ mdeditor-pdf - --base-dir examples --font "Inter" --code-font "JetBrains Mono" -
 | `Cmd+Shift+]` / `Cmd+Shift+[` (macOS) | Next / previous tab                     |
 | `Cmd+C` / `Cmd+A` (macOS)          | Copy the selected text / select all       |
 | Middle click on a tab                | Close it                                  |
+
+Find ignores case and wraps at either end. Preview searches selectable text
+within each paragraph, heading, cell or code block. Source searches the raw
+Markdown, including unsaved edits. Rebind **Find** in Settings to use it in
+Vim Normal and Visual modes, where Ctrl+F pages down.
 
 ### Settings
 

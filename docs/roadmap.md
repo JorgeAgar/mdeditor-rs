@@ -17,7 +17,7 @@ open an issue (or ask the maintainer) so the scope gets agreed first.
       `<p align="center">`, which are common in READMEs.
 - [ ] **Typeset inline math.** Inline `$…$` is Unicode text today. Typesetting
       it needs inline images inside text, which GPUI's `StyledText` can't do.
-- [ ] Find in page (`Ctrl+F`).
+- [x] Find in page (`Ctrl+F`).
 
 ## UX
 
