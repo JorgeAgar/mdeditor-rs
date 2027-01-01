@@ -168,6 +168,10 @@ fn bindings() -> Vec<(&'static str, KeyBinding)> {
             "Zoom out",
             KeyBinding::new("ctrl--", ZoomOut, Some("!Settings")),
         ),
+        (
+            "Find",
+            KeyBinding::new("ctrl-f", Find, Some("!Settings && !VimPaging")),
+        ),
     ]
 }
 
@@ -368,7 +372,10 @@ impl Preferences {
                 // Give the new action the stroke freed by that remapping.
                 let action = b.action().as_any();
                 if key == id
-                    && (action.is::<SelectTab>() || action.is::<ZoomIn>() || action.is::<ZoomOut>())
+                    && (action.is::<SelectTab>()
+                        || action.is::<ZoomIn>()
+                        || action.is::<ZoomOut>()
+                        || action.is::<Find>())
                 {
                     while let Some((original, _)) = p.keys.iter().find(|(_, v)| *v == key) {
                         key = original;
@@ -1379,7 +1386,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(
             &path,
-            r#"{"keybinds":{"ctrl-e":"ctrl-2","ctrl-n":"ctrl-e","ctrl-s":"f7","ctrl-o":"ctrl--","ctrl-w":"ctrl-="}}"#,
+            r#"{"keybinds":{"ctrl-e":"ctrl-2","ctrl-n":"ctrl-e","ctrl-s":"f7","ctrl-o":"ctrl--","ctrl-w":"ctrl-=","ctrl-q":"ctrl-f"}}"#,
         )
         .unwrap();
         let prefs = Preferences::read(Some(path));
@@ -1388,6 +1395,8 @@ mod tests {
         assert_eq!(prefs.stroke("ctrl-s"), "f7");
         assert_eq!(prefs.stroke("ctrl--"), "ctrl-o");
         assert_eq!(prefs.stroke("ctrl-="), "ctrl-w");
+        assert_eq!(prefs.stroke("ctrl-q"), "ctrl-f");
+        assert_eq!(prefs.stroke("ctrl-f"), "ctrl-q");
     }
 
     #[test]

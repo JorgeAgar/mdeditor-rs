@@ -499,6 +499,13 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if self.find.is_some() {
+            if self.find_key(&e.keystroke, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.completion_key(&e.keystroke, cx) {
             window.prevent_default();
             cx.stop_propagation();
@@ -749,6 +756,18 @@ impl Viewer {
         allow_direct: bool,
         cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
+        if let Some(search) = &mut self.find {
+            let b = &mut search.query;
+            let range = r
+                .map(|r| Buffer::bytes(&b.text, r.start)..Buffer::bytes(&b.text, r.end))
+                .or_else(|| b.marked.take())
+                .unwrap_or_else(|| b.selection());
+            let text = text.lines().next().unwrap_or_default();
+            let inserted = range.start..range.start + text.len();
+            b.edit(range, text);
+            self.refresh_find(cx);
+            return Some(inserted);
+        }
         if self.panel.is_some()
             || self
                 .tabs
@@ -870,6 +889,16 @@ fn delete_range(b: &mut Buffer, live: Option<&super::live::Live>, range: Range<u
     }
 }
 
+impl Viewer {
+    fn input_buffer(&mut self) -> Option<&mut Buffer> {
+        if let Some(search) = &mut self.find {
+            return Some(&mut search.query);
+        }
+        let ed = self.tabs.active_mut()?.editor.as_mut()?;
+        (ed.source || ed.live.is_some()).then_some(&mut ed.buffer)
+    }
+}
+
 impl EntityInputHandler for Viewer {
     fn text_for_range(
         &mut self,
@@ -878,7 +907,7 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let b = &self.editor()?.buffer;
+        let b = self.input_buffer()?;
         let bytes = Buffer::bytes(&b.text, r.start)..Buffer::bytes(&b.text, r.end);
         *actual = Some(b.utf16(bytes.start)..b.utf16(bytes.end));
         Some(b.text.get(bytes)?.to_owned())
@@ -889,7 +918,7 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let b = &self.editor()?.buffer;
+        let b = self.input_buffer()?;
         let sel = b.selection();
         Some(UTF16Selection {
             range: b.utf16(sel.start)..b.utf16(sel.end),
@@ -897,12 +926,16 @@ impl EntityInputHandler for Viewer {
         })
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        let b = &self.tabs.active()?.editor.as_ref()?.buffer;
+        let b = if let Some(search) = &self.find {
+            &search.query
+        } else {
+            &self.tabs.active()?.editor.as_ref()?.buffer
+        };
         b.marked.as_ref().map(|r| b.utf16(r.start)..b.utf16(r.end))
     }
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(ed) = self.editor() {
-            ed.buffer.marked = None;
+        if let Some(b) = self.input_buffer() {
+            b.marked = None;
         }
     }
     fn replace_text_in_range(
@@ -912,7 +945,7 @@ impl EntityInputHandler for Viewer {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.insert_text(r, text, true, cx).is_some() {
+        if self.insert_text(r, text, true, cx).is_some() && self.find.is_none() {
             self.complete_image(cx);
         }
     }
@@ -926,9 +959,8 @@ impl EntityInputHandler for Viewer {
     ) {
         if let Some(inserted) = self.insert_text(r, text, false, cx)
             && !inserted.is_empty()
-            && let Some(ed) = self.editor()
+            && let Some(b) = self.input_buffer()
         {
-            let b = &mut ed.buffer;
             b.marked = Some(inserted.clone());
             if let Some(sel) = sel {
                 let chunk = &b.text[inserted.clone()];

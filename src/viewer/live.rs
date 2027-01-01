@@ -1488,6 +1488,12 @@ impl Viewer {
                         w.refresh();
                     });
                 }
+                if let Some((list, dy)) = view.read(cx).find_scroll() {
+                    window.defer(cx, move |window, _| {
+                        list.scroll_by(dy);
+                        window.refresh();
+                    });
+                }
                 window.handle_input(
                     &view.read(cx).focus,
                     ElementInputHandler::new(bounds, view.clone()),

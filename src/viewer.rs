@@ -7,6 +7,7 @@ mod completion;
 mod editor;
 mod export;
 mod files;
+mod find;
 mod inline;
 mod live;
 mod position;
@@ -47,6 +48,7 @@ use crate::{
 actions!(
     mdeditor,
     [
+        Find,
         Settings,
         ZoomIn,
         ZoomOut,
@@ -736,6 +738,7 @@ pub fn default_open_directory() -> Option<PathBuf> {
 
 pub struct Viewer {
     prefs: Preferences,
+    find: Option<Box<find::Search>>,
     panel: Option<settings::Panel>,
     vim_register: vim::Register,
     tabs: Tabs<Tab>,
@@ -801,6 +804,7 @@ impl Viewer {
 
         let mut this = Self {
             prefs: cx.try_global::<Preferences>().cloned().unwrap_or_default(),
+            find: None,
             panel: None,
             vim_register: Default::default(),
             tabs: Tabs::default(),
@@ -1713,6 +1717,11 @@ impl Render for Viewer {
             self.window_title = title;
         }
 
+        if let Some(search) = &self.find
+            && (self.panel.is_some() || !self.tabs.active().is_some_and(|t| search.applies(t)))
+        {
+            self.find = None;
+        }
         // The document's size: the window minus the tab bar.
         let win_size = window.viewport_size();
         if let Some(panel) = &mut self.panel {
@@ -1755,7 +1764,14 @@ impl Render for Viewer {
                 .active()
                 .map_or(0., |t| f32::from(t.viewport_bounds().size.height))
         } else {
-            (f32::from(win_size.height) - TAB_BAR_HEIGHT).max(0.)
+            (f32::from(win_size.height)
+                - TAB_BAR_HEIGHT
+                - if self.find.is_some() {
+                    find::HEIGHT
+                } else {
+                    0.
+                })
+            .max(0.)
         };
         let active = self.tabs.active_index();
         let zoom = self.zoom_factor();
@@ -1978,11 +1994,20 @@ impl Render for Viewer {
         let recording = self.panel.as_ref().is_some_and(|p| p.recording.is_some());
         div()
             .id("viewer")
+            .on_action(cx.listener(|this, _: &Find, _, cx| this.open_find(cx)))
             .on_action(cx.listener(|this, _: &Settings, _, cx| this.open_settings(cx)))
             .key_context(if recording || confirm {
                 "Settings Recording"
             } else if self.panel.is_some() {
                 "Settings"
+            } else if self.find.is_some() {
+                "Finding"
+            } else if self.vim_normal() && self.prefs.stroke("ctrl-f") == "ctrl-f" {
+                if editing || live {
+                    "Editor VimPaging"
+                } else {
+                    "Viewer VimPaging"
+                }
             } else if editing || live {
                 "Editor"
             } else {
@@ -1990,6 +2015,9 @@ impl Render for Viewer {
             })
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 this.dismiss_completion(cx);
+                if this.find.take().is_some() {
+                    cx.notify();
+                }
             }))
             .on_key_down(cx.listener(Self::source_key))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(10, cx)))
@@ -2097,6 +2125,7 @@ impl Render for Viewer {
             }))
             .child(self.toolbar(theme, window, cx))
             .when(notice, |d| d.child(self.notice(cx)))
+            .when_some(self.find.as_ref(), |d, search| d.child(search.bar(theme)))
             .child(
                 div()
                     .flex_1()

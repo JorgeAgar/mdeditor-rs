@@ -9,7 +9,7 @@
 │   ├── platform/      OS integration; unix.rs owns Unix sockets, windows.rs owns named pipes, windows_path.rs simplifies verbatim paths, mac.rs handles Finder/Dock
 │   ├── cli.rs         Argument parsing, help text, socket directory and message format (GUI-free)
 │   ├── viewer.rs      The `Viewer` view: tabs, actions, live reload, drag & drop, file loading
-│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), completion.rs (image paths), files.rs (tab actions and toolbar), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
+│   ├── viewer/        buffer.rs (history, UTF-8, saving), editor.rs (input and drawing), completion.rs (image paths), files.rs (tab actions and toolbar), find.rs (in-tab search), export.rs (PDF), position.rs (scroll mapping), live.rs (editable row), code.rs (fenced code body), table.rs (cell navigation and grid actions), table/grid.rs (rectangular selection, clipboard and reordering), inline.rs (display offsets), commands.rs (Markdown editing), settings.rs (preferences and key bindings), vim.rs (modal input), vim/ (motions and selections)
 │   ├── tabs.rs        `Tabs<T>`: the tab list and active index (GUI-free, unit-tested)
 │   ├── graphics.rs    Display math and Mermaid → images: background rendering + LRU cache
 │   ├── render.rs      Block model + rows → GPUI elements; link handling
@@ -66,6 +66,9 @@ flowchart TD
     ipc --> cli
     main --> cli
     main --> viewer
+    viewer -->|Find shortcut| find["find.rs: query and current match"]
+    find -->|Preview text and positions| selection
+    find -->|Source text and selection| buffer
     viewer -->|Click or type in Preview| live["live.rs: editable Markdown row"]
     live --> table["table.rs: cell ranges, navigation and row/column edits"]
     table --> grid["table/grid.rs: cell rectangles, clipboard and drag handles"]
@@ -441,6 +444,15 @@ Document zoom is shared by tabs. Shortcuts and Ctrl+wheel change it for the
 session. Settings saves the percentage in `zoom` and limits it to 50–200
 in steps of 10. Changing zoom invalidates list measurements and code widths
 while keeping the top row. Source scales its glyphs and line geometry together.
+
+The Find shortcut (Ctrl+F by default) opens a single-line query in the
+active tab. While open, GPUI text input targets a separate query buffer.
+Preview finishes any live row and searches selectable pieces without loading
+Source. Source searches its current buffer directly. Query edits rebuild
+case-insensitive literal matches. Enter and Shift+Enter cycle through them
+using the view's selection and scroll handling. Escape, a click, a document
+replacement or a change of tab or view dismisses Find. Vim Normal and Visual
+retain Ctrl+F for paging. A custom Find binding works in those modes too.
 
 The optional Vim handler runs before editor keys. In Normal and Visual modes,
 the configurable page shortcuts (Ctrl+J and Ctrl+K by default) map to
